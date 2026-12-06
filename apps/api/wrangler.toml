@@ -19,6 +19,6 @@ bucket_name = "attendance-selfies"
 [vars]
 ENVIRONMENT = "production"
 COOKIE_NAME = "att_session"
-CORS_ORIGIN = "https://attendx-5en.pages.dev,http://localhost:3000"
+CORS_ORIGIN = "https://attendx.trustwork.co.in,https://attendx-5en.pages.dev,http://localhost:3000"
 BOOTSTRAP_SUPERADMIN_EMAIL = "support@trustwork.co.in"
 BOOTSTRAP_SUPERADMIN_NAME = "Platform Superadmin"
