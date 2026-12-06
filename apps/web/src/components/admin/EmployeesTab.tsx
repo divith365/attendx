@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { Camera, KeyRound, Pencil, Plus, Smartphone, Trash2, UserX } from 'lucide-react';
+import { Camera, Clock, KeyRound, Pencil, Plus, Smartphone, Trash2, UserX } from 'lucide-react';
 import {
   formatDisplayDateTime,
   type DeviceRecord,
@@ -24,12 +24,14 @@ export function EmployeesTab({
   locations,
   timezone,
   onReload,
+  onManualPunch,
 }: {
   employees: Array<Employee & { shift_name?: string | null }>;
   shifts: Shift[];
   locations: Location[];
   timezone: string;
   onReload: () => Promise<void>;
+  onManualPunch?: (employeeId: string) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
@@ -337,9 +339,25 @@ export function EmployeesTab({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">
-                Allowed Geofence Locations
-              </label>
+              <div className="mb-1 flex items-center justify-between">
+                <label className="text-xs font-semibold text-slate-600">
+                  Allowed Geofence Locations
+                </label>
+                {locations.filter((l) => l.active === 1).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((prev) => ({
+                        ...prev,
+                        location_ids: locations.filter((l) => l.active === 1).map((l) => l.id),
+                      }))
+                    }
+                    className="text-[11px] font-semibold text-blue-600 hover:underline"
+                  >
+                    Select All
+                  </button>
+                )}
+              </div>
               <div className="flex flex-wrap gap-2">
                 {locations
                   .filter((l) => l.active === 1)
@@ -357,6 +375,9 @@ export function EmployeesTab({
                     </label>
                   ))}
               </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                If none selected, all active locations are assigned automatically.
+              </p>
             </div>
           </div>
 
@@ -378,7 +399,116 @@ export function EmployeesTab({
         </form>
       )}
 
-      <div className="overflow-hidden rounded-2xl bg-white shadow-sm">
+      {/* Mobile card list (all action buttons immediately visible without horizontal scrolling) */}
+      <div className="space-y-3 md:hidden">
+        {employees.map((emp) => {
+          const assignedNames = (emp.location_ids || [])
+            .map((id) => locations.find((l) => l.id === id)?.name)
+            .filter(Boolean);
+          return (
+            <div key={emp.id} className="space-y-3 rounded-2xl bg-white p-4 shadow-sm">
+              <div className="flex items-start justify-between">
+                <div>
+                  <p className="font-bold text-slate-900">
+                    {emp.name}{' '}
+                    <span className="font-mono text-xs font-normal text-slate-500">
+                      ({emp.emp_code})
+                    </span>
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {emp.phone} &middot; {emp.shift_name || 'No shift'}
+                  </p>
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                    emp.active === 1
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {emp.active === 1 ? 'Active' : 'Inactive'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {assignedNames.length > 0 ? (
+                  <span className="rounded-full bg-blue-50 px-2.5 py-0.5 font-medium text-blue-700">
+                    Sites: {assignedNames.join(', ')}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(emp)}
+                    className="rounded-full bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-700"
+                  >
+                    Sites: None assigned (Tap to Assign)
+                  </button>
+                )}
+                <span
+                  className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                    (emp.face_count || 0) >= 3
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : 'bg-amber-50 text-amber-700'
+                  }`}
+                >
+                  {emp.face_count || 0} faces
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 pt-1 text-xs">
+                <button
+                  onClick={() => openEditModal(emp)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 font-semibold text-blue-700"
+                >
+                  <Pencil className="h-3.5 w-3.5" /> Edit / Sites
+                </button>
+                {onManualPunch && (
+                  <button
+                    onClick={() => onManualPunch(emp.id)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 font-semibold text-slate-700"
+                  >
+                    <Clock className="h-3.5 w-3.5" /> Manual Punch
+                  </button>
+                )}
+                <button
+                  onClick={() => openFaceModal(emp)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700"
+                >
+                  <Camera className="h-3.5 w-3.5" /> Faces
+                </button>
+                <button
+                  onClick={() => openDevices(emp)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700"
+                >
+                  <Smartphone className="h-3.5 w-3.5" /> Devices
+                </button>
+                <button
+                  onClick={() => handleResetPin(emp)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700"
+                >
+                  <KeyRound className="h-3.5 w-3.5" /> Reset PIN
+                </button>
+                {emp.active === 1 && (
+                  <button
+                    onClick={() => handleDeactivate(emp)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1.5 font-medium text-red-700"
+                  >
+                    <UserX className="h-3.5 w-3.5" /> Deactivate
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+        {employees.length === 0 && (
+          <div className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500">
+            No employees registered yet.
+          </div>
+        )}
+      </div>
+
+      {/* Desktop table */}
+      <div className="hidden overflow-hidden rounded-2xl bg-white shadow-sm md:block">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
@@ -444,10 +574,18 @@ export function EmployeesTab({
                     <div className="inline-flex flex-wrap justify-end gap-1.5">
                       <button
                         onClick={() => openEditModal(emp)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
+                        className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2 py-1 font-semibold text-blue-700 hover:bg-blue-100"
                       >
                         <Pencil className="h-3.5 w-3.5" /> Edit
                       </button>
+                      {onManualPunch && (
+                        <button
+                          onClick={() => onManualPunch(emp.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
+                        >
+                          <Clock className="h-3.5 w-3.5" /> Manual Punch
+                        </button>
+                      )}
                       <button
                         onClick={() => openFaceModal(emp)}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"

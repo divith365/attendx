@@ -30,6 +30,7 @@ type AdminTab = 'punches' | 'employees' | 'locations' | 'rules' | 'reports';
 export default function AdminDashboardPage() {
   const { user, loading, logout } = useAuthSession('admin');
   const [tab, setTab] = useState<AdminTab>('punches');
+  const [preselectManualEmpId, setPreselectManualEmpId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<Array<Employee & { shift_name?: string | null }>>([]);
   const [locations, setLocations] = useState<Location[]>([]);
   const [shifts, setShifts] = useState<Shift[]>([]);
@@ -123,6 +124,8 @@ export default function AdminDashboardPage() {
             employees={employees}
             locations={locations}
             timezone={user.timezone}
+            preselectManualEmpId={preselectManualEmpId}
+            onClearPreselect={() => setPreselectManualEmpId(null)}
           />
         )}
         {tab === 'employees' && (
@@ -132,6 +135,10 @@ export default function AdminDashboardPage() {
             locations={locations}
             timezone={user.timezone}
             onReload={loadWorkspace}
+            onManualPunch={(empId) => {
+              setPreselectManualEmpId(empId);
+              setTab('punches');
+            }}
           />
         )}
         {tab === 'locations' && (

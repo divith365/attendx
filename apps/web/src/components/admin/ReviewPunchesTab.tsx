@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Clock, Plus, Smartphone, X } from 'lucide-react';
+import { Check, Clock, Plus, Smartphone, Trash2, X } from 'lucide-react';
 import {
   formatDisplayDateTime,
+  getLocalParts,
   localDateTimeToUtcIso,
   type Employee,
   type Location,
@@ -21,10 +22,14 @@ export function ReviewPunchesTab({
   employees,
   locations,
   timezone,
+  preselectManualEmpId,
+  onClearPreselect,
 }: {
   employees: Employee[];
   locations: Location[];
   timezone: string;
+  preselectManualEmpId?: string | null;
+  onClearPreselect?: () => void;
 }) {
   const [punches, setPunches] = useState<AdminPunch[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -33,12 +38,13 @@ export function ReviewPunchesTab({
   const [error, setError] = useState<string | null>(null);
 
   // Manual punch modal
+  const nowParts = getLocalParts(new Date().toISOString(), timezone);
   const [showManual, setShowManual] = useState(false);
   const [manualForm, setManualForm] = useState({
     employee_id: '',
     type: 'in' as 'in' | 'out',
-    date: new Date().toISOString().slice(0, 10),
-    time: '09:30',
+    date: nowParts.dateStr,
+    time: nowParts.timeStr,
     location_id: '',
     reason: '',
   });
@@ -48,6 +54,20 @@ export function ReviewPunchesTab({
   const [editDate, setEditDate] = useState('');
   const [editTime, setEditTime] = useState('');
   const [editReason, setEditReason] = useState('');
+
+  useEffect(() => {
+    if (preselectManualEmpId) {
+      const localNow = getLocalParts(new Date().toISOString(), timezone);
+      setManualForm((f) => ({
+        ...f,
+        employee_id: preselectManualEmpId,
+        date: localNow.dateStr,
+        time: localNow.timeStr,
+      }));
+      setShowManual(true);
+      onClearPreselect?.();
+    }
+  }, [preselectManualEmpId, timezone, onClearPreselect]);
 
   const loadPunches = useCallback(async () => {
     const params = new URLSearchParams();
@@ -122,6 +142,27 @@ export function ReviewPunchesTab({
       await loadPunches();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to edit punch time');
+    }
+  };
+
+  const handleDeletePunch = async (punch: AdminPunch) => {
+    const reason = window.prompt(
+      `Delete ${punch.type.toUpperCase()} punch for ${punch.employee_name} (${formatDisplayDateTime(
+        punch.effective_time,
+        timezone
+      )})?\nEnter reason (optional):`,
+      'Deleted test/duplicate punch'
+    );
+    if (reason === null) return;
+    setError(null);
+    try {
+      await apiRequest(`/api/admin/punches/${punch.id}`, {
+        method: 'DELETE',
+        body: JSON.stringify({ reason: reason.trim() || 'Admin deleted punch' }),
+      });
+      await loadPunches();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to delete punch');
     }
   };
 
@@ -338,17 +379,27 @@ export function ReviewPunchesTab({
                     </div>
                   </td>
                   <td className="px-3 py-2.5 text-right">
-                    <button
-                      onClick={() => {
-                        setEditingPunch(p);
-                        setEditDate(new Date().toISOString().slice(0, 10));
-                        setEditTime('09:30');
-                        setEditReason('');
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                    >
-                      <Clock className="h-3 w-3" /> Edit Time
-                    </button>
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        onClick={() => {
+                          const parts = getLocalParts(p.effective_time, timezone);
+                          setEditingPunch(p);
+                          setEditDate(parts.dateStr);
+                          setEditTime(parts.timeStr);
+                          setEditReason('');
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        <Clock className="h-3 w-3" /> Edit Time
+                      </button>
+                      <button
+                        onClick={() => handleDeletePunch(p)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100"
+                        title="Delete punch"
+                      >
+                        <Trash2 className="h-3 w-3" /> Delete
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}

@@ -156,7 +156,17 @@ adminRoutes.post('/employees', async (c) => {
     ).bind(id, tenantId, data.emp_code, data.name, data.phone, hash, salt, data.shift_id ?? null, now),
   ];
 
-  for (const locId of data.location_ids) {
+  let targetLocationIds = data.location_ids;
+  if (targetLocationIds.length === 0) {
+    const allActiveLocs = await c.env.DB.prepare(
+      'SELECT id FROM locations WHERE tenant_id = ? AND active = 1'
+    )
+      .bind(tenantId)
+      .all<{ id: string }>();
+    targetLocationIds = allActiveLocs.results.map((l) => l.id);
+  }
+
+  for (const locId of targetLocationIds) {
     stmts.push(
       c.env.DB.prepare(
         `INSERT OR IGNORE INTO employee_locations (tenant_id, employee_id, location_id)
@@ -580,6 +590,21 @@ adminRoutes.post('/locations', async (c) => {
   )
     .bind(id, tenantId, d.name, d.lat, d.lng, d.radius_m, d.active, now)
     .run();
+
+  if (d.active === 1) {
+    await c.env.DB.prepare(
+      `INSERT OR IGNORE INTO employee_locations (tenant_id, employee_id, location_id)
+       SELECT e.tenant_id, e.id, ?
+       FROM employees e
+       WHERE e.tenant_id = ? AND e.active = 1
+         AND NOT EXISTS (
+           SELECT 1 FROM employee_locations el
+           WHERE el.tenant_id = e.tenant_id AND el.employee_id = e.id
+         )`
+    )
+      .bind(id, tenantId)
+      .run();
+  }
 
   await writeAuditLog(c.env.DB, {
     tenantId,
@@ -1111,6 +1136,47 @@ adminRoutes.patch('/punches/:id', async (c) => {
     oldValue: { effective_time: existing.effective_time, server_time: existing.server_time },
     newValue: { effective_time: parsed.data.effective_time, flags: newFlags },
     reason: parsed.data.reason,
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.delete('/punches/:id', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const punchId = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const reason =
+    typeof body?.reason === 'string' && body.reason.trim().length > 0
+      ? body.reason.trim().slice(0, 300)
+      : 'Admin deleted punch';
+
+  const existing = await c.env.DB.prepare(
+    'SELECT * FROM punches WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(punchId, tenantId)
+    .first<Punch>();
+  if (!existing) {
+    return c.json({ error: 'Punch not found' }, 404);
+  }
+
+  if (existing.selfie_r2_key) {
+    await c.env.SELFIE_BUCKET.delete(existing.selfie_r2_key);
+  }
+
+  await c.env.DB.prepare('DELETE FROM punches WHERE id = ? AND tenant_id = ?')
+    .bind(punchId, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'delete_punch',
+    punchId,
+    employeeId: existing.employee_id,
+    oldValue: existing,
+    reason,
   });
 
   return c.json({ ok: true });

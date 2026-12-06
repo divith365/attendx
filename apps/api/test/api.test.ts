@@ -388,6 +388,44 @@ describe('Multi-tenant SaaS Attendance API', () => {
     const cronRes = await runScheduledMaintenance(env as unknown as Parameters<typeof runScheduledMaintenance>[0], future);
     expect(cronRes.flagged).toBe(1);
 
+    // 12b. Creating employee with no location_ids defaults to all active tenant locations
+    const emp2Res = await apiFetch('/api/admin/employees', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emp_code: 'EMP002',
+        name: 'Default Site User',
+        phone: '9876543211',
+        pin: '111222',
+      }),
+    });
+    expect(emp2Res.status).toBe(201);
+    const { id: emp2Id } = (await emp2Res.json()) as { id: string };
+    const emp2Detail = (await (await apiFetch(`/api/admin/employees/${emp2Id}`, adminAJar)).json()) as {
+      employee: { location_ids: string[] };
+    };
+    expect(emp2Detail.employee.location_ids).toContain(locId);
+
+    // 12c. Admin manual punch + delete punch
+    const manualRes = await apiFetch('/api/admin/punches', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        employee_id: emp2Id,
+        type: 'in',
+        effective_time: '2026-12-06T04:00:00.000Z',
+        reason: 'Manual test punch',
+      }),
+    });
+    expect(manualRes.status).toBe(201);
+    const { id: manualPunchId } = (await manualRes.json()) as { id: string };
+    const delPunchRes = await apiFetch(`/api/admin/punches/${manualPunchId}`, adminAJar, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'Remove test punch' }),
+    });
+    expect(delPunchRes.status).toBe(200);
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',
