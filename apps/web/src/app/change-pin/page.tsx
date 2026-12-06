@@ -6,6 +6,7 @@ import { KeyRound } from 'lucide-react';
 import type { SessionUser } from '@attendance/shared';
 import { ApiError, apiRequest } from '@/lib/api';
 import { PinInput } from '@/components/PinInput';
+import { TrustWorkBrandBar } from '@/components/TrustWorkBrandBar';
 
 export default function ChangePinPage() {
   const router = useRouter();
@@ -56,7 +57,9 @@ export default function ChangePinPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-900 px-4">
+    <div className="flex min-h-screen flex-col bg-slate-900">
+      <TrustWorkBrandBar />
+      <div className="flex flex-1 items-center justify-center px-4 py-10">
       <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl sm:p-8">
         <div className="mb-5 text-center">
           <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500 text-white">
@@ -121,6 +124,7 @@ export default function ChangePinPage() {
             {saving ? 'Updating...' : 'Save New PIN'}
           </button>
         </form>
+      </div>
       </div>
     </div>
   );

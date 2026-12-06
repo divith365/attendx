@@ -1,4 +1,4 @@
-const APP_CACHE = 'attendance-app-v9';
+const APP_CACHE = 'attendance-app-v10';
 const MODEL_CACHE = 'attendance-models-v1';
 
 const APP_SHELL_URLS = [
@@ -9,6 +9,7 @@ const APP_SHELL_URLS = [
   '/superadmin',
   '/change-pin',
   '/manifest.json',
+  '/trustwork-logo.png',
 ];
 
 self.addEventListener('install', (event) => {

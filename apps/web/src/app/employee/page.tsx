@@ -22,6 +22,7 @@ import {
   type TenantSettings,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
+import { TrustWorkBrandBar } from '@/components/TrustWorkBrandBar';
 import { ensureDeviceId, getDeviceFingerprint } from '@/lib/device-id';
 import {
   captureCompressedSelfie,
@@ -311,6 +312,7 @@ export default function EmployeePage() {
 
   return (
     <div className="mx-auto flex min-h-screen max-w-lg flex-col bg-slate-50 pb-20">
+      <TrustWorkBrandBar compact />
       <header className="sticky top-0 z-20 flex items-center justify-between bg-slate-900 px-4 py-3 text-white shadow">
         <div>
           <p className="text-xs font-medium text-blue-300">{user.tenant_name}</p>

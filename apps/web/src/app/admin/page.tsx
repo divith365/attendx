@@ -18,6 +18,7 @@ import {
   type TenantSettings,
 } from '@attendance/shared';
 import { apiRequest } from '@/lib/api';
+import { TrustWorkBrandBar } from '@/components/TrustWorkBrandBar';
 import { useAuthSession } from '@/components/useAuthSession';
 import { ReviewPunchesTab } from '@/components/admin/ReviewPunchesTab';
 import { EmployeesTab } from '@/components/admin/EmployeesTab';
@@ -79,6 +80,7 @@ export default function AdminDashboardPage() {
 
   return (
     <div className="min-h-screen bg-slate-100">
+      <TrustWorkBrandBar />
       <header className="bg-slate-900 text-white shadow">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
           <div className="flex items-center gap-3">

@@ -10,6 +10,7 @@ import {
   type AuditLog,
 } from '@attendance/shared';
 import { apiRequest, getApiBase } from '@/lib/api';
+import { addTrustWorkPdfFooter, loadTrustWorkLogoDataUrl } from '@/lib/pdf-branding';
 
 interface ReportRow {
   employee_id: string;
@@ -173,6 +174,7 @@ export function ReportsAuditTab({
       const autoTable = autoTableModule.default;
 
       const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+      const logoDataUrl = await loadTrustWorkLogoDataUrl();
       doc.setFontSize(14);
       doc.text(`${tenantName} — Attendance Report (${periodLabel})`, 40, 40);
       doc.setFontSize(9);
@@ -180,6 +182,7 @@ export function ReportsAuditTab({
 
       autoTable(doc, {
         startY: 70,
+        margin: { bottom: 52 },
         head: [[
           'Code',
           'Employee',
@@ -214,6 +217,7 @@ export function ReportsAuditTab({
         doc.text(`Detailed Punches (${periodLabel})`, 40, finalY + 24);
         autoTable(doc, {
           startY: finalY + 32,
+          margin: { bottom: 52 },
           head: [[
             'Code',
             'Employee',
@@ -239,6 +243,7 @@ export function ReportsAuditTab({
         });
       }
 
+      addTrustWorkPdfFooter(doc, logoDataUrl);
       doc.save(`attendance-${periodLabel}.pdf`);
     } finally {
       setExporting(null);
