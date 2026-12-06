@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Clock,
@@ -20,7 +20,12 @@ import {
   type Shift,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
-import { extractSingleFaceDescriptor, getFaceApi } from '@/lib/face-api-client';
+import {
+  checkLiveRegistrationQuality,
+  extractVerifiedRegistrationFace,
+  getFaceApi,
+  type FrameQualityReport,
+} from '@/lib/face-api-client';
 
 interface CapturedFace {
   blob: Blob;
@@ -74,6 +79,8 @@ export function EmployeesTab({
     Array<{ id: string; photo_url: string; created_at: string }>
   >([]);
   const [loadingExistingFaces, setLoadingExistingFaces] = useState(false);
+  const [liveQuality, setLiveQuality] = useState<FrameQualityReport | null>(null);
+  const [captureWarning, setCaptureWarning] = useState<string | null>(null);
   const [captured, setCaptured] = useState<CapturedFace[]>([]);
   const [consent, setConsent] = useState(false);
   const [capturing, setCapturing] = useState(false);
@@ -170,6 +177,8 @@ export function EmployeesTab({
 
   const openFaceModal = async (emp: Employee) => {
     setError(null);
+    setCaptureWarning(null);
+    setLiveQuality(null);
     setFaceEmp(emp);
     setCaptured([]);
     setConsent(false);
@@ -197,9 +206,30 @@ export function EmployeesTab({
         }
       }, 100);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to start camera/face models');
+      setCaptureWarning(
+        err instanceof Error ? err.message : 'Unable to start camera/face models'
+      );
     }
   };
+
+  useEffect(() => {
+    if (!faceEmp) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      if (!active || !videoRef.current || videoRef.current.readyState < 2) return;
+      try {
+        const q = await checkLiveRegistrationQuality(videoRef.current);
+        if (active) setLiveQuality(q);
+      } catch {
+        // Ignore transient frame errors while model loads
+      }
+    }, 650);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [faceEmp]);
 
   const handleDeleteExistingFaces = async () => {
     if (!faceEmp) return;
@@ -217,12 +247,15 @@ export function EmployeesTab({
     captured.forEach((c) => URL.revokeObjectURL(c.previewUrl));
     setFaceEmp(null);
     setExistingFaces([]);
+    setLiveQuality(null);
+    setCaptureWarning(null);
     setCaptured([]);
   };
 
   const capturePhoto = async () => {
     if (!videoRef.current || captured.length >= 5) return;
     setError(null);
+    setCaptureWarning(null);
     setCapturing(true);
     try {
       const video = videoRef.current;
@@ -233,7 +266,10 @@ export function EmployeesTab({
       if (!ctx) throw new Error('Canvas unavailable');
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-      const descriptor = await extractSingleFaceDescriptor(canvas);
+      const { descriptor } = await extractVerifiedRegistrationFace(
+        canvas,
+        captured.map((c) => c.descriptor)
+      );
       const blob = await new Promise<Blob>((resolve, reject) =>
         canvas.toBlob(
           (b) => (b ? resolve(b) : reject(new Error('Failed to encode photo'))),
@@ -244,7 +280,7 @@ export function EmployeesTab({
       const previewUrl = URL.createObjectURL(blob);
       setCaptured((prev) => [...prev, { blob, previewUrl, descriptor }]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Face detection failed');
+      setCaptureWarning(err instanceof Error ? err.message : 'Face quality check failed');
     } finally {
       setCapturing(false);
     }
@@ -983,14 +1019,54 @@ export function EmployeesTab({
               )}
             </div>
 
-            <div className="overflow-hidden rounded-xl bg-black">
+            <div className="relative overflow-hidden rounded-xl bg-black">
               <video
                 ref={videoRef}
                 playsInline
                 muted
                 className="aspect-[4/3] w-full scale-x-[-1] object-cover"
               />
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div
+                  className={`h-44 w-36 rounded-full border-2 border-dashed ${
+                    liveQuality?.ok ? 'border-emerald-400' : 'border-amber-400/90'
+                  }`}
+                />
+              </div>
+              {captured.length < 5 && (
+                <div className="pointer-events-none absolute bottom-2 left-2 right-2 rounded-lg bg-black/65 px-2.5 py-1 text-center text-[11px] font-semibold text-white">
+                  {
+                    [
+                      'Photo 1/5: Look straight at the camera',
+                      'Photo 2/5: Turn slightly left',
+                      'Photo 3/5: Turn slightly right',
+                      'Photo 4/5: Look straight (natural expression)',
+                      'Photo 5/5: Slight angle or alternate lighting',
+                    ][captured.length]
+                  }
+                </div>
+              )}
             </div>
+
+            {liveQuality && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-xs font-medium ${
+                  liveQuality.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-amber-200 bg-amber-50 text-amber-800'
+                }`}
+              >
+                {liveQuality.ok
+                  ? `Good lighting & pose (light ${liveQuality.brightness}, clarity ${liveQuality.sharpness}) — ready to capture.`
+                  : `Alert: ${liveQuality.issues.join(' ')}`}
+              </div>
+            )}
+
+            {captureWarning && (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+                Capture rejected: {captureWarning}
+              </div>
+            )}
 
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-600">
