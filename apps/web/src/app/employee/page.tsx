@@ -15,6 +15,7 @@ import {
 import {
   formatDisplayDateTime,
   formatDisplayTime,
+  pairAttendanceSessions,
   type Location,
   type Punch,
   type PunchType,
@@ -129,7 +130,7 @@ export default function EmployeePage() {
     return () => stopCamera();
   }, [user, loadData, stopCamera]);
 
-  // Pre-warm face models & silently warm GPS when already granted so punches feel instant
+  // Pre-warm face models & continuously acquire GPS in background when permitted so punches are instant
   useEffect(() => {
     if (!statusData) return;
     getFaceApi().catch(() => {});
@@ -137,26 +138,60 @@ export default function EmployeePage() {
       getFaceLandmarker().catch(() => {});
     }
 
+    let active = true;
+    let watchId: number | null = null;
+    let geoPermStatus: PermissionStatus | null = null;
+
+    const startGpsWatch = () => {
+      if (!active || watchId !== null || typeof navigator === 'undefined' || !navigator.geolocation) {
+        return;
+      }
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          cachedGpsRef.current = { pos, at: Date.now() };
+        },
+        () => {},
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 10000 }
+      );
+    };
+
+    const handlePermChange = () => {
+      if (!geoPermStatus) return;
+      setPermState((prev) => ({ ...prev, geo: geoPermStatus!.state }));
+      if (geoPermStatus.state === 'granted') {
+        startGpsWatch();
+      }
+    };
+
     if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
       Promise.allSettled([
         navigator.permissions.query({ name: 'geolocation' as PermissionName }),
         navigator.permissions.query({ name: 'camera' as PermissionName }),
       ]).then(([geoRes, camRes]) => {
+        if (!active) return;
         const geoState = geoRes.status === 'fulfilled' ? geoRes.value.state : 'unknown';
         const camState = camRes.status === 'fulfilled' ? camRes.value.state : 'unknown';
         setPermState({ geo: geoState, cam: camState });
 
-        if (geoState === 'granted' && navigator.geolocation) {
-          navigator.geolocation.getCurrentPosition(
-            (pos) => {
-              cachedGpsRef.current = { pos, at: Date.now() };
-            },
-            () => {},
-            { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
-          );
+        if (geoRes.status === 'fulfilled') {
+          geoPermStatus = geoRes.value;
+          geoPermStatus.onchange = handlePermChange;
+        }
+        if (geoState === 'granted') {
+          startGpsWatch();
         }
       });
     }
+
+    return () => {
+      active = false;
+      if (watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+      if (geoPermStatus) {
+        geoPermStatus.onchange = null;
+      }
+    };
   }, [statusData]);
 
   const requestGps = (opts: PositionOptions): Promise<GeolocationPosition> =>
@@ -172,11 +207,17 @@ export default function EmployeePage() {
       );
     });
 
-  const getFastAccurateGps = async (minAccuracyM: number): Promise<GeolocationPosition> => {
+  const getFreshCachedGps = (minAccuracyM: number): GeolocationPosition | null => {
     const cached = cachedGpsRef.current;
-    if (cached && Date.now() - cached.at < 25_000 && cached.pos.coords.accuracy <= minAccuracyM) {
+    if (cached && Date.now() - cached.at < 45_000 && cached.pos.coords.accuracy <= minAccuracyM) {
       return cached.pos;
     }
+    return null;
+  };
+
+  const getFastAccurateGps = async (minAccuracyM: number): Promise<GeolocationPosition> => {
+    const ready = getFreshCachedGps(minAccuracyM);
+    if (ready) return ready;
 
     const pos = await requestGps({
       enableHighAccuracy: true,
@@ -204,7 +245,11 @@ export default function EmployeePage() {
     setError(null);
     setResultPunch(null);
     setPunchType(type);
-    setStep('gps');
+
+    const hasReadyGps = Boolean(getFreshCachedGps(statusData.settings.min_gps_accuracy_m));
+    if (!hasReadyGps) {
+      setStep('gps');
+    }
 
     let coords: { lat: number; lng: number; accuracy: number };
     try {
@@ -413,9 +458,18 @@ export default function EmployeePage() {
   return (
     <div className="mx-auto flex min-h-screen max-w-lg flex-col bg-slate-50 pb-20">
       <header className="sticky top-0 z-20 flex items-center justify-between bg-slate-900 px-4 py-3 text-white shadow">
-        <div>
-          <p className="text-xs font-medium text-blue-300">{user.tenant_name}</p>
-          <h1 className="text-base font-bold">{user.name}</h1>
+        <div className="flex items-center gap-2.5">
+          {user.tenant_logo_url && (
+            <img
+              src={resolveFileUrl(user.tenant_logo_url)}
+              alt={user.tenant_name || 'Organization logo'}
+              className="h-8 w-8 rounded-lg bg-white object-contain p-0.5"
+            />
+          )}
+          <div>
+            <p className="text-xs font-medium text-blue-300">{user.tenant_name}</p>
+            <h1 className="text-base font-bold">{user.name}</h1>
+          </div>
         </div>
         <div className="flex items-center gap-2">
           <TrustWorkLogoButton align="right" />
@@ -458,7 +512,7 @@ export default function EmployeePage() {
                     )}
                     {!openPunch && statusData.daily_completed && (
                       <p className="text-xs font-medium text-emerald-700">
-                        Daily Punch In &amp; Punch Out completed (1 per day limit).
+                        Attendance completed for today.
                       </p>
                     )}
                   </div>
@@ -481,40 +535,34 @@ export default function EmployeePage() {
                   </div>
                 )}
 
-                <div className="mt-2 flex items-start gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                  <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                  <span>
-                    Allowed sites:{' '}
-                    {statusData.locations.length > 0
-                      ? statusData.locations.map((l) => `${l.name} (${l.radius_m}m)`).join(', ')
-                      : 'None assigned (ask Admin)'}
-                  </span>
-                </div>
+                {statusData.locations.length === 0 && (
+                  <div className="mt-2 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                    <MapPin className="h-4 w-4 shrink-0 text-amber-600" />
+                    <span>No work site assigned yet. Contact your admin.</span>
+                  </div>
+                )}
 
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
-                  <span>
-                    Mode:{' '}
-                    <strong className="text-slate-700">
-                      {statusData.settings.liveness_required === 0
-                        ? 'Fast Punch (Instant Face Match)'
-                        : 'Full Liveness Check'}
-                    </strong>
-                  </span>
-                  {(permState.geo === 'prompt' || permState.cam === 'prompt') && (
-                    <span className="text-blue-600">
-                      Choose &ldquo;Allow while visiting site&rdquo; on prompts
-                    </span>
-                  )}
-                  {(permState.geo === 'denied' || permState.cam === 'denied') && (
-                    <span className="font-semibold text-red-600">
-                      Enable Location/Camera in browser site settings
-                    </span>
-                  )}
-                </div>
+                {(permState.geo === 'prompt' ||
+                  permState.cam === 'prompt' ||
+                  permState.geo === 'denied' ||
+                  permState.cam === 'denied') && (
+                  <div className="mt-2 rounded-xl bg-slate-50 px-3 py-2 text-[11px]">
+                    {(permState.geo === 'denied' || permState.cam === 'denied') ? (
+                      <span className="font-semibold text-red-600">
+                        Enable Location/Camera in browser site settings
+                      </span>
+                    ) : (
+                      <span className="text-blue-600">
+                        Choose &ldquo;Allow while visiting site&rdquo; when prompted for
+                        location/camera
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {statusData.is_weekly_off_today && (
                   <div className="mt-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
-                    Today is a configured Weekly Off. Punches today are optional and recorded for OT review.
+                    Today is a configured Weekly Off. Punches still allowed.
                   </div>
                 )}
               </div>
@@ -582,40 +630,75 @@ export default function EmployeePage() {
                   </button>
                 </div>
 
-                {statusData && statusData.today_punches.length > 0 && (
-                  <div className="rounded-2xl bg-white p-4 shadow-sm">
-                    <h2 className="mb-2 text-xs font-semibold uppercase text-slate-500">
-                      Today&apos;s Punches
-                    </h2>
-                    <div className="space-y-2">
-                      {statusData.today_punches.map((p) => (
-                        <div
-                          key={p.id}
-                          className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs"
-                        >
-                          <div>
-                            <span className="font-bold uppercase">{p.type}</span> &middot;{' '}
-                            <span>{formatDisplayTime(p.effective_time, tz)}</span>
-                            {p.location_name && (
-                              <span className="text-slate-500"> &middot; {p.location_name}</span>
-                            )}
+                {statusData && statusData.today_punches.length > 0 && (() => {
+                  const { sessions, exceptions } = pairAttendanceSessions(
+                    statusData.today_punches,
+                    tz,
+                    'desc'
+                  );
+                  return (
+                    <div className="rounded-2xl bg-white p-4 shadow-sm">
+                      <h2 className="mb-2 text-xs font-semibold uppercase text-slate-500">
+                        Today&apos;s Attendance
+                      </h2>
+                      <div className="space-y-2">
+                        {sessions.map((s) => (
+                          <div
+                            key={s.sessionId}
+                            className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0 truncate">
+                              <span className="font-semibold text-slate-900">
+                                IN {s.inTimeLabel}
+                              </span>
+                              <span className="mx-1.5 text-slate-400">&rarr;</span>
+                              <span className="font-semibold text-slate-900">
+                                {s.outPunch ? `OUT ${s.outTimeLabel}` : 'Working'}
+                              </span>
+                              {s.flags.length > 0 && (
+                                <span className="ml-1.5 text-[11px] text-amber-700">
+                                  ({s.flags.join(', ')})
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-full px-2.5 py-0.5 font-semibold ${
+                                s.outPunch
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : 'bg-blue-100 text-blue-700'
+                              }`}
+                            >
+                              {s.outPunch ? s.durationLabel : 'In Now'}
+                            </span>
                           </div>
-                          <span
-                            className={`rounded-full px-2 py-0.5 font-semibold capitalize ${
-                              p.status === 'accepted'
-                                ? 'bg-emerald-100 text-emerald-700'
-                                : p.status === 'pending'
+                        ))}
+                        {exceptions.map((p) => (
+                          <div
+                            key={p.id}
+                            className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs"
+                          >
+                            <div className="truncate">
+                              <span className="font-bold uppercase">{p.type}</span> &middot;{' '}
+                              <span>{formatDisplayTime(p.effective_time, tz)}</span>
+                              {p.reason && (
+                                <span className="text-slate-500"> &middot; {p.reason}</span>
+                              )}
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 font-semibold capitalize ${
+                                p.status === 'pending'
                                   ? 'bg-amber-100 text-amber-700'
                                   : 'bg-red-100 text-red-700'
-                            }`}
-                          >
-                            {p.status}
-                          </span>
-                        </div>
-                      ))}
+                              }`}
+                            >
+                              {p.status}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             ) : (
               <div className="rounded-2xl bg-slate-900 p-4 text-white shadow-lg">
@@ -689,61 +772,115 @@ export default function EmployeePage() {
           </>
         )}
 
-        {tab === 'history' && (
-          <div className="space-y-2">
-            {history.map((p) => (
-              <div
-                key={p.id}
-                className="flex items-center justify-between rounded-2xl bg-white p-3.5 shadow-sm"
-              >
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-bold uppercase">
-                      {p.type}
-                    </span>
-                    <span className="text-sm font-semibold text-slate-900">
-                      {formatDisplayDateTime(p.effective_time, tz)}
-                    </span>
+        {tab === 'history' && (() => {
+          const { sessions, exceptions } = pairAttendanceSessions(history, tz, 'desc');
+          return (
+            <div className="space-y-2">
+              {sessions.map((s) => (
+                <div
+                  key={s.sessionId}
+                  className="flex items-center justify-between gap-2 rounded-2xl bg-white p-3.5 shadow-sm"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-slate-900">
+                      <span className="text-xs font-medium text-slate-500">{s.dateStr}</span>
+                      <span>&middot;</span>
+                      <span>{s.inTimeLabel}</span>
+                      <span className="text-slate-400">&rarr;</span>
+                      <span>{s.outPunch ? s.outTimeLabel : 'Open'}</span>
+                    </div>
+                    {(s.flags.length > 0 || s.isManual) && (
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        {s.flags.join(', ')}
+                        {s.isManual ? (s.flags.length > 0 ? ' · Manual' : 'Manual') : ''}
+                      </p>
+                    )}
                   </div>
-                  <p className="text-xs text-slate-500">
-                    {p.location_name || 'No location'}
-                    {p.reason ? ` · ${p.reason}` : ''}
-                    {p.flags ? ` · Flags: ${p.flags}` : ''}
-                    {p.source === 'admin' ? ' · Manual' : ''}
-                  </p>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                        s.outPunch
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-blue-50 text-blue-700'
+                      }`}
+                    >
+                      {s.outPunch ? s.durationLabel : 'Working'}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {s.inPunch?.selfie_url && (
+                        <a
+                          href={resolveFileUrl(s.inPunch.selfie_url)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[11px] text-blue-600 underline"
+                        >
+                          In Selfie
+                        </a>
+                      )}
+                      {s.outPunch?.selfie_url && (
+                        <a
+                          href={resolveFileUrl(s.outPunch.selfie_url)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[11px] text-blue-600 underline"
+                        >
+                          Out Selfie
+                        </a>
+                      )}
+                    </div>
+                  </div>
                 </div>
-                <div className="flex flex-col items-end gap-1">
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold capitalize ${
-                      p.status === 'accepted'
-                        ? 'bg-emerald-50 text-emerald-700'
-                        : p.status === 'pending'
+              ))}
+              {exceptions.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between gap-2 rounded-2xl bg-white p-3.5 shadow-sm"
+                >
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-bold uppercase">
+                        {p.type}
+                      </span>
+                      <span className="text-sm font-semibold text-slate-900">
+                        {formatDisplayDateTime(p.effective_time, tz)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      {p.reason || 'Exception'}
+                      {p.flags ? ` · ${p.flags}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex flex-col items-end gap-1">
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-semibold capitalize ${
+                        p.status === 'pending'
                           ? 'bg-amber-50 text-amber-700'
                           : 'bg-red-50 text-red-700'
-                    }`}
-                  >
-                    {p.status}
-                  </span>
-                  {p.selfie_url && (
-                    <a
-                      href={resolveFileUrl(p.selfie_url)}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[11px] text-blue-600 underline"
+                      }`}
                     >
-                      Selfie
-                    </a>
-                  )}
+                      {p.status}
+                    </span>
+                    {p.selfie_url && (
+                      <a
+                        href={resolveFileUrl(p.selfie_url)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[11px] text-blue-600 underline"
+                      >
+                        Selfie
+                      </a>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
-            {history.length === 0 && (
-              <div className="rounded-2xl bg-white p-8 text-center text-sm text-slate-500">
-                No attendance punches recorded yet.
-              </div>
-            )}
-          </div>
-        )}
+              ))}
+              {history.length === 0 && (
+                <div className="rounded-2xl bg-white p-8 text-center text-sm text-slate-500">
+                  No attendance punches recorded yet.
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </main>
 
       <nav className="fixed bottom-0 left-0 right-0 z-20 mx-auto flex max-w-lg border-t border-slate-200 bg-white">

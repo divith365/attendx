@@ -9,8 +9,13 @@ import {
   MONTH_ABBR,
   type AuditLog,
 } from '@attendance/shared';
-import { apiRequest, getApiBase } from '@/lib/api';
-import { addTrustWorkPdfFooter, loadTrustWorkLogoDataUrl } from '@/lib/pdf-branding';
+import { apiRequest, getApiBase, resolveFileUrl } from '@/lib/api';
+import {
+  addCompanyPdfHeader,
+  addTrustWorkPdfFooter,
+  loadTenantLogoForPdf,
+  loadTrustWorkLogoDataUrl,
+} from '@/lib/pdf-branding';
 
 interface ReportRow {
   employee_id: string;
@@ -75,9 +80,15 @@ interface SharedDeviceRow {
 export function ReportsAuditTab({
   timezone,
   tenantName,
+  tenantAddress,
+  tenantGst,
+  tenantLogoUrl,
 }: {
   timezone: string;
   tenantName: string;
+  tenantAddress?: string | null;
+  tenantGst?: string | null;
+  tenantLogoUrl?: string | null;
 }) {
   const [month, setMonth] = useState(() =>
     getLocalParts(new Date().toISOString(), timezone).dateStr.slice(0, 7)
@@ -226,22 +237,25 @@ export function ReportsAuditTab({
       const autoTable = autoTableModule.default;
 
       const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
-      const logoDataUrl = await loadTrustWorkLogoDataUrl();
-      doc.setFontSize(14);
-      doc.text(`${tenantName} — Attendance Report (${periodLabel})`, 40, 40);
-      doc.setFontSize(9);
-      doc.text(
-        `Timezone: ${timezone} | Generated: ${formatDateTimeDDMMYYYY12Hr(
+      const [logoDataUrl, tenantLogo] = await Promise.all([
+        loadTrustWorkLogoDataUrl(),
+        loadTenantLogoForPdf(tenantLogoUrl ? resolveFileUrl(tenantLogoUrl) : null),
+      ]);
+      const startY = addCompanyPdfHeader(doc, {
+        companyName: tenantName,
+        reportTitle: `Attendance Report (${periodLabel})`,
+        metaLine: `Timezone: ${timezone} | Generated: ${formatDateTimeDDMMYYYY12Hr(
           new Date().toISOString(),
           timezone
         )}`,
-        40,
-        56
-      );
+        address: tenantAddress,
+        gstNumber: tenantGst,
+        tenantLogo,
+      });
 
       autoTable(doc, {
-        startY: 70,
-        margin: { bottom: 52 },
+        startY,
+        margin: { top: 36, bottom: 52 },
         head: [[
           'Code',
           'Employee',
@@ -279,7 +293,7 @@ export function ReportsAuditTab({
         doc.text(`Punch Sessions (${periodLabel})`, 40, y + 24);
         autoTable(doc, {
           startY: y + 32,
-          margin: { bottom: 52 },
+          margin: { top: 36, bottom: 52 },
           head: [[
             'Code',
             'Employee',
@@ -319,7 +333,7 @@ export function ReportsAuditTab({
         doc.text(`Rejected & Pending Punches (${periodLabel})`, 40, y + 24);
         autoTable(doc, {
           startY: y + 32,
-          margin: { bottom: 52 },
+          margin: { top: 36, bottom: 52 },
           head: [[
             'Code',
             'Employee',
@@ -351,7 +365,7 @@ export function ReportsAuditTab({
         });
       }
 
-      addTrustWorkPdfFooter(doc, logoDataUrl);
+      addTrustWorkPdfFooter(doc, logoDataUrl, tenantName);
       doc.save(`attendance-${periodLabel}.pdf`);
     } finally {
       setExporting(null);

@@ -98,20 +98,45 @@ describe('Multi-tenant SaaS Attendance API', () => {
       default_shift_id: string;
     };
 
+    const tBForm = new FormData();
+    tBForm.append('name', 'Beta Ltd');
+    tBForm.append('slug', 'beta');
+    tBForm.append('plan', 'standard');
+    tBForm.append('timezone', 'Asia/Kolkata');
+    tBForm.append('address', '42 MG Road, Bengaluru');
+    tBForm.append('gst_number', '29AABCU9603R1ZM');
+    tBForm.append('admin_name', 'Bob Admin');
+    tBForm.append('admin_phone', '9990002222');
+    tBForm.append('admin_pin', '654321');
+    tBForm.append('logo', makeFakeJpeg(), 'beta-logo.jpg');
     const tBRes = await apiFetch('/api/superadmin/tenants', saJar, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: 'Beta Ltd',
-        slug: 'beta',
-        plan: 'standard',
-        timezone: 'Asia/Kolkata',
-        admin_name: 'Bob Admin',
-        admin_phone: '9990002222',
-        admin_pin: '654321',
-      }),
+      body: tBForm,
     });
     expect(tBRes.status).toBe(201);
+    const tBData = (await tBRes.json()) as {
+      tenant: { id: string; address: string | null; gst_number: string | null; logo_url: string | null };
+    };
+    expect(tBData.tenant.address).toBe('42 MG Road, Bengaluru');
+    expect(tBData.tenant.gst_number).toBe('29AABCU9603R1ZM');
+    expect(tBData.tenant.logo_url).toBeTruthy();
+
+    // Superadmin edits Tenant B name & address cleanly
+    const tBEditForm = new FormData();
+    tBEditForm.append('name', 'Beta Technologies Pvt Ltd');
+    tBEditForm.append('address', '88 Indiranagar, Bengaluru');
+    tBEditForm.append('gst_number', '29AABCU9603R1ZN');
+    const tBEditRes = await apiFetch(`/api/superadmin/tenants/${tBData.tenant.id}`, saJar, {
+      method: 'PATCH',
+      body: tBEditForm,
+    });
+    expect(tBEditRes.status).toBe(200);
+    const tBEditJson = (await tBEditRes.json()) as {
+      tenant: { name: string; address: string | null; gst_number: string | null };
+    };
+    expect(tBEditJson.tenant.name).toBe('Beta Technologies Pvt Ltd');
+    expect(tBEditJson.tenant.address).toBe('88 Indiranagar, Bengaluru');
+    expect(tBEditJson.tenant.gst_number).toBe('29AABCU9603R1ZN');
 
     // 3. Admin A logs in -> forced PIN change blocks /api/admin/employees with 403
     const aLogin = await apiFetch('/api/auth/login', adminAJar, {

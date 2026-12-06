@@ -18,7 +18,7 @@ import {
   type Shift,
   type TenantSettings,
 } from '@attendance/shared';
-import { apiRequest } from '@/lib/api';
+import { apiRequest, resolveFileUrl } from '@/lib/api';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { useAuthSession } from '@/components/useAuthSession';
 import { DashboardTab } from '@/components/admin/DashboardTab';
@@ -90,7 +90,15 @@ export default function AdminDashboardPage() {
       <header className="bg-slate-900 text-white shadow">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
           <div className="flex items-center gap-3">
-            <ShieldCheck className="h-6 w-6 text-blue-400" />
+            {user.tenant_logo_url ? (
+              <img
+                src={resolveFileUrl(user.tenant_logo_url)}
+                alt={user.tenant_name || 'Organization logo'}
+                className="h-8 w-8 rounded-lg bg-white object-contain p-0.5"
+              />
+            ) : (
+              <ShieldCheck className="h-6 w-6 text-blue-400" />
+            )}
             <div>
               <h1 className="text-base font-bold">
                 {user.tenant_name} &middot; Admin Console
@@ -133,7 +141,11 @@ export default function AdminDashboardPage() {
         {tab === 'dashboard' && (
           <DashboardTab
             timezone={user.timezone}
+            locations={locations}
+            settings={settings}
             onOpenPunches={() => setTab('punches')}
+            onOpenRules={() => setTab('rules')}
+            onOpenLocations={() => setTab('locations')}
             onManualPunch={(empId) => {
               setPreselectManualEmpId(empId);
               setTab('punches');
@@ -172,6 +184,9 @@ export default function AdminDashboardPage() {
           <ReportsAuditTab
             timezone={user.timezone}
             tenantName={user.tenant_name || 'Organization'}
+            tenantAddress={user.tenant_address}
+            tenantGst={user.tenant_gst}
+            tenantLogoUrl={user.tenant_logo_url}
           />
         )}
       </div>

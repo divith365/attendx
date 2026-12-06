@@ -17,6 +17,10 @@ export interface Tenant {
   status: TenantStatus;
   plan: string;
   timezone: string;
+  address?: string | null;
+  gst_number?: string | null;
+  logo_r2_key?: string | null;
+  logo_url?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -250,6 +254,9 @@ export interface SessionUser {
   tenant_id: string | null;
   tenant_slug: string | null;
   tenant_name: string | null;
+  tenant_address?: string | null;
+  tenant_gst?: string | null;
+  tenant_logo_url?: string | null;
   timezone: string;
   name: string;
   must_change_pin: boolean;

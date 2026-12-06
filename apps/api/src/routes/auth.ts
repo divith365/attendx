@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { DEFAULT_TIMEZONE, type SessionUser } from '@attendance/shared';
 import type { AppEnv } from '../types.js';
-import { hashSecret, signSessionJwt, verifySecret } from '../lib/crypto.js';
+import { hashSecret, signFileUrl, signSessionJwt, verifySecret } from '../lib/crypto.js';
 import { checkRateLimit } from '../lib/rate-limit.js';
 import { ensureBootstrapSuperadmin } from '../lib/bootstrap.js';
 import { writeAuditLog } from '../lib/audit.js';
@@ -484,8 +484,39 @@ authRoutes.post('/auth/logout', (c) => {
   return c.json({ ok: true });
 });
 
-authRoutes.get('/auth/me', requireAuth({ allowMustChangePin: true }), (c) => {
-  return c.json({ user: c.get('session') });
+authRoutes.get('/auth/me', requireAuth({ allowMustChangePin: true }), async (c) => {
+  const session = c.get('session');
+  if (!session.tenant_id) {
+    return c.json({ user: session });
+  }
+  const tenant = await c.env.DB.prepare(
+    'SELECT name, slug, timezone, address, gst_number, logo_r2_key FROM tenants WHERE id = ?'
+  )
+    .bind(session.tenant_id)
+    .first<{
+      name: string;
+      slug: string;
+      timezone: string;
+      address: string | null;
+      gst_number: string | null;
+      logo_r2_key: string | null;
+    }>();
+
+  const enriched: SessionUser = tenant
+    ? {
+        ...session,
+        tenant_name: tenant.name,
+        tenant_slug: tenant.slug,
+        tenant_address: tenant.address,
+        tenant_gst: tenant.gst_number,
+        timezone: tenant.timezone,
+        tenant_logo_url: tenant.logo_r2_key
+          ? await signFileUrl(tenant.logo_r2_key, c.env.FILE_SIGNING_SECRET, 3600)
+          : null,
+      }
+    : session;
+
+  return c.json({ user: enriched });
 });
 
 export default authRoutes;

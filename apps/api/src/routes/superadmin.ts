@@ -22,15 +22,19 @@ const superadminRoutes = new Hono<AppEnv>();
 
 superadminRoutes.use('*', requireAuth({ roles: ['superadmin'] }));
 
+const slugRegex = /^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/;
+
 const createTenantSchema = z.object({
   name: z.string().trim().min(2).max(120),
   slug: z
     .string()
     .trim()
     .toLowerCase()
-    .regex(/^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/, 'Slug must be 3-50 lowercase alphanumeric/hyphen characters'),
+    .regex(slugRegex, 'Slug must be 3-50 lowercase alphanumeric/hyphen characters'),
   plan: z.string().trim().min(1).max(40).default('standard'),
   timezone: z.string().trim().min(1).max(64).default(DEFAULT_TIMEZONE),
+  address: z.string().trim().max(400).nullable().optional(),
+  gst_number: z.string().trim().max(30).nullable().optional(),
   admin_name: z.string().trim().min(2).max(100),
   admin_phone: z.string().trim().min(6).max(20),
   admin_pin: z.string().regex(/^\d{6}$/, 'Temporary admin PIN must be 6 digits'),
@@ -38,9 +42,18 @@ const createTenantSchema = z.object({
 
 const updateTenantSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
+  slug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(slugRegex, 'Slug must be 3-50 lowercase alphanumeric/hyphen characters')
+    .optional(),
   status: z.enum(['active', 'suspended']).optional(),
   plan: z.string().trim().min(1).max(40).optional(),
   timezone: z.string().trim().min(1).max(64).optional(),
+  address: z.string().trim().max(400).nullable().optional(),
+  gst_number: z.string().trim().max(30).nullable().optional(),
+  remove_logo: z.boolean().optional(),
 });
 
 const createTenantAdminSchema = z.object({
@@ -53,6 +66,77 @@ const resetPinSchema = z.object({
   pin: z.string().regex(/^\d{6}$/, 'Temporary PIN must be 6 digits'),
 });
 
+async function parseTenantRequestPayload(req: Request): Promise<{
+  fields: Record<string, unknown>;
+  logoFile: File | null;
+}> {
+  const ct = req.headers.get('content-type') || '';
+  if (ct.includes('multipart/form-data')) {
+    const form = await req.formData();
+    const fields: Record<string, unknown> = {};
+    for (const key of [
+      'name',
+      'slug',
+      'plan',
+      'timezone',
+      'status',
+      'address',
+      'gst_number',
+      'admin_name',
+      'admin_phone',
+      'admin_pin',
+    ]) {
+      const val = form.get(key);
+      if (typeof val === 'string') {
+        fields[key] = val;
+      }
+    }
+    const rmLogo = form.get('remove_logo');
+    if (rmLogo === 'true' || rmLogo === '1') {
+      fields.remove_logo = true;
+    }
+    const rawLogo = form.get('logo') as unknown;
+    const logoFile =
+      typeof rawLogo === 'object' && rawLogo !== null && 'arrayBuffer' in rawLogo
+        ? (rawLogo as File)
+        : null;
+    return { fields, logoFile };
+  }
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  return { fields: body && typeof body === 'object' ? body : {}, logoFile: null };
+}
+
+async function storeTenantLogo(
+  bucket: R2Bucket,
+  tenantId: string,
+  file: File
+): Promise<{ key?: string; error?: string }> {
+  const buf = await file.arrayBuffer();
+  if (buf.byteLength === 0) return {};
+  if (buf.byteLength > 1024 * 1024) {
+    return { error: 'Tenant logo exceeds 1 MB limit' };
+  }
+  const mime = (file.type || 'image/png').toLowerCase();
+  const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
+  const r2Key = `tenants/${tenantId}/logo/${crypto.randomUUID()}.${ext}`;
+  await bucket.put(r2Key, buf, {
+    httpMetadata: { contentType: mime.startsWith('image/') ? mime : 'image/png' },
+  });
+  return { key: r2Key };
+}
+
+async function withTenantLogoUrl<T extends Record<string, unknown>>(
+  row: T | null,
+  secret: string
+): Promise<(T & { logo_url: string | null }) | null> {
+  if (!row) return null;
+  const r2Key = typeof row.logo_r2_key === 'string' && row.logo_r2_key ? row.logo_r2_key : null;
+  return {
+    ...row,
+    logo_url: r2Key ? await signFileUrl(r2Key, secret, 3600) : null,
+  };
+}
+
 superadminRoutes.get('/tenants', async (c) => {
   const rows = await c.env.DB.prepare(
     `SELECT t.*,
@@ -61,15 +145,19 @@ superadminRoutes.get('/tenants', async (c) => {
        (SELECT COUNT(*) FROM punches p WHERE p.tenant_id = t.id) as punch_count
      FROM tenants t
      ORDER BY t.created_at DESC`
-  ).all();
+  ).all<Record<string, unknown>>();
 
-  return c.json({ tenants: rows.results });
+  const tenants = await Promise.all(
+    rows.results.map((t) => withTenantLogoUrl(t, c.env.FILE_SIGNING_SECRET))
+  );
+
+  return c.json({ tenants });
 });
 
 superadminRoutes.post('/tenants', async (c) => {
   const session = c.get('session');
-  const body = await c.req.json().catch(() => null);
-  const parsed = createTenantSchema.safeParse(body);
+  const { fields, logoFile } = await parseTenantRequestPayload(c.req.raw);
+  const parsed = createTenantSchema.safeParse(fields);
   if (!parsed.success) {
     return c.json({ error: 'Invalid tenant payload', details: parsed.error.flatten() }, 400);
   }
@@ -95,11 +183,32 @@ superadminRoutes.post('/tenants', async (c) => {
   const shiftId = crypto.randomUUID();
   const { hash, salt } = await hashSecret(data.admin_pin);
 
+  let logoR2Key: string | null = null;
+  if (logoFile) {
+    const stored = await storeTenantLogo(c.env.SELFIE_BUCKET, tenantId, logoFile);
+    if (stored.error) return c.json({ error: stored.error }, 400);
+    logoR2Key = stored.key ?? null;
+  }
+
+  const addressVal = data.address && data.address.length > 0 ? data.address : null;
+  const gstVal = data.gst_number && data.gst_number.length > 0 ? data.gst_number.toUpperCase() : null;
+
   await c.env.DB.batch([
     c.env.DB.prepare(
-      `INSERT INTO tenants (id, slug, name, status, plan, timezone, created_at, updated_at)
-       VALUES (?, ?, ?, 'active', ?, ?, ?, ?)`
-    ).bind(tenantId, data.slug, data.name, data.plan, data.timezone, now, now),
+      `INSERT INTO tenants (id, slug, name, status, plan, timezone, address, gst_number, logo_r2_key, created_at, updated_at)
+       VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      tenantId,
+      data.slug,
+      data.name,
+      data.plan,
+      data.timezone,
+      addressVal,
+      gstVal,
+      logoR2Key,
+      now,
+      now
+    ),
     c.env.DB.prepare(
       `INSERT INTO settings (tenant_id, match_threshold, min_gps_accuracy_m, liveness_required, selfie_retention_days, updated_at)
        VALUES (?, ?, ?, ?, ?, ?)`
@@ -126,13 +235,22 @@ superadminRoutes.post('/tenants', async (c) => {
     actorType: 'superadmin',
     actorId: session.sub,
     action: 'create_tenant',
-    newValue: { slug: data.slug, name: data.name, plan: data.plan, admin_phone: data.admin_phone },
+    newValue: {
+      slug: data.slug,
+      name: data.name,
+      plan: data.plan,
+      address: addressVal,
+      gst_number: gstVal,
+      has_logo: Boolean(logoR2Key),
+      admin_phone: data.admin_phone,
+    },
     reason: 'Superadmin created tenant',
   });
 
-  const tenant = await c.env.DB.prepare('SELECT * FROM tenants WHERE id = ?')
+  const tenantRow = await c.env.DB.prepare('SELECT * FROM tenants WHERE id = ?')
     .bind(tenantId)
-    .first();
+    .first<Record<string, unknown>>();
+  const tenant = await withTenantLogoUrl(tenantRow, c.env.FILE_SIGNING_SECRET);
 
   return c.json({ tenant, admin_id: adminId, default_shift_id: shiftId }, 201);
 });
@@ -140,8 +258,8 @@ superadminRoutes.post('/tenants', async (c) => {
 superadminRoutes.patch('/tenants/:id', async (c) => {
   const session = c.get('session');
   const tenantId = c.req.param('id');
-  const body = await c.req.json().catch(() => null);
-  const parsed = updateTenantSchema.safeParse(body);
+  const { fields, logoFile } = await parseTenantRequestPayload(c.req.raw);
+  const parsed = updateTenantSchema.safeParse(fields);
   if (!parsed.success) {
     return c.json({ error: 'Invalid update payload', details: parsed.error.flatten() }, 400);
   }
@@ -154,6 +272,14 @@ superadminRoutes.patch('/tenants/:id', async (c) => {
   }
 
   const updates = parsed.data;
+  if (updates.slug && updates.slug !== existing.slug) {
+    const conflict = await c.env.DB.prepare('SELECT id FROM tenants WHERE slug = ? AND id != ?')
+      .bind(updates.slug, tenantId)
+      .first();
+    if (conflict) {
+      return c.json({ error: 'Tenant slug already exists' }, 409);
+    }
+  }
   if (updates.timezone) {
     try {
       new Intl.DateTimeFormat('en-US', { timeZone: updates.timezone });
@@ -162,21 +288,57 @@ superadminRoutes.patch('/tenants/:id', async (c) => {
     }
   }
 
+  let nextLogoKey = (existing.logo_r2_key as string | null) ?? null;
+  if (logoFile) {
+    const stored = await storeTenantLogo(c.env.SELFIE_BUCKET, tenantId, logoFile);
+    if (stored.error) return c.json({ error: stored.error }, 400);
+    if (stored.key) {
+      if (nextLogoKey) {
+        await c.env.SELFIE_BUCKET.delete(nextLogoKey).catch(() => {});
+      }
+      nextLogoKey = stored.key;
+    }
+  } else if (updates.remove_logo && nextLogoKey) {
+    await c.env.SELFIE_BUCKET.delete(nextLogoKey).catch(() => {});
+    nextLogoKey = null;
+  }
+
+  const nextAddress =
+    updates.address !== undefined
+      ? updates.address && updates.address.length > 0
+        ? updates.address
+        : null
+      : ((existing.address as string | null) ?? null);
+  const nextGst =
+    updates.gst_number !== undefined
+      ? updates.gst_number && updates.gst_number.length > 0
+        ? updates.gst_number.toUpperCase()
+        : null
+      : ((existing.gst_number as string | null) ?? null);
+
   const now = new Date().toISOString();
   await c.env.DB.prepare(
     `UPDATE tenants
      SET name = COALESCE(?, name),
+         slug = COALESCE(?, slug),
          status = COALESCE(?, status),
          plan = COALESCE(?, plan),
          timezone = COALESCE(?, timezone),
+         address = ?,
+         gst_number = ?,
+         logo_r2_key = ?,
          updated_at = ?
      WHERE id = ?`
   )
     .bind(
       updates.name ?? null,
+      updates.slug ?? null,
       updates.status ?? null,
       updates.plan ?? null,
       updates.timezone ?? null,
+      nextAddress,
+      nextGst,
+      nextLogoKey,
       now,
       tenantId
     )
@@ -188,13 +350,14 @@ superadminRoutes.patch('/tenants/:id', async (c) => {
     actorId: session.sub,
     action: 'update_tenant',
     oldValue: existing,
-    newValue: updates,
+    newValue: { ...updates, address: nextAddress, gst_number: nextGst, logo_r2_key: nextLogoKey },
     reason: 'Superadmin updated tenant',
   });
 
-  const updated = await c.env.DB.prepare('SELECT * FROM tenants WHERE id = ?')
+  const updatedRow = await c.env.DB.prepare('SELECT * FROM tenants WHERE id = ?')
     .bind(tenantId)
-    .first();
+    .first<Record<string, unknown>>();
+  const updated = await withTenantLogoUrl(updatedRow, c.env.FILE_SIGNING_SECRET);
   return c.json({ tenant: updated });
 });
 

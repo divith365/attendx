@@ -5,6 +5,7 @@ import {
   Building2,
   KeyRound,
   LogOut,
+  Pencil,
   Plus,
   RefreshCw,
   Shield,
@@ -19,7 +20,7 @@ import {
   type Tenant,
   type TenantAdmin,
 } from '@attendance/shared';
-import { ApiError, apiRequest } from '@/lib/api';
+import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
 import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { FaceHealthTab } from '@/components/superadmin/FaceHealthTab';
@@ -79,10 +80,27 @@ export default function SuperadminDashboard() {
     slug: '',
     plan: 'standard',
     timezone: 'Asia/Kolkata',
+    address: '',
+    gst_number: '',
     admin_name: '',
     admin_phone: '',
     admin_pin: '123456',
   });
+  const [createLogoFile, setCreateLogoFile] = useState<File | null>(null);
+
+  // Edit tenant modal
+  const [editTenant, setEditTenant] = useState<TenantRow | null>(null);
+  const [editForm, setEditForm] = useState({
+    name: '',
+    slug: '',
+    plan: 'standard',
+    timezone: 'Asia/Kolkata',
+    address: '',
+    gst_number: '',
+  });
+  const [editLogoFile, setEditLogoFile] = useState<File | null>(null);
+  const [removeEditLogo, setRemoveEditLogo] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Manage tenant admins modal
   const [selectedTenant, setSelectedTenant] = useState<TenantRow | null>(null);
@@ -147,9 +165,21 @@ export default function SuperadminDashboard() {
     e.preventDefault();
     setError(null);
     try {
+      const fd = new FormData();
+      fd.append('name', form.name);
+      fd.append('slug', form.slug);
+      fd.append('plan', form.plan);
+      fd.append('timezone', form.timezone);
+      if (form.address.trim()) fd.append('address', form.address.trim());
+      if (form.gst_number.trim()) fd.append('gst_number', form.gst_number.trim());
+      fd.append('admin_name', form.admin_name);
+      fd.append('admin_phone', form.admin_phone);
+      fd.append('admin_pin', form.admin_pin);
+      if (createLogoFile) fd.append('logo', createLogoFile);
+
       await apiRequest('/api/superadmin/tenants', {
         method: 'POST',
-        body: JSON.stringify(form),
+        body: fd,
       });
       setShowCreate(false);
       setForm({
@@ -157,13 +187,63 @@ export default function SuperadminDashboard() {
         slug: '',
         plan: 'standard',
         timezone: 'Asia/Kolkata',
+        address: '',
+        gst_number: '',
         admin_name: '',
         admin_phone: '',
         admin_pin: '123456',
       });
+      setCreateLogoFile(null);
       await loadData();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to create tenant');
+    }
+  };
+
+  const openEditTenantModal = (t: TenantRow) => {
+    setError(null);
+    setEditTenant(t);
+    setEditForm({
+      name: t.name,
+      slug: t.slug,
+      plan: t.plan || 'standard',
+      timezone: t.timezone || 'Asia/Kolkata',
+      address: t.address || '',
+      gst_number: t.gst_number || '',
+    });
+    setEditLogoFile(null);
+    setRemoveEditLogo(false);
+  };
+
+  const handleUpdateTenant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTenant) return;
+    setError(null);
+    setSavingEdit(true);
+    try {
+      const fd = new FormData();
+      fd.append('name', editForm.name);
+      fd.append('slug', editForm.slug);
+      fd.append('plan', editForm.plan);
+      fd.append('timezone', editForm.timezone);
+      fd.append('address', editForm.address.trim());
+      fd.append('gst_number', editForm.gst_number.trim());
+      if (editLogoFile) {
+        fd.append('logo', editLogoFile);
+      } else if (removeEditLogo) {
+        fd.append('remove_logo', 'true');
+      }
+      await apiRequest(`/api/superadmin/tenants/${editTenant.id}`, {
+        method: 'PATCH',
+        body: fd,
+      });
+      setEditTenant(null);
+      setEditLogoFile(null);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to update tenant');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -419,11 +499,47 @@ export default function SuperadminDashboard() {
                   ariaLabel="Temporary Admin PIN"
                 />
               </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Address (Optional)
+                </label>
+                <input
+                  value={form.address}
+                  onChange={(e) => setForm({ ...form, address: e.target.value })}
+                  placeholder="Registered office / site address"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  GST Number (Optional)
+                </label>
+                <input
+                  value={form.gst_number}
+                  onChange={(e) => setForm({ ...form, gst_number: e.target.value.toUpperCase() })}
+                  placeholder="e.g. 27AABCU9603R1ZM"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm uppercase"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Tenant Logo (Optional PNG/JPG, max 1 MB)
+                </label>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(e) => setCreateLogoFile(e.target.files?.[0] ?? null)}
+                  className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:px-3 file:py-1.5 file:font-semibold file:text-indigo-700 hover:file:bg-indigo-100"
+                />
+              </div>
             </div>
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setShowCreate(false)}
+                onClick={() => {
+                  setShowCreate(false);
+                  setCreateLogoFile(null);
+                }}
                 className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600"
               >
                 Cancel
@@ -457,10 +573,27 @@ export default function SuperadminDashboard() {
                 <tbody className="divide-y divide-slate-100">
                   {tenants.map((t) => (
                     <tr key={t.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 font-semibold text-slate-900">
-                        <div className="flex items-center gap-2">
-                          <Building2 className="h-4 w-4 text-slate-400" />
-                          {t.name}
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2.5">
+                          {t.logo_url ? (
+                            <img
+                              src={resolveFileUrl(t.logo_url)}
+                              alt={t.name}
+                              className="h-8 w-8 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+                            />
+                          ) : (
+                            <Building2 className="h-5 w-5 shrink-0 text-slate-400" />
+                          )}
+                          <div>
+                            <div className="font-semibold text-slate-900">{t.name}</div>
+                            {(t.gst_number || t.address) && (
+                              <div className="max-w-xs truncate text-[11px] text-slate-500">
+                                {t.gst_number ? `GST: ${t.gst_number}` : ''}
+                                {t.gst_number && t.address ? ' · ' : ''}
+                                {t.address || ''}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </td>
                       <td className="px-4 py-3 font-mono text-xs text-slate-600">{t.slug}</td>
@@ -488,6 +621,12 @@ export default function SuperadminDashboard() {
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex gap-2">
+                          <button
+                            onClick={() => openEditTenantModal(t)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                          >
+                            <Pencil className="h-3.5 w-3.5" /> Edit
+                          </button>
                           <button
                             onClick={() => openAdminsModal(t)}
                             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
@@ -800,6 +939,146 @@ export default function SuperadminDashboard() {
                   className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                 >
                   {resettingPin ? 'Saving...' : 'Reset PIN'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {editTenant && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <form
+              onSubmit={handleUpdateTenant}
+              className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-xl"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-slate-900">
+                  Edit Tenant &middot; {editTenant.name}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setEditTenant(null)}
+                  className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+                >
+                  Close
+                </button>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Organization Name
+                  </label>
+                  <input
+                    required
+                    value={editForm.name}
+                    onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Tenant Slug
+                  </label>
+                  <input
+                    required
+                    value={editForm.slug}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, slug: e.target.value.toLowerCase() })
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">Plan</label>
+                  <input
+                    required
+                    value={editForm.plan}
+                    onChange={(e) => setEditForm({ ...editForm, plan: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Timezone
+                  </label>
+                  <input
+                    required
+                    value={editForm.timezone}
+                    onChange={(e) => setEditForm({ ...editForm, timezone: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Address (Optional)
+                  </label>
+                  <input
+                    value={editForm.address}
+                    onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
+                    placeholder="Registered office / site address"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    GST Number (Optional)
+                  </label>
+                  <input
+                    value={editForm.gst_number}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, gst_number: e.target.value.toUpperCase() })
+                    }
+                    placeholder="e.g. 27AABCU9603R1ZM"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm uppercase"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Tenant Logo (Optional)
+                  </label>
+                  {editTenant.logo_url && !removeEditLogo && !editLogoFile && (
+                    <div className="mb-2 flex items-center gap-3">
+                      <img
+                        src={resolveFileUrl(editTenant.logo_url)}
+                        alt={editTenant.name}
+                        className="h-10 w-10 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setRemoveEditLogo(true)}
+                        className="text-xs font-medium text-red-600 hover:underline"
+                      >
+                        Remove existing logo
+                      </button>
+                    </div>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => {
+                      setEditLogoFile(e.target.files?.[0] ?? null);
+                      setRemoveEditLogo(false);
+                    }}
+                    className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:px-3 file:py-1.5 file:font-semibold file:text-indigo-700 hover:file:bg-indigo-100"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditTenant(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {savingEdit ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>

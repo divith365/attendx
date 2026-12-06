@@ -7,12 +7,21 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  MapPin,
   RefreshCw,
+  Sliders,
   UserCheck,
   Users,
   UserX,
 } from 'lucide-react';
-import { formatMonthLabel, getLocalParts, MONTH_ABBR } from '@attendance/shared';
+import {
+  formatMonthLabel,
+  getLocalParts,
+  MONTH_ABBR,
+  parseWeeklyOffDays,
+  type Location,
+  type TenantSettings,
+} from '@attendance/shared';
 import { apiRequest } from '@/lib/api';
 
 type DailyCellStatus =
@@ -97,13 +106,23 @@ interface DashboardPayload {
   }>;
 }
 
+const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
 export function DashboardTab({
   timezone,
+  locations,
+  settings,
   onOpenPunches,
+  onOpenRules,
+  onOpenLocations,
   onManualPunch,
 }: {
   timezone: string;
+  locations: Location[];
+  settings: TenantSettings;
   onOpenPunches: () => void;
+  onOpenRules: () => void;
+  onOpenLocations: () => void;
   onManualPunch: (employeeId: string) => void;
 }) {
   const [month, setMonth] = useState(() =>
@@ -273,6 +292,86 @@ export function DashboardTab({
           </p>
         </button>
       </div>
+
+      {/* Active Policy & Sites Overview */}
+      {(() => {
+        const weeklyOffList = parseWeeklyOffDays(settings.weekly_off_days).map(
+          (idx) => WEEKDAY_NAMES[idx] ?? String(idx)
+        );
+        const activeSites = locations.filter((l) => l.active === 1);
+        return (
+          <div className="rounded-2xl bg-white p-4 shadow-sm">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sliders className="h-4 w-4 text-blue-600" />
+                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  Active Rules &amp; Geofences
+                </h3>
+              </div>
+              <div className="flex items-center gap-3 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={onOpenLocations}
+                  className="inline-flex items-center gap-1 text-slate-600 hover:text-blue-600"
+                >
+                  <MapPin className="h-3.5 w-3.5" /> Sites ({activeSites.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenRules}
+                  className="text-blue-600 hover:underline"
+                >
+                  Configure Rules &rarr;
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
+              <div className="rounded-xl bg-slate-50 px-3 py-2">
+                <p className="text-[11px] font-medium text-slate-500">Liveness Mode</p>
+                <p className="mt-0.5 font-semibold text-slate-900">
+                  {settings.liveness_required === 1 ? 'Full Liveness' : 'Fast Punch'}
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-50 px-3 py-2">
+                <p className="text-[11px] font-medium text-slate-500">Weekly Off</p>
+                <p className="mt-0.5 font-semibold text-indigo-700">
+                  {weeklyOffList.length > 0 ? weeklyOffList.join(', ') : 'None'}
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-50 px-3 py-2">
+                <p className="text-[11px] font-medium text-slate-500">Geofence Radius</p>
+                <p
+                  className="mt-0.5 truncate font-semibold text-slate-900"
+                  title={activeSites.map((l) => `${l.name} (${l.radius_m}m)`).join(', ')}
+                >
+                  {activeSites.length > 0
+                    ? activeSites.map((l) => `${l.name} (${l.radius_m}m)`).join(', ')
+                    : 'No active site'}
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-50 px-3 py-2">
+                <p className="text-[11px] font-medium text-slate-500">Max GPS Accuracy</p>
+                <p className="mt-0.5 font-semibold text-slate-900">
+                  &le; {settings.min_gps_accuracy_m}m
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-50 px-3 py-2">
+                <p className="text-[11px] font-medium text-slate-500">Face Score Limit</p>
+                <p className="mt-0.5 font-semibold text-slate-900">
+                  &le; {settings.match_threshold}
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-50 px-3 py-2">
+                <p className="text-[11px] font-medium text-slate-500">Selfie Retention</p>
+                <p className="mt-0.5 font-semibold text-slate-900">
+                  {settings.selfie_retention_days} days
+                </p>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Last 5 Days Punch-In Graph + Today Lists */}
       <div className="grid gap-6 lg:grid-cols-12">
