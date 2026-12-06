@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { Camera, KeyRound, Plus, Smartphone, Trash2, UserX } from 'lucide-react';
+import { Camera, KeyRound, Pencil, Plus, Smartphone, Trash2, UserX } from 'lucide-react';
 import {
   formatDisplayDateTime,
   type DeviceRecord,
@@ -41,6 +41,18 @@ export function EmployeesTab({
     shift_id: shifts[0]?.id || '',
     location_ids: [] as string[],
   });
+
+  // Edit employee modal
+  const [editEmp, setEditEmp] = useState<Employee | null>(null);
+  const [editForm, setEditForm] = useState({
+    emp_code: '',
+    name: '',
+    phone: '',
+    shift_id: '',
+    location_ids: [] as string[],
+    active: 1,
+  });
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Face capture modal
   const [faceEmp, setFaceEmp] = useState<Employee | null>(null);
@@ -88,6 +100,54 @@ export function EmployeesTab({
         ? prev.location_ids.filter((id) => id !== locId)
         : [...prev.location_ids, locId],
     }));
+  };
+
+  const openEditModal = (emp: Employee) => {
+    setError(null);
+    setEditEmp(emp);
+    setEditForm({
+      emp_code: emp.emp_code,
+      name: emp.name,
+      phone: emp.phone,
+      shift_id: emp.shift_id || '',
+      location_ids: emp.location_ids || [],
+      active: emp.active,
+    });
+  };
+
+  const toggleEditLocation = (locId: string) => {
+    setEditForm((prev) => ({
+      ...prev,
+      location_ids: prev.location_ids.includes(locId)
+        ? prev.location_ids.filter((id) => id !== locId)
+        : [...prev.location_ids, locId],
+    }));
+  };
+
+  const handleUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editEmp) return;
+    setError(null);
+    setSavingEdit(true);
+    try {
+      await apiRequest(`/api/admin/employees/${editEmp.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          emp_code: editForm.emp_code,
+          name: editForm.name,
+          phone: editForm.phone,
+          shift_id: editForm.shift_id || null,
+          location_ids: editForm.location_ids,
+          active: editForm.active,
+        }),
+      });
+      setEditEmp(null);
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to update employee');
+    } finally {
+      setSavingEdit(false);
+    }
   };
 
   const openFaceModal = async (emp: Employee) => {
@@ -326,13 +386,18 @@ export function EmployeesTab({
                 <th className="px-4 py-3">Employee</th>
                 <th className="px-4 py-3">Phone</th>
                 <th className="px-4 py-3">Shift</th>
+                <th className="px-4 py-3">Assigned Sites</th>
                 <th className="px-4 py-3">Face Photos</th>
                 <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {employees.map((emp) => (
+              {employees.map((emp) => {
+                const assignedNames = (emp.location_ids || [])
+                  .map((id) => locations.find((l) => l.id === id)?.name)
+                  .filter(Boolean);
+                return (
                 <tr key={emp.id} className="hover:bg-slate-50">
                   <td className="px-4 py-3 font-semibold text-slate-900">
                     {emp.name}
@@ -342,6 +407,21 @@ export function EmployeesTab({
                   </td>
                   <td className="px-4 py-3">{emp.phone}</td>
                   <td className="px-4 py-3">{emp.shift_name || '—'}</td>
+                  <td className="px-4 py-3">
+                    {assignedNames.length > 0 ? (
+                      <span className="rounded-full bg-blue-50 px-2 py-0.5 font-medium text-blue-700">
+                        {assignedNames.join(', ')}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(emp)}
+                        className="rounded-full bg-amber-50 px-2 py-0.5 font-semibold text-amber-700 hover:bg-amber-100"
+                      >
+                        None assigned (Assign)
+                      </button>
+                    )}
+                  </td>
                   <td className="px-4 py-3">
                     <span
                       className={`rounded-full px-2 py-0.5 font-semibold ${
@@ -362,6 +442,12 @@ export function EmployeesTab({
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex flex-wrap justify-end gap-1.5">
+                      <button
+                        onClick={() => openEditModal(emp)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        <Pencil className="h-3.5 w-3.5" /> Edit
+                      </button>
                       <button
                         onClick={() => openFaceModal(emp)}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
@@ -391,10 +477,11 @@ export function EmployeesTab({
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {employees.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
                     No employees registered yet.
                   </td>
                 </tr>
@@ -403,6 +490,119 @@ export function EmployeesTab({
           </table>
         </div>
       </div>
+
+      {editEmp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <form
+            onSubmit={handleUpdate}
+            className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                Edit Employee &middot; {editEmp.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditEmp(null)}
+                className="text-xs font-semibold text-slate-500"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Emp Code</label>
+                <input
+                  required
+                  value={editForm.emp_code}
+                  onChange={(e) => setEditForm({ ...editForm, emp_code: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Name</label>
+                <input
+                  required
+                  value={editForm.name}
+                  onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Phone</label>
+                <input
+                  required
+                  value={editForm.phone}
+                  onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Shift</label>
+              <select
+                value={editForm.shift_id}
+                onChange={(e) => setEditForm({ ...editForm, shift_id: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              >
+                <option value="">No Shift Restriction</option>
+                {shifts.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.start_time}–{s.end_time})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Allowed Geofence Locations
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {locations
+                  .filter((l) => l.active === 1)
+                  .map((loc) => (
+                    <label
+                      key={loc.id}
+                      className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={editForm.location_ids.includes(loc.id)}
+                        onChange={() => toggleEditLocation(loc.id)}
+                      />
+                      {loc.name} ({loc.radius_m}m)
+                    </label>
+                  ))}
+                {locations.filter((l) => l.active === 1).length === 0 && (
+                  <p className="text-xs text-amber-700">
+                    No active locations yet. Add one in the Locations tab first.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditEmp(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
+              >
+                {savingEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {faceEmp && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">

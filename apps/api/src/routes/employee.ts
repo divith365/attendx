@@ -253,6 +253,9 @@ employeeRoutes.post('/punch', async (c) => {
   if (accuracy > settings.min_gps_accuracy_m) {
     status = 'rejected';
     reason = 'poor_gps_accuracy';
+  } else if (allowedLocations.length === 0) {
+    status = 'rejected';
+    reason = 'no_assigned_location';
   } else if (!geofence.inside) {
     status = 'rejected';
     reason = 'outside_fence';
