@@ -1,0 +1,1 @@
+ALTER TABLE settings ADD COLUMN one_punch_per_day INTEGER NOT NULL DEFAULT 1;

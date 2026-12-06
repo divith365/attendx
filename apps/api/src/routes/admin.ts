@@ -67,6 +67,7 @@ const settingsSchema = z.object({
   min_gps_accuracy_m: z.number().int().min(5).max(5000),
   liveness_required: z.number().int().min(0).max(1),
   selfie_retention_days: z.number().int().min(1).max(3650),
+  one_punch_per_day: z.number().int().min(0).max(1).optional().default(1),
 });
 
 const manualPunchSchema = z.object({
@@ -896,13 +897,14 @@ adminRoutes.put('/settings', async (c) => {
   const now = new Date().toISOString();
   const d = parsed.data;
   await c.env.DB.prepare(
-    `INSERT INTO settings (tenant_id, match_threshold, min_gps_accuracy_m, liveness_required, selfie_retention_days, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO settings (tenant_id, match_threshold, min_gps_accuracy_m, liveness_required, selfie_retention_days, one_punch_per_day, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        match_threshold = excluded.match_threshold,
        min_gps_accuracy_m = excluded.min_gps_accuracy_m,
        liveness_required = excluded.liveness_required,
        selfie_retention_days = excluded.selfie_retention_days,
+       one_punch_per_day = excluded.one_punch_per_day,
        updated_at = excluded.updated_at`
   )
     .bind(
@@ -911,6 +913,7 @@ adminRoutes.put('/settings', async (c) => {
       d.min_gps_accuracy_m,
       d.liveness_required,
       d.selfie_retention_days,
+      d.one_punch_per_day,
       now
     )
     .run();

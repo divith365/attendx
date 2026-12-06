@@ -14,6 +14,8 @@ import {
   findOpenPunchIn,
   getEmployeeShift,
   getTenantSettings,
+  hasCompletedDailyAttendance,
+  hasCompletedDailyAttendanceFromRows,
 } from '../lib/punch-helpers.js';
 import { requireAuth } from '../middleware/auth.js';
 
@@ -113,10 +115,15 @@ employeeRoutes.get('/me/status', async (c) => {
       .all<Punch & { location_name: string | null }>(),
   ]);
 
-  const todayLocal = getLocalParts(new Date().toISOString(), session.timezone).dateStr;
+  const nowIso = new Date().toISOString();
+  const todayLocal = getLocalParts(nowIso, session.timezone).dateStr;
   const todayPunches = recentPunches.results.filter(
     (p) => getLocalParts(p.effective_time, session.timezone).dateStr === todayLocal
   );
+  const dailyCompleted =
+    settings.one_punch_per_day !== 0 &&
+    !openPunch &&
+    hasCompletedDailyAttendanceFromRows(todayPunches, session.timezone, nowIso);
 
   return c.json({
     employee: {
@@ -124,6 +131,7 @@ employeeRoutes.get('/me/status', async (c) => {
       face_count: faceCountRow?.cnt ?? 0,
     },
     open_punch: openPunch,
+    daily_completed: dailyCompleted,
     today_punches: todayPunches,
     shift,
     locations,
@@ -243,6 +251,25 @@ employeeRoutes.post('/punch', async (c) => {
   ]);
 
   const serverTime = new Date().toISOString();
+  if (
+    type === 'in' &&
+    settings.one_punch_per_day !== 0 &&
+    (await hasCompletedDailyAttendance(
+      c.env.DB,
+      tenantId,
+      session.sub,
+      session.timezone,
+      serverTime
+    ))
+  ) {
+    return c.json(
+      {
+        error: 'Daily attendance completed (only 1 IN and 1 OUT allowed per day).',
+        code: 'DAILY_LIMIT_REACHED',
+      },
+      409
+    );
+  }
   const geofence = checkGeofence(lat, lng, allowedLocations);
 
   let status: 'accepted' | 'pending' | 'rejected' = 'accepted';

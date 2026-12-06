@@ -50,6 +50,7 @@ interface StatusPayload {
     face_count: number;
   };
   open_punch: Punch | null;
+  daily_completed?: boolean;
   today_punches: Array<Punch & { location_name?: string | null }>;
   shift: Shift | null;
   locations: Location[];
@@ -343,11 +344,20 @@ export default function EmployeePage() {
                       Current Status
                     </p>
                     <p className="mt-0.5 text-lg font-bold text-slate-900">
-                      {openPunch ? 'Punched In' : 'Not Punched In'}
+                      {openPunch
+                        ? 'Punched In'
+                        : statusData.daily_completed
+                          ? 'Completed for Today'
+                          : 'Not Punched In'}
                     </p>
                     {openPunch && (
                       <p className="text-xs text-slate-500">
                         Since {formatDisplayTime(openPunch.effective_time, tz)}
+                      </p>
+                    )}
+                    {!openPunch && statusData.daily_completed && (
+                      <p className="text-xs font-medium text-emerald-700">
+                        Daily Punch In &amp; Punch Out completed (1 per day limit).
                       </p>
                     )}
                   </div>
@@ -426,7 +436,7 @@ export default function EmployeePage() {
 
                 <div className="grid grid-cols-2 gap-3">
                   <button
-                    disabled={!statusData || Boolean(openPunch)}
+                    disabled={!statusData || Boolean(openPunch) || Boolean(statusData.daily_completed)}
                     onClick={() => startPunchFlow('in')}
                     className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-6 text-white shadow-md transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                   >

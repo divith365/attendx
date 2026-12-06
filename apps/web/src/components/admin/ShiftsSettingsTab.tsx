@@ -22,6 +22,7 @@ export function ShiftsSettingsTab({
     min_gps_accuracy_m: String(settings.min_gps_accuracy_m),
     liveness_required: settings.liveness_required === 1,
     selfie_retention_days: String(settings.selfie_retention_days),
+    one_punch_per_day: settings.one_punch_per_day !== 0,
   });
 
   const [shiftForm, setShiftForm] = useState({
@@ -47,6 +48,7 @@ export function ShiftsSettingsTab({
           min_gps_accuracy_m: Number(rules.min_gps_accuracy_m),
           liveness_required: rules.liveness_required ? 1 : 0,
           selfie_retention_days: Number(rules.selfie_retention_days),
+          one_punch_per_day: rules.one_punch_per_day ? 1 : 0,
         }),
       });
       setSavedMsg('Attendance rules updated.');
@@ -151,7 +153,7 @@ export function ShiftsSettingsTab({
               className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
             />
           </div>
-          <div className="flex items-end pb-2">
+          <div className="flex flex-col justify-end gap-2 pb-1">
             <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
               <input
                 type="checkbox"
@@ -159,6 +161,14 @@ export function ShiftsSettingsTab({
                 onChange={(e) => setRules({ ...rules, liveness_required: e.target.checked })}
               />
               Require Liveness Check
+            </label>
+            <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={rules.one_punch_per_day}
+                onChange={(e) => setRules({ ...rules, one_punch_per_day: e.target.checked })}
+              />
+              Allow only 1 IN/OUT per day
             </label>
           </div>
         </div>

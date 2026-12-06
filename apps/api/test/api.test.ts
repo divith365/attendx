@@ -458,6 +458,69 @@ describe('Multi-tenant SaaS Attendance API', () => {
     const bulkDelJson = (await bulkDelRes.json()) as { deleted: number };
     expect(bulkDelJson.deleted).toBe(2);
 
+    // 12c3. Enforce 1 IN/OUT per day by default + allow opt-out via settings
+    const todayInIso = new Date(Date.now() - 60_000).toISOString();
+    const todayOutIso = new Date(Date.now() - 30_000).toISOString();
+    await apiFetch('/api/admin/punches', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        employee_id: empId,
+        type: 'in',
+        effective_time: todayInIso,
+        reason: 'Daily IN',
+      }),
+    });
+    await apiFetch('/api/admin/punches', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        employee_id: empId,
+        type: 'out',
+        effective_time: todayOutIso,
+        reason: 'Daily OUT',
+      }),
+    });
+
+    const statusCompleted = (await (await apiFetch('/api/me/status', empAJar)).json()) as {
+      daily_completed: boolean;
+    };
+    expect(statusCompleted.daily_completed).toBe(true);
+
+    const repeatInForm = new FormData();
+    repeatInForm.append('type', 'in');
+    repeatInForm.append('lat', '19.0761');
+    repeatInForm.append('lng', '72.8777');
+    repeatInForm.append('accuracy', '12');
+    repeatInForm.append('score', '0.20');
+    repeatInForm.append('liveness', 'true');
+    repeatInForm.append('selfie', makeFakeJpeg(), 'selfie.jpg');
+    const repeatRes = await apiFetch('/api/punch', empAJar, {
+      method: 'POST',
+      headers: { 'X-Device-Id': 'dev-uuid-1' },
+      body: repeatInForm,
+    });
+    expect(repeatRes.status).toBe(409);
+    const repeatJson = (await repeatRes.json()) as { code: string };
+    expect(repeatJson.code).toBe('DAILY_LIMIT_REACHED');
+
+    const optOutRes = await apiFetch('/api/admin/settings', adminAJar, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        match_threshold: 0.5,
+        min_gps_accuracy_m: 50,
+        liveness_required: 1,
+        selfie_retention_days: 90,
+        one_punch_per_day: 0,
+      }),
+    });
+    expect(optOutRes.status).toBe(200);
+    const statusOptOut = (await (await apiFetch('/api/me/status', empAJar)).json()) as {
+      daily_completed: boolean;
+    };
+    expect(statusOptOut.daily_completed).toBe(false);
+
     // 12d. Bulk deactivate & bulk reactivate employees
     const bulkDeact = await apiFetch('/api/admin/employees/bulk-status', adminAJar, {
       method: 'POST',

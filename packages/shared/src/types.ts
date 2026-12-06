@@ -99,6 +99,7 @@ export interface TenantSettings {
   min_gps_accuracy_m: number;
   liveness_required: number;
   selfie_retention_days: number;
+  one_punch_per_day: number;
   updated_at: string;
 }
 
@@ -181,4 +182,5 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   min_gps_accuracy_m: 50,
   liveness_required: 1,
   selfie_retention_days: 90,
+  one_punch_per_day: 1,
 };
