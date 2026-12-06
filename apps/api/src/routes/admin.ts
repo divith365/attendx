@@ -71,7 +71,7 @@ const settingsSchema = z.object({
   liveness_required: z.number().int().min(0).max(1),
   selfie_retention_days: z.number().int().min(1).max(3650),
   one_punch_per_day: z.number().int().min(0).max(1).optional().default(1),
-  lookalike_margin: z.number().min(0).max(0.5).optional().default(0.05),
+  lookalike_margin: z.number().min(0).max(0.5).optional().default(0),
   min_face_det_score: z.number().min(0).max(1).optional().default(0.5),
   min_face_size_px: z.number().int().min(20).max(1000).optional().default(80),
   min_brightness: z.number().int().min(0).max(255).optional().default(45),

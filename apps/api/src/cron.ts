@@ -201,9 +201,11 @@ export async function runScheduledMaintenance(
     }
   }
 
-  // 4. Nightly DB maintenance: face rollups + audit_log (90d), daily stats (180d), rate_limits (24h)
+  // 4. Nightly DB maintenance cleanup: audit_log (90d), daily stats (180d), rate_limits (24h).
+  // Face rollups are intentionally NOT run across all tenants in nightly cron to keep D1 Free Tier reads/writes minimal;
+  // use Superadmin per-tenant recompute (or options.forceRollup) on demand instead.
   if (options.forceRollup || options.forceCleanup || now.getUTCHours() === 18) {
-    if (options.forceRollup || now.getUTCHours() === 18) {
+    if (options.forceRollup) {
       const rollup = await runAllTenantsFaceRollup(env.DB, now);
       rollupTenants = rollup.tenantsProcessed;
     }

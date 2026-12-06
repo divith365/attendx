@@ -320,14 +320,25 @@ employeeRoutes.post('/punch', async (c) => {
   let nearestOtherEmpId: string | null = null;
 
   if (probeDescriptor) {
-    const tenantFaces = await c.env.DB.prepare(
-      `SELECT f.id, f.employee_id, f.descriptor_json
-       FROM employee_faces f
-       INNER JOIN employees e ON e.id = f.employee_id AND e.tenant_id = f.tenant_id
-       WHERE f.tenant_id = ? AND e.active = 1`
-    )
-      .bind(tenantId)
-      .all<{ id: string; employee_id: string; descriptor_json: string }>();
+    // Only scan all active coworkers' faces when lookalike detection is explicitly enabled (> 0);
+    // otherwise read only this employee's own faces (~3 rows vs thousands on D1 Free Tier).
+    const tenantFaces =
+      settings.lookalike_margin > 0
+        ? await c.env.DB.prepare(
+            `SELECT f.id, f.employee_id, f.descriptor_json
+             FROM employee_faces f
+             INNER JOIN employees e ON e.id = f.employee_id AND e.tenant_id = f.tenant_id
+             WHERE f.tenant_id = ? AND e.active = 1`
+          )
+            .bind(tenantId)
+            .all<{ id: string; employee_id: string; descriptor_json: string }>()
+        : await c.env.DB.prepare(
+            `SELECT id, employee_id, descriptor_json
+             FROM employee_faces
+             WHERE tenant_id = ? AND employee_id = ?`
+          )
+            .bind(tenantId, session.sub)
+            .all<{ id: string; employee_id: string; descriptor_json: string }>();
 
     let ownBest = Infinity;
     let otherBest = Infinity;
@@ -407,6 +418,7 @@ employeeRoutes.post('/punch', async (c) => {
         status = 'pending';
         reason = 'face_mismatch';
       } else if (
+        settings.lookalike_margin > 0 &&
         nearestOtherDist !== null &&
         (nearestOtherDist <= effectiveScore || nearestOtherDist - effectiveScore < settings.lookalike_margin)
       ) {

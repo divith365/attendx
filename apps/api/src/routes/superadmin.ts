@@ -210,14 +210,15 @@ superadminRoutes.post('/tenants', async (c) => {
       now
     ),
     c.env.DB.prepare(
-      `INSERT INTO settings (tenant_id, match_threshold, min_gps_accuracy_m, liveness_required, selfie_retention_days, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
+      `INSERT INTO settings (tenant_id, match_threshold, min_gps_accuracy_m, liveness_required, selfie_retention_days, lookalike_margin, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       tenantId,
       DEFAULT_SETTINGS.match_threshold,
       DEFAULT_SETTINGS.min_gps_accuracy_m,
       DEFAULT_SETTINGS.liveness_required,
       DEFAULT_SETTINGS.selfie_retention_days,
+      DEFAULT_SETTINGS.lookalike_margin,
       now
     ),
     c.env.DB.prepare(

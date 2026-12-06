@@ -270,7 +270,7 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   liveness_required: 1,
   selfie_retention_days: 90,
   one_punch_per_day: 1,
-  lookalike_margin: 0.05,
+  lookalike_margin: 0,
   min_face_det_score: 0.5,
   min_face_size_px: 80,
   min_brightness: 45,

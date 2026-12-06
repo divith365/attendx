@@ -1,6 +1,6 @@
 import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { getLocalDayOfWeek } from '@attendance/shared';
+import { getLocalDayOfWeek, getLocalParts, localDateTimeToUtcIso } from '@attendance/shared';
 import { runScheduledMaintenance } from '../src/cron.js';
 
 class CookieJar {
@@ -485,8 +485,10 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(bulkDelJson.deleted).toBe(2);
 
     // 12c3. Enforce 1 IN/OUT per day by default + allow opt-out via settings
-    const todayInIso = new Date(Date.now() - 60_000).toISOString();
-    const todayOutIso = new Date(Date.now() - 30_000).toISOString();
+    const todayLocalDate = getLocalParts(new Date().toISOString(), 'Asia/Kolkata').dateStr;
+    const todayStartMs = Date.parse(localDateTimeToUtcIso(todayLocalDate, '00:00'));
+    const todayInIso = new Date(Math.max(todayStartMs, Date.now() - 60_000)).toISOString();
+    const todayOutIso = new Date(Math.max(todayStartMs + 1_000, Date.now() - 30_000)).toISOString();
     await apiFetch('/api/admin/punches', adminAJar, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -657,6 +659,31 @@ describe('Multi-tenant SaaS Attendance API', () => {
       (await apiFetch(`/api/admin/employees/${emp2Id}/faces`, adminAJar, { method: 'POST', body: emp2Faces }))
         .status
     ).toBe(201);
+
+    // Opt Tenant A into coworker look-alike checks (disabled by default for D1 free-tier savings)
+    const enableLookalikeRes = await apiFetch(
+      `/api/superadmin/tenants/${tAData.tenant.id}/face-settings`,
+      saJar,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          match_threshold: 0.5,
+          lookalike_margin: 0.05,
+          min_face_det_score: 0.5,
+          min_face_size_px: 80,
+          min_brightness: 45,
+          max_blur: 25,
+          liveness_required: 1,
+          audit_sample_pct: 5,
+          rereg_avg_dist_limit: 0.45,
+          rereg_pending_count_limit: 3,
+          rereg_spread_max: 0.4,
+          rereg_spread_min: 0.1,
+        }),
+      }
+    );
+    expect(enableLookalikeRes.status).toBe(200);
 
     // EMP002 punches with descriptor closer to EMP001 (0.142) -> flagged lookalike_flag & stores telemetry
     const lookalikeForm = new FormData();
@@ -1002,6 +1029,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(cleanupRes.punchesPurged).toBeGreaterThanOrEqual(2);
     expect(cleanupRes.auditLogsPurged).toBeGreaterThanOrEqual(1);
     expect(cleanupRes.rateLimitsPurged).toBeGreaterThanOrEqual(1);
+    expect(cleanupRes.rollupTenants).toBe(0);
 
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
