@@ -1,0 +1,523 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Building2,
+  KeyRound,
+  LogOut,
+  Plus,
+  Shield,
+  Users,
+  CheckCircle2,
+  Ban,
+} from 'lucide-react';
+import { formatDisplayDateTime, type AuditLog, type Tenant, type TenantAdmin } from '@attendance/shared';
+import { ApiError, apiRequest } from '@/lib/api';
+import { useAuthSession } from '@/components/useAuthSession';
+
+interface TenantRow extends Tenant {
+  admin_count: number;
+  employee_count: number;
+  punch_count: number;
+}
+
+export default function SuperadminDashboard() {
+  const { user, loading, logout } = useAuthSession('superadmin');
+  const [tenants, setTenants] = useState<TenantRow[]>([]);
+  const [auditLogs, setAuditLogs] = useState<Array<AuditLog & { tenant_name?: string; tenant_slug?: string }>>([]);
+  const [tab, setTab] = useState<'tenants' | 'audit'>('tenants');
+  const [error, setError] = useState<string | null>(null);
+
+  // Create tenant form
+  const [showCreate, setShowCreate] = useState(false);
+  const [form, setForm] = useState({
+    name: '',
+    slug: '',
+    plan: 'standard',
+    timezone: 'Asia/Kolkata',
+    admin_name: '',
+    admin_phone: '',
+    admin_pin: '123456',
+  });
+
+  // Manage tenant admins modal
+  const [selectedTenant, setSelectedTenant] = useState<TenantRow | null>(null);
+  const [tenantAdmins, setTenantAdmins] = useState<TenantAdmin[]>([]);
+  const [newAdmin, setNewAdmin] = useState({ name: '', phone: '', pin: '123456' });
+
+  const loadData = useCallback(async () => {
+    try {
+      const [tRes, aRes] = await Promise.all([
+        apiRequest<{ tenants: TenantRow[] }>('/api/superadmin/tenants'),
+        apiRequest<{ logs: Array<AuditLog & { tenant_name?: string; tenant_slug?: string }> }>(
+          '/api/superadmin/audit'
+        ),
+      ]);
+      setTenants(tRes.tenants);
+      setAuditLogs(aRes.logs);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to load data');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (user) loadData();
+  }, [user, loadData]);
+
+  const handleCreateTenant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await apiRequest('/api/superadmin/tenants', {
+        method: 'POST',
+        body: JSON.stringify(form),
+      });
+      setShowCreate(false);
+      setForm({
+        name: '',
+        slug: '',
+        plan: 'standard',
+        timezone: 'Asia/Kolkata',
+        admin_name: '',
+        admin_phone: '',
+        admin_pin: '123456',
+      });
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to create tenant');
+    }
+  };
+
+  const toggleTenantStatus = async (t: TenantRow) => {
+    const nextStatus = t.status === 'active' ? 'suspended' : 'active';
+    await apiRequest(`/api/superadmin/tenants/${t.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    await loadData();
+  };
+
+  const openAdminsModal = async (t: TenantRow) => {
+    setSelectedTenant(t);
+    const res = await apiRequest<{ admins: TenantAdmin[] }>(
+      `/api/superadmin/tenants/${t.id}/admins`
+    );
+    setTenantAdmins(res.admins);
+  };
+
+  const handleAddAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTenant) return;
+    setError(null);
+    try {
+      await apiRequest(`/api/superadmin/tenants/${selectedTenant.id}/admins`, {
+        method: 'POST',
+        body: JSON.stringify(newAdmin),
+      });
+      setNewAdmin({ name: '', phone: '', pin: '123456' });
+      await openAdminsModal(selectedTenant);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to add tenant admin');
+    }
+  };
+
+  const handleResetAdminPin = async (adminId: string) => {
+    if (!selectedTenant) return;
+    const pin = window.prompt('Enter temporary 4-8 digit PIN for this admin:', '123456');
+    if (!pin) return;
+    await apiRequest(
+      `/api/superadmin/tenants/${selectedTenant.id}/admins/${adminId}/reset-pin`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ pin }),
+      }
+    );
+    await openAdminsModal(selectedTenant);
+  };
+
+  if (loading || !user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-300">
+        Loading Superadmin Console...
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-100">
+      <header className="bg-slate-950 text-white shadow">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
+          <div className="flex items-center gap-3">
+            <Shield className="h-6 w-6 text-indigo-400" />
+            <div>
+              <h1 className="text-base font-bold">FaceFence SaaS Control Plane</h1>
+              <p className="text-xs text-slate-400">{user.name}</p>
+            </div>
+          </div>
+          <button
+            onClick={logout}
+            className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            <LogOut className="h-4 w-4" /> Logout
+          </button>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
+        {error && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          <div className="rounded-2xl bg-white p-4 shadow-sm">
+            <p className="text-xs font-medium text-slate-500">Total Tenants</p>
+            <p className="mt-1 text-2xl font-bold">{tenants.length}</p>
+          </div>
+          <div className="rounded-2xl bg-white p-4 shadow-sm">
+            <p className="text-xs font-medium text-slate-500">Active Tenants</p>
+            <p className="mt-1 text-2xl font-bold text-emerald-600">
+              {tenants.filter((t) => t.status === 'active').length}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-white p-4 shadow-sm">
+            <p className="text-xs font-medium text-slate-500">Total Employees</p>
+            <p className="mt-1 text-2xl font-bold">
+              {tenants.reduce((acc, t) => acc + (t.employee_count || 0), 0)}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-white p-4 shadow-sm">
+            <p className="text-xs font-medium text-slate-500">Total Punches</p>
+            <p className="mt-1 text-2xl font-bold">
+              {tenants.reduce((acc, t) => acc + (t.punch_count || 0), 0)}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex gap-2">
+            <button
+              onClick={() => setTab('tenants')}
+              className={`rounded-xl px-4 py-2 text-sm font-semibold ${
+                tab === 'tenants'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              Tenants
+            </button>
+            <button
+              onClick={() => setTab('audit')}
+              className={`rounded-xl px-4 py-2 text-sm font-semibold ${
+                tab === 'audit'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              Platform Audit Log
+            </button>
+          </div>
+
+          <button
+            onClick={() => setShowCreate((v) => !v)}
+            className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+          >
+            <Plus className="h-4 w-4" /> Create Tenant
+          </button>
+        </div>
+
+        {showCreate && (
+          <form
+            onSubmit={handleCreateTenant}
+            className="rounded-2xl border border-indigo-100 bg-white p-5 shadow-sm"
+          >
+            <h2 className="mb-4 text-base font-bold text-slate-900">
+              Provision New Tenant &amp; Initial Admin
+            </h2>
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Organization Name
+                </label>
+                <input
+                  required
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  placeholder="Acme Logistics Pvt Ltd"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Tenant Slug (for login)
+                </label>
+                <input
+                  required
+                  value={form.slug}
+                  onChange={(e) => setForm({ ...form, slug: e.target.value.toLowerCase() })}
+                  placeholder="acme-logistics"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Timezone
+                </label>
+                <input
+                  required
+                  value={form.timezone}
+                  onChange={(e) => setForm({ ...form, timezone: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Initial Admin Name
+                </label>
+                <input
+                  required
+                  value={form.admin_name}
+                  onChange={(e) => setForm({ ...form, admin_name: e.target.value })}
+                  placeholder="Priya Nair"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Admin Phone
+                </label>
+                <input
+                  required
+                  value={form.admin_phone}
+                  onChange={(e) => setForm({ ...form, admin_phone: e.target.value })}
+                  placeholder="9876543210"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Temp Admin PIN
+                </label>
+                <input
+                  required
+                  value={form.admin_pin}
+                  onChange={(e) => setForm({ ...form, admin_pin: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreate(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+              >
+                Create Tenant
+              </button>
+            </div>
+          </form>
+        )}
+
+        {tab === 'tenants' ? (
+          <div className="overflow-hidden rounded-2xl bg-white shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-100 bg-slate-50 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Organization</th>
+                    <th className="px-4 py-3">Slug</th>
+                    <th className="px-4 py-3">Plan / TZ</th>
+                    <th className="px-4 py-3">Admins</th>
+                    <th className="px-4 py-3">Employees</th>
+                    <th className="px-4 py-3">Punches</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {tenants.map((t) => (
+                    <tr key={t.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-3 font-semibold text-slate-900">
+                        <div className="flex items-center gap-2">
+                          <Building2 className="h-4 w-4 text-slate-400" />
+                          {t.name}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-600">{t.slug}</td>
+                      <td className="px-4 py-3 text-xs text-slate-600">
+                        {t.plan} &middot; {t.timezone}
+                      </td>
+                      <td className="px-4 py-3">{t.admin_count}</td>
+                      <td className="px-4 py-3">{t.employee_count}</td>
+                      <td className="px-4 py-3">{t.punch_count}</td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                            t.status === 'active'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-red-50 text-red-700'
+                          }`}
+                        >
+                          {t.status === 'active' ? (
+                            <CheckCircle2 className="h-3 w-3" />
+                          ) : (
+                            <Ban className="h-3 w-3" />
+                          )}
+                          {t.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex gap-2">
+                          <button
+                            onClick={() => openAdminsModal(t)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                          >
+                            <Users className="h-3.5 w-3.5" /> Admins
+                          </button>
+                          <button
+                            onClick={() => toggleTenantStatus(t)}
+                            className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
+                              t.status === 'active'
+                                ? 'bg-red-50 text-red-700 hover:bg-red-100'
+                                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                            }`}
+                          >
+                            {t.status === 'active' ? 'Suspend' : 'Activate'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {tenants.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                        No tenants provisioned yet. Click &ldquo;Create Tenant&rdquo; to start.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className="overflow-hidden rounded-2xl bg-white shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Time (IST)</th>
+                    <th className="px-4 py-3">Tenant</th>
+                    <th className="px-4 py-3">Actor</th>
+                    <th className="px-4 py-3">Action</th>
+                    <th className="px-4 py-3">Reason</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {auditLogs.map((log) => (
+                    <tr key={log.id}>
+                      <td className="px-4 py-2.5 whitespace-nowrap text-slate-600">
+                        {formatDisplayDateTime(log.created_at, 'Asia/Kolkata')}
+                      </td>
+                      <td className="px-4 py-2.5 font-medium">
+                        {log.tenant_name || log.tenant_slug || 'Platform'}
+                      </td>
+                      <td className="px-4 py-2.5">{log.actor_type}</td>
+                      <td className="px-4 py-2.5 font-mono">{log.action}</td>
+                      <td className="px-4 py-2.5 text-slate-600">{log.reason || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {selectedTenant && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Admins &middot; {selectedTenant.name}
+                  </h3>
+                  <p className="text-xs text-slate-500">Slug: {selectedTenant.slug}</p>
+                </div>
+                <button
+                  onClick={() => setSelectedTenant(null)}
+                  className="text-sm font-medium text-slate-500 hover:text-slate-900"
+                >
+                  Close
+                </button>
+              </div>
+
+              <div className="mb-4 space-y-2">
+                {tenantAdmins.map((a) => (
+                  <div
+                    key={a.id}
+                    className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2 text-sm"
+                  >
+                    <div>
+                      <p className="font-semibold text-slate-900">{a.name}</p>
+                      <p className="text-xs text-slate-500">
+                        {a.phone} {a.must_change_pin ? '· Temp PIN pending' : ''}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => handleResetAdminPin(a.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" /> Reset PIN
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <form onSubmit={handleAddAdmin} className="space-y-3 border-t border-slate-100 pt-4">
+                <p className="text-xs font-semibold uppercase text-slate-600">
+                  Add Tenant Admin
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    required
+                    placeholder="Name"
+                    value={newAdmin.name}
+                    onChange={(e) => setNewAdmin({ ...newAdmin, name: e.target.value })}
+                    className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm"
+                  />
+                  <input
+                    required
+                    placeholder="Phone"
+                    value={newAdmin.phone}
+                    onChange={(e) => setNewAdmin({ ...newAdmin, phone: e.target.value })}
+                    className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm"
+                  />
+                  <input
+                    required
+                    placeholder="Temp PIN"
+                    value={newAdmin.pin}
+                    onChange={(e) => setNewAdmin({ ...newAdmin, pin: e.target.value })}
+                    className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full rounded-xl bg-indigo-600 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+                >
+                  Add Admin
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

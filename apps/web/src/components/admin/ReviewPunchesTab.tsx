@@ -1,0 +1,507 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { Check, Clock, Plus, Smartphone, X } from 'lucide-react';
+import {
+  formatDisplayDateTime,
+  localDateTimeToUtcIso,
+  type Employee,
+  type Location,
+  type Punch,
+} from '@attendance/shared';
+import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
+
+interface AdminPunch extends Punch {
+  employee_name: string;
+  emp_code: string;
+  reference_photo_url?: string | null;
+}
+
+export function ReviewPunchesTab({
+  employees,
+  locations,
+  timezone,
+}: {
+  employees: Employee[];
+  locations: Location[];
+  timezone: string;
+}) {
+  const [punches, setPunches] = useState<AdminPunch[]>([]);
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [dateFilter, setDateFilter] = useState<string>('');
+  const [newDeviceOnly, setNewDeviceOnly] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Manual punch modal
+  const [showManual, setShowManual] = useState(false);
+  const [manualForm, setManualForm] = useState({
+    employee_id: '',
+    type: 'in' as 'in' | 'out',
+    date: new Date().toISOString().slice(0, 10),
+    time: '09:30',
+    location_id: '',
+    reason: '',
+  });
+
+  // Edit effective time modal
+  const [editingPunch, setEditingPunch] = useState<AdminPunch | null>(null);
+  const [editDate, setEditDate] = useState('');
+  const [editTime, setEditTime] = useState('');
+  const [editReason, setEditReason] = useState('');
+
+  const loadPunches = useCallback(async () => {
+    const params = new URLSearchParams();
+    if (statusFilter !== 'all') params.set('status', statusFilter);
+    if (dateFilter) params.set('date', dateFilter);
+    if (newDeviceOnly) params.set('new_device', '1');
+
+    try {
+      const res = await apiRequest<{ punches: AdminPunch[] }>(
+        `/api/admin/punches?${params.toString()}`
+      );
+      setPunches(res.punches);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to load punches');
+    }
+  }, [statusFilter, dateFilter, newDeviceOnly]);
+
+  useEffect(() => {
+    loadPunches();
+  }, [loadPunches]);
+
+  const handleReview = async (id: string, action: 'approve' | 'reject') => {
+    const note = window.prompt(
+      action === 'approve' ? 'Approval note (optional):' : 'Rejection reason (optional):'
+    );
+    if (note === null) return;
+    await apiRequest(`/api/admin/punches/${id}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify({ note: note || undefined }),
+    });
+    await loadPunches();
+  };
+
+  const handleManualSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      const effectiveIso = localDateTimeToUtcIso(manualForm.date, manualForm.time, timezone);
+      await apiRequest('/api/admin/punches', {
+        method: 'POST',
+        body: JSON.stringify({
+          employee_id: manualForm.employee_id,
+          type: manualForm.type,
+          effective_time: effectiveIso,
+          location_id: manualForm.location_id || null,
+          reason: manualForm.reason,
+        }),
+      });
+      setShowManual(false);
+      setManualForm({ ...manualForm, reason: '' });
+      await loadPunches();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to add manual punch');
+    }
+  };
+
+  const handleEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPunch) return;
+    setError(null);
+    try {
+      const effectiveIso = localDateTimeToUtcIso(editDate, editTime, timezone);
+      await apiRequest(`/api/admin/punches/${editingPunch.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          effective_time: effectiveIso,
+          reason: editReason,
+        }),
+      });
+      setEditingPunch(null);
+      setEditReason('');
+      await loadPunches();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to edit punch time');
+    }
+  };
+
+  const pendingQueue = punches.filter((p) => p.status === 'pending');
+
+  return (
+    <div className="space-y-6">
+      {error && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {error}
+        </div>
+      )}
+
+      {pendingQueue.length > 0 && (
+        <section className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+          <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-amber-900">
+            Review Queue ({pendingQueue.length} Pending)
+          </h2>
+          <div className="grid gap-4 md:grid-cols-2">
+            {pendingQueue.map((p) => (
+              <div
+                key={p.id}
+                className="flex flex-col justify-between gap-3 rounded-xl bg-white p-4 shadow-sm"
+              >
+                <div className="flex items-start justify-between">
+                  <div>
+                    <p className="font-bold text-slate-900">
+                      {p.employee_name}{' '}
+                      <span className="font-mono text-xs text-slate-500">({p.emp_code})</span>
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {p.type.toUpperCase()} &middot; {formatDisplayDateTime(p.effective_time, timezone)}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-600">
+                      Score: <strong>{p.match_score ?? '—'}</strong> &middot; Dist:{' '}
+                      <strong>{p.distance_m ?? '—'}m</strong> ({p.location_name || '—'})
+                    </p>
+                    {p.new_device === 1 && (
+                      <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-purple-100 px-2 py-0.5 text-[11px] font-semibold text-purple-700">
+                        <Smartphone className="h-3 w-3" /> New device
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => handleReview(p.id, 'approve')}
+                      className="rounded-lg bg-emerald-600 p-2 text-white hover:bg-emerald-700"
+                      title="Approve"
+                    >
+                      <Check className="h-4 w-4" />
+                    </button>
+                    <button
+                      onClick={() => handleReview(p.id, 'reject')}
+                      className="rounded-lg bg-red-600 p-2 text-white hover:bg-red-700"
+                      title="Reject"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <p className="mb-1 text-[11px] font-semibold text-slate-500">Punch Selfie</p>
+                    {p.selfie_url ? (
+                      <img
+                        src={resolveFileUrl(p.selfie_url)}
+                        alt="Punch selfie"
+                        className="h-32 w-full rounded-lg object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-32 items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-400">
+                        No selfie
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <p className="mb-1 text-[11px] font-semibold text-slate-500">Registered Face</p>
+                    {p.reference_photo_url ? (
+                      <img
+                        src={resolveFileUrl(p.reference_photo_url)}
+                        alt="Registered reference"
+                        className="h-32 w-full rounded-lg object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-32 items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-400">
+                        Not registered
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <section className="rounded-2xl bg-white p-4 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium"
+            >
+              <option value="all">All Statuses</option>
+              <option value="accepted">Accepted</option>
+              <option value="pending">Pending</option>
+              <option value="rejected">Rejected</option>
+            </select>
+            <input
+              type="date"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={newDeviceOnly}
+                onChange={(e) => setNewDeviceOnly(e.target.checked)}
+              />
+              New device only
+            </label>
+          </div>
+
+          <button
+            onClick={() => {
+              setManualForm((f) => ({
+                ...f,
+                employee_id: f.employee_id || employees[0]?.id || '',
+              }));
+              setShowManual(true);
+            }}
+            className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" /> Admin Manual Punch
+          </button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
+              <tr>
+                <th className="px-3 py-2.5">Employee</th>
+                <th className="px-3 py-2.5">Type</th>
+                <th className="px-3 py-2.5">Effective Time</th>
+                <th className="px-3 py-2.5">Status / Reason</th>
+                <th className="px-3 py-2.5">Location / Score</th>
+                <th className="px-3 py-2.5">Badges</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {punches.map((p) => (
+                <tr key={p.id} className="hover:bg-slate-50">
+                  <td className="px-3 py-2.5 font-semibold text-slate-900">
+                    {p.employee_name}
+                    <div className="font-mono text-[11px] font-normal text-slate-500">
+                      {p.emp_code}
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5 font-bold uppercase">{p.type}</td>
+                  <td className="px-3 py-2.5">
+                    <div>{formatDisplayDateTime(p.effective_time, timezone)}</div>
+                    {p.effective_time !== p.server_time && (
+                      <div className="text-[11px] text-slate-400">
+                        Server: {formatDisplayDateTime(p.server_time, timezone)}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <span
+                      className={`inline-block rounded-full px-2 py-0.5 font-semibold capitalize ${
+                        p.status === 'accepted'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : p.status === 'pending'
+                            ? 'bg-amber-50 text-amber-700'
+                            : 'bg-red-50 text-red-700'
+                      }`}
+                    >
+                      {p.status}
+                    </span>
+                    {p.reason && <div className="mt-0.5 text-slate-500">{p.reason}</div>}
+                  </td>
+                  <td className="px-3 py-2.5 text-slate-600">
+                    <div>{p.location_name || '—'}</div>
+                    <div className="text-[11px] text-slate-400">
+                      {p.distance_m !== null ? `${p.distance_m}m` : '—'} &middot; score{' '}
+                      {p.match_score ?? '—'}
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <div className="flex flex-wrap gap-1">
+                      {p.new_device === 1 && (
+                        <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-700">
+                          New device
+                        </span>
+                      )}
+                      {p.source === 'admin' && (
+                        <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                          Admin
+                        </span>
+                      )}
+                      {p.flags &&
+                        p.flags.split(',').map((f) => (
+                          <span
+                            key={f}
+                            className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700"
+                          >
+                            {f}
+                          </span>
+                        ))}
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5 text-right">
+                    <button
+                      onClick={() => {
+                        setEditingPunch(p);
+                        setEditDate(new Date().toISOString().slice(0, 10));
+                        setEditTime('09:30');
+                        setEditReason('');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      <Clock className="h-3 w-3" /> Edit Time
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {punches.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                    No punches match the current filters.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {showManual && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <form
+            onSubmit={handleManualSubmit}
+            className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <h3 className="text-base font-bold">Record Manual Admin Punch</h3>
+            <select
+              required
+              value={manualForm.employee_id}
+              onChange={(e) => setManualForm({ ...manualForm, employee_id: e.target.value })}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+            >
+              <option value="">Select Employee</option>
+              {employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.name} ({emp.emp_code})
+                </option>
+              ))}
+            </select>
+            <div className="grid grid-cols-3 gap-2">
+              <select
+                value={manualForm.type}
+                onChange={(e) =>
+                  setManualForm({ ...manualForm, type: e.target.value as 'in' | 'out' })
+                }
+                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              >
+                <option value="in">IN</option>
+                <option value="out">OUT</option>
+              </select>
+              <input
+                type="date"
+                required
+                value={manualForm.date}
+                onChange={(e) => setManualForm({ ...manualForm, date: e.target.value })}
+                className="rounded-xl border border-slate-200 px-2 py-2 text-sm"
+              />
+              <input
+                type="time"
+                required
+                value={manualForm.time}
+                onChange={(e) => setManualForm({ ...manualForm, time: e.target.value })}
+                className="rounded-xl border border-slate-200 px-2 py-2 text-sm"
+              />
+            </div>
+            <select
+              value={manualForm.location_id}
+              onChange={(e) => setManualForm({ ...manualForm, location_id: e.target.value })}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+            >
+              <option value="">Optional Location</option>
+              {locations.map((loc) => (
+                <option key={loc.id} value={loc.id}>
+                  {loc.name}
+                </option>
+              ))}
+            </select>
+            <input
+              required
+              placeholder="Reason (required for audit log)"
+              value={manualForm.reason}
+              onChange={(e) => setManualForm({ ...manualForm, reason: e.target.value })}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowManual(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white"
+              >
+                Save Punch
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {editingPunch && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <form
+            onSubmit={handleEditSubmit}
+            className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <h3 className="text-base font-bold">
+              Edit Effective Time &middot; {editingPunch.employee_name}
+            </h3>
+            <p className="text-xs text-slate-500">
+              Original server time ({formatDisplayDateTime(editingPunch.server_time, timezone)}) is
+              preserved in audit history.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="date"
+                required
+                value={editDate}
+                onChange={(e) => setEditDate(e.target.value)}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+              <input
+                type="time"
+                required
+                value={editTime}
+                onChange={(e) => setEditTime(e.target.value)}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+            </div>
+            <input
+              required
+              placeholder="Reason for time change (required)"
+              value={editReason}
+              onChange={(e) => setEditReason(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingPunch(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white"
+              >
+                Update Time
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

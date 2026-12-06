@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest';
+import {
+  checkGeofence,
+  evaluatePunchInShift,
+  evaluatePunchOutShift,
+  getLocalParts,
+  haversineDistanceMeters,
+  localDateTimeToUtcIso,
+  toCsv,
+  type Location,
+  type Shift,
+} from '../index.js';
+
+describe('geo', () => {
+  it('computes haversine distance accurately', () => {
+    // ~111m per 0.001 degree latitude
+    const d = haversineDistanceMeters(19.076, 72.8777, 19.077, 72.8777);
+    expect(d).toBeGreaterThan(105);
+    expect(d).toBeLessThan(118);
+  });
+
+  it('matches inside nearest active geofence', () => {
+    const locations: Location[] = [
+      {
+        id: '1',
+        tenant_id: 't1',
+        name: 'HQ',
+        lat: 19.076,
+        lng: 72.8777,
+        radius_m: 150,
+        active: 1,
+        created_at: '',
+      },
+      {
+        id: '2',
+        tenant_id: 't1',
+        name: 'Inactive',
+        lat: 19.077,
+        lng: 72.8777,
+        radius_m: 500,
+        active: 0,
+        created_at: '',
+      },
+    ];
+    const inside = checkGeofence(19.0765, 72.8777, locations);
+    expect(inside.inside).toBe(true);
+    expect(inside.location?.id).toBe('1');
+
+    const outside = checkGeofence(19.08, 72.8777, locations);
+    expect(outside.inside).toBe(false);
+    expect(outside.location?.id).toBe('1');
+  });
+});
+
+describe('time & shift', () => {
+  const dayShift: Shift = {
+    id: 's1',
+    tenant_id: 't1',
+    name: 'General',
+    start_time: '09:30',
+    end_time: '18:30',
+    earliest_in_min: 60,
+    grace_late_min: 15,
+    punch_out_window_min: 120,
+    timeout_hours: 12,
+    timeout_action: 'flag',
+    created_at: '',
+  };
+
+  it('converts Asia/Kolkata local time to UTC ISO and back', () => {
+    const utc = localDateTimeToUtcIso('2026-12-06', '09:30', 'Asia/Kolkata');
+    expect(utc).toBe('2026-12-06T04:00:00.000Z');
+    const local = getLocalParts(utc, 'Asia/Kolkata');
+    expect(local.dateStr).toBe('2026-12-06');
+    expect(local.timeStr).toBe('09:30');
+  });
+
+  it('evaluates punch-in earliest, on-time, and late', () => {
+    // 08:20 IST -> too early
+    const tooEarly = localDateTimeToUtcIso('2026-12-06', '08:20', 'Asia/Kolkata');
+    expect(evaluatePunchInShift(tooEarly, dayShift, 'Asia/Kolkata').allowed).toBe(false);
+
+    // 09:40 IST -> on time (grace 15m -> 09:45)
+    const onTime = localDateTimeToUtcIso('2026-12-06', '09:40', 'Asia/Kolkata');
+    const onTimeRes = evaluatePunchInShift(onTime, dayShift, 'Asia/Kolkata');
+    expect(onTimeRes.allowed).toBe(true);
+    expect(onTimeRes.late).toBe(false);
+
+    // 09:50 IST -> late
+    const late = localDateTimeToUtcIso('2026-12-06', '09:50', 'Asia/Kolkata');
+    const lateRes = evaluatePunchInShift(late, dayShift, 'Asia/Kolkata');
+    expect(lateRes.allowed).toBe(true);
+    expect(lateRes.late).toBe(true);
+  });
+
+  it('evaluates punch-out window', () => {
+    const openIn = localDateTimeToUtcIso('2026-12-06', '09:30', 'Asia/Kolkata');
+    // 14:00 IST -> before 16:30 punch out start
+    const earlyOut = localDateTimeToUtcIso('2026-12-06', '14:00', 'Asia/Kolkata');
+    expect(evaluatePunchOutShift(earlyOut, openIn, dayShift, 'Asia/Kolkata').allowed).toBe(false);
+
+    // 18:35 IST -> inside window
+    const validOut = localDateTimeToUtcIso('2026-12-06', '18:35', 'Asia/Kolkata');
+    expect(evaluatePunchOutShift(validOut, openIn, dayShift, 'Asia/Kolkata').allowed).toBe(true);
+  });
+});
+
+describe('csv', () => {
+  it('escapes commas and quotes', () => {
+    const csv = toCsv(['Name', 'Note'], [['Alice, B.', 'Said "hi"']]);
+    expect(csv).toBe('Name,Note\r\n"Alice, B.","Said ""hi"""\r\n');
+  });
+});

@@ -1,0 +1,539 @@
+'use client';
+
+import { useRef, useState } from 'react';
+import { Camera, KeyRound, Plus, Smartphone, Trash2, UserX } from 'lucide-react';
+import {
+  formatDisplayDateTime,
+  type DeviceRecord,
+  type Employee,
+  type Location,
+  type Shift,
+} from '@attendance/shared';
+import { ApiError, apiRequest } from '@/lib/api';
+import { extractSingleFaceDescriptor, getFaceApi } from '@/lib/face-api-client';
+
+interface CapturedFace {
+  blob: Blob;
+  previewUrl: string;
+  descriptor: number[];
+}
+
+export function EmployeesTab({
+  employees,
+  shifts,
+  locations,
+  timezone,
+  onReload,
+}: {
+  employees: Array<Employee & { shift_name?: string | null }>;
+  shifts: Shift[];
+  locations: Location[];
+  timezone: string;
+  onReload: () => Promise<void>;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [showAdd, setShowAdd] = useState(false);
+  const [form, setForm] = useState({
+    emp_code: '',
+    name: '',
+    phone: '',
+    pin: '123456',
+    shift_id: shifts[0]?.id || '',
+    location_ids: [] as string[],
+  });
+
+  // Face capture modal
+  const [faceEmp, setFaceEmp] = useState<Employee | null>(null);
+  const [captured, setCaptured] = useState<CapturedFace[]>([]);
+  const [consent, setConsent] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+  const [savingFaces, setSavingFaces] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  // Devices modal
+  const [deviceEmp, setDeviceEmp] = useState<Employee | null>(null);
+  const [devices, setDevices] = useState<DeviceRecord[]>([]);
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await apiRequest('/api/admin/employees', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...form,
+          shift_id: form.shift_id || null,
+        }),
+      });
+      setShowAdd(false);
+      setForm({
+        emp_code: '',
+        name: '',
+        phone: '',
+        pin: '123456',
+        shift_id: shifts[0]?.id || '',
+        location_ids: [],
+      });
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to create employee');
+    }
+  };
+
+  const toggleLocation = (locId: string) => {
+    setForm((prev) => ({
+      ...prev,
+      location_ids: prev.location_ids.includes(locId)
+        ? prev.location_ids.filter((id) => id !== locId)
+        : [...prev.location_ids, locId],
+    }));
+  };
+
+  const openFaceModal = async (emp: Employee) => {
+    setError(null);
+    setFaceEmp(emp);
+    setCaptured([]);
+    setConsent(false);
+    try {
+      await getFaceApi();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => {});
+        }
+      }, 100);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to start camera/face models');
+    }
+  };
+
+  const closeFaceModal = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    captured.forEach((c) => URL.revokeObjectURL(c.previewUrl));
+    setFaceEmp(null);
+    setCaptured([]);
+  };
+
+  const capturePhoto = async () => {
+    if (!videoRef.current || captured.length >= 5) return;
+    setError(null);
+    setCapturing(true);
+    try {
+      const video = videoRef.current;
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth || 640;
+      canvas.height = video.videoHeight || 480;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      const descriptor = await extractSingleFaceDescriptor(canvas);
+      const blob = await new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Failed to encode photo'))),
+          'image/jpeg',
+          0.8
+        )
+      );
+      const previewUrl = URL.createObjectURL(blob);
+      setCaptured((prev) => [...prev, { blob, previewUrl, descriptor }]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Face detection failed');
+    } finally {
+      setCapturing(false);
+    }
+  };
+
+  const saveFaces = async () => {
+    if (!faceEmp) return;
+    if (captured.length < 3 || captured.length > 5) {
+      setError('Capture 3 to 5 valid face photos before saving.');
+      return;
+    }
+    if (!consent) {
+      setError('Employee consent checkbox is required before storing biometric data.');
+      return;
+    }
+    setSavingFaces(true);
+    setError(null);
+    try {
+      const fd = new FormData();
+      fd.append('consent', 'true');
+      fd.append('descriptors', JSON.stringify(captured.map((c) => c.descriptor)));
+      captured.forEach((c, idx) => fd.append('photos', c.blob, `face-${idx + 1}.jpg`));
+      await apiRequest(`/api/admin/employees/${faceEmp.id}/faces`, {
+        method: 'POST',
+        body: fd,
+      });
+      closeFaceModal();
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to save face data');
+    } finally {
+      setSavingFaces(false);
+    }
+  };
+
+  const handleResetPin = async (emp: Employee) => {
+    const pin = window.prompt(`Enter temporary 4-8 digit PIN for ${emp.name}:`, '123456');
+    if (!pin) return;
+    await apiRequest(`/api/admin/employees/${emp.id}/reset-pin`, {
+      method: 'POST',
+      body: JSON.stringify({ pin }),
+    });
+    await onReload();
+  };
+
+  const handleDeactivate = async (emp: Employee) => {
+    if (!window.confirm(`Deactivate ${emp.name} and permanently delete their face photos?`)) {
+      return;
+    }
+    await apiRequest(`/api/admin/employees/${emp.id}`, { method: 'DELETE' });
+    await onReload();
+  };
+
+  const openDevices = async (emp: Employee) => {
+    setDeviceEmp(emp);
+    const res = await apiRequest<{ devices: DeviceRecord[] }>(
+      `/api/admin/employees/${emp.id}/devices`
+    );
+    setDevices(res.devices);
+  };
+
+  return (
+    <div className="space-y-4">
+      {error && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {error}
+        </div>
+      )}
+
+      <div className="flex justify-end">
+        <button
+          onClick={() => setShowAdd((v) => !v)}
+          className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+        >
+          <Plus className="h-4 w-4" /> Register Employee
+        </button>
+      </div>
+
+      {showAdd && (
+        <form onSubmit={handleCreate} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
+          <h3 className="text-sm font-bold text-slate-900">New Employee</h3>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <input
+              required
+              placeholder="Emp Code (e.g. EMP01)"
+              value={form.emp_code}
+              onChange={(e) => setForm({ ...form, emp_code: e.target.value })}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
+            />
+            <input
+              required
+              placeholder="Full Name"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
+            />
+            <input
+              required
+              placeholder="Phone Number"
+              value={form.phone}
+              onChange={(e) => setForm({ ...form, phone: e.target.value })}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
+            />
+            <input
+              required
+              placeholder="Temp PIN (6 digits)"
+              value={form.pin}
+              onChange={(e) => setForm({ ...form, pin: e.target.value })}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Shift</label>
+              <select
+                value={form.shift_id}
+                onChange={(e) => setForm({ ...form, shift_id: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              >
+                <option value="">No Shift Restriction</option>
+                {shifts.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.start_time}–{s.end_time})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Allowed Geofence Locations
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {locations
+                  .filter((l) => l.active === 1)
+                  .map((loc) => (
+                    <label
+                      key={loc.id}
+                      className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={form.location_ids.includes(loc.id)}
+                        onChange={() => toggleLocation(loc.id)}
+                      />
+                      {loc.name}
+                    </label>
+                  ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAdd(false)}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white"
+            >
+              Save Employee
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="overflow-hidden rounded-2xl bg-white shadow-sm">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
+              <tr>
+                <th className="px-4 py-3">Employee</th>
+                <th className="px-4 py-3">Phone</th>
+                <th className="px-4 py-3">Shift</th>
+                <th className="px-4 py-3">Face Photos</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {employees.map((emp) => (
+                <tr key={emp.id} className="hover:bg-slate-50">
+                  <td className="px-4 py-3 font-semibold text-slate-900">
+                    {emp.name}
+                    <div className="font-mono text-[11px] font-normal text-slate-500">
+                      {emp.emp_code}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3">{emp.phone}</td>
+                  <td className="px-4 py-3">{emp.shift_name || '—'}</td>
+                  <td className="px-4 py-3">
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-semibold ${
+                        (emp.face_count || 0) >= 3
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-amber-50 text-amber-700'
+                      }`}
+                    >
+                      {emp.face_count || 0} photos
+                    </span>
+                  </td>
+                  <td className="px-4 py-3">
+                    {emp.active === 1 ? (
+                      <span className="text-emerald-700 font-semibold">Active</span>
+                    ) : (
+                      <span className="text-slate-400">Inactive</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    <div className="inline-flex flex-wrap justify-end gap-1.5">
+                      <button
+                        onClick={() => openFaceModal(emp)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        <Camera className="h-3.5 w-3.5" /> Faces
+                      </button>
+                      <button
+                        onClick={() => openDevices(emp)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        <Smartphone className="h-3.5 w-3.5" /> Devices
+                      </button>
+                      <button
+                        onClick={() => handleResetPin(emp)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" /> Reset PIN
+                      </button>
+                      {emp.active === 1 && (
+                        <button
+                          onClick={() => handleDeactivate(emp)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2 py-1 font-medium text-red-700 hover:bg-red-100"
+                        >
+                          <UserX className="h-3.5 w-3.5" /> Deactivate
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {employees.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                    No employees registered yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {faceEmp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold">
+                  Capture Face Photos &middot; {faceEmp.name}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Capture 3 to 5 photos: front, slight left, slight right, and different lighting.
+                </p>
+              </div>
+              <button onClick={closeFaceModal} className="text-xs font-semibold text-slate-500">
+                Close
+              </button>
+            </div>
+
+            <div className="overflow-hidden rounded-xl bg-black">
+              <video
+                ref={videoRef}
+                playsInline
+                muted
+                className="aspect-[4/3] w-full scale-x-[-1] object-cover"
+              />
+            </div>
+
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-600">
+                Captured: {captured.length} / 5 (minimum 3)
+              </span>
+              <button
+                type="button"
+                disabled={capturing || captured.length >= 5}
+                onClick={capturePhoto}
+                className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                <Camera className="h-4 w-4" />
+                {capturing ? 'Checking Face...' : 'Capture Photo'}
+              </button>
+            </div>
+
+            {captured.length > 0 && (
+              <div className="grid grid-cols-5 gap-2">
+                {captured.map((c, idx) => (
+                  <div key={idx} className="relative">
+                    <img
+                      src={c.previewUrl}
+                      alt={`Capture ${idx + 1}`}
+                      className="h-16 w-full rounded-lg object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        URL.revokeObjectURL(c.previewUrl);
+                        setCaptured((prev) => prev.filter((_, i) => i !== idx));
+                      }}
+                      className="absolute -right-1 -top-1 rounded-full bg-red-600 p-0.5 text-white"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <label className="flex items-start gap-2 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={consent}
+                onChange={(e) => setConsent(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                Employee has given explicit consent to store face photos and biometric descriptors
+                for attendance verification.
+              </span>
+            </label>
+
+            <button
+              type="button"
+              disabled={savingFaces || captured.length < 3 || !consent}
+              onClick={saveFaces}
+              className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+            >
+              {savingFaces ? 'Uploading...' : 'Save Registered Faces'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {deviceEmp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg space-y-3 rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold">Devices &middot; {deviceEmp.name}</h3>
+              <button
+                onClick={() => setDeviceEmp(null)}
+                className="text-xs font-semibold text-slate-500"
+              >
+                Close
+              </button>
+            </div>
+            <div className="rounded-xl bg-blue-50 p-3 text-xs text-blue-900">
+              <strong>Note on Device IDs:</strong> Clearing browser data, uninstalling the PWA,
+              or switching phones creates a new Device ID. On iPhone, the installed PWA and Safari
+              have separate storage, and iOS may clear unused non-installed site storage after ~7
+              days. Treat new-device badges as an audit hint only.
+            </div>
+            <div className="max-h-64 space-y-2 overflow-y-auto">
+              {devices.map((d) => (
+                <div key={d.id} className="rounded-xl border border-slate-100 p-3 text-xs">
+                  <p className="font-mono font-semibold text-slate-800">{d.device_id}</p>
+                  <p className="text-slate-500">
+                    First: {formatDisplayDateTime(d.first_seen_at, timezone)} &middot; Last:{' '}
+                    {formatDisplayDateTime(d.last_seen_at, timezone)}
+                  </p>
+                  <p className="mt-1 truncate text-slate-500">
+                    {d.platform || '—'} &middot; {d.screen || '—'} &middot; {d.ua || '—'}
+                  </p>
+                </div>
+              ))}
+              {devices.length === 0 && (
+                <p className="py-4 text-center text-xs text-slate-500">
+                  No punches recorded from any device yet.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

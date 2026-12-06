@@ -1,0 +1,147 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ClipboardCheck,
+  FileBarChart,
+  LogOut,
+  MapPin,
+  Settings,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
+import {
+  DEFAULT_SETTINGS,
+  type Employee,
+  type Location,
+  type Shift,
+  type TenantSettings,
+} from '@attendance/shared';
+import { apiRequest } from '@/lib/api';
+import { useAuthSession } from '@/components/useAuthSession';
+import { ReviewPunchesTab } from '@/components/admin/ReviewPunchesTab';
+import { EmployeesTab } from '@/components/admin/EmployeesTab';
+import { LocationsTab } from '@/components/admin/LocationsTab';
+import { ShiftsSettingsTab } from '@/components/admin/ShiftsSettingsTab';
+import { ReportsAuditTab } from '@/components/admin/ReportsAuditTab';
+
+type AdminTab = 'punches' | 'employees' | 'locations' | 'rules' | 'reports';
+
+export default function AdminDashboardPage() {
+  const { user, loading, logout } = useAuthSession('admin');
+  const [tab, setTab] = useState<AdminTab>('punches');
+  const [employees, setEmployees] = useState<Array<Employee & { shift_name?: string | null }>>([]);
+  const [locations, setLocations] = useState<Location[]>([]);
+  const [shifts, setShifts] = useState<Shift[]>([]);
+  const [settings, setSettings] = useState<TenantSettings>({
+    tenant_id: '',
+    ...DEFAULT_SETTINGS,
+    updated_at: '',
+  });
+
+  const loadWorkspace = useCallback(async () => {
+    const [eRes, lRes, sRes, setRes] = await Promise.all([
+      apiRequest<{ employees: Array<Employee & { shift_name?: string | null }> }>(
+        '/api/admin/employees'
+      ),
+      apiRequest<{ locations: Location[] }>('/api/admin/locations'),
+      apiRequest<{ shifts: Shift[] }>('/api/admin/shifts'),
+      apiRequest<{ settings: TenantSettings }>('/api/admin/settings'),
+    ]);
+    setEmployees(eRes.employees);
+    setLocations(lRes.locations);
+    setShifts(sRes.shifts);
+    setSettings(setRes.settings);
+  }, []);
+
+  useEffect(() => {
+    if (user) {
+      loadWorkspace().catch(() => {});
+    }
+  }, [user, loadWorkspace]);
+
+  if (loading || !user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">
+        Loading Tenant Admin Console...
+      </div>
+    );
+  }
+
+  const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+    { id: 'punches', label: 'Punches & Review', icon: <ClipboardCheck className="h-4 w-4" /> },
+    { id: 'employees', label: 'Employees', icon: <Users className="h-4 w-4" /> },
+    { id: 'locations', label: 'Locations', icon: <MapPin className="h-4 w-4" /> },
+    { id: 'rules', label: 'Shifts & Rules', icon: <Settings className="h-4 w-4" /> },
+    { id: 'reports', label: 'Reports & Audit', icon: <FileBarChart className="h-4 w-4" /> },
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-100">
+      <header className="bg-slate-900 text-white shadow">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
+          <div className="flex items-center gap-3">
+            <ShieldCheck className="h-6 w-6 text-blue-400" />
+            <div>
+              <h1 className="text-base font-bold">
+                {user.tenant_name} &middot; Admin Console
+              </h1>
+              <p className="text-xs text-slate-400">
+                {user.name} &middot; {user.timezone}
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={logout}
+            className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium hover:bg-slate-700"
+          >
+            <LogOut className="h-4 w-4" /> Logout
+          </button>
+        </div>
+      </header>
+
+      <div className="mx-auto max-w-6xl px-4 py-5">
+        <nav className="mb-5 flex flex-wrap gap-2">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+                tab === t.id
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {t.icon}
+              {t.label}
+            </button>
+          ))}
+        </nav>
+
+        {tab === 'punches' && (
+          <ReviewPunchesTab
+            employees={employees}
+            locations={locations}
+            timezone={user.timezone}
+          />
+        )}
+        {tab === 'employees' && (
+          <EmployeesTab
+            employees={employees}
+            shifts={shifts}
+            locations={locations}
+            timezone={user.timezone}
+            onReload={loadWorkspace}
+          />
+        )}
+        {tab === 'locations' && (
+          <LocationsTab locations={locations} onReload={loadWorkspace} />
+        )}
+        {tab === 'rules' && (
+          <ShiftsSettingsTab shifts={shifts} settings={settings} onReload={loadWorkspace} />
+        )}
+        {tab === 'reports' && <ReportsAuditTab timezone={user.timezone} />}
+      </div>
+    </div>
+  );
+}

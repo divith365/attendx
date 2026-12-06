@@ -1,0 +1,631 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  CheckCircle2,
+  Clock,
+  History,
+  LogOut,
+  MapPin,
+  RefreshCw,
+  ShieldAlert,
+  XCircle,
+} from 'lucide-react';
+import {
+  formatDisplayDateTime,
+  formatDisplayTime,
+  type Location,
+  type Punch,
+  type PunchType,
+  type Shift,
+  type TenantSettings,
+} from '@attendance/shared';
+import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
+import { ensureDeviceId, getDeviceFingerprint } from '@/lib/device-id';
+import {
+  captureCompressedSelfie,
+  computeMinFaceDistance,
+  extractSingleFaceDescriptor,
+  getFaceApi,
+} from '@/lib/face-api-client';
+import {
+  createLivenessTracker,
+  evaluateLivenessFrame,
+  getChallengeLabel,
+  getFaceLandmarker,
+  pickRandomChallenge,
+  type LivenessChallengeType,
+} from '@/lib/liveness-client';
+import { useAuthSession } from '@/components/useAuthSession';
+
+interface StatusPayload {
+  employee: {
+    id: string;
+    emp_code: string;
+    name: string;
+    phone: string;
+    shift_id: string | null;
+    face_count: number;
+  };
+  open_punch: Punch | null;
+  today_punches: Array<Punch & { location_name?: string | null }>;
+  shift: Shift | null;
+  locations: Location[];
+  settings: TenantSettings;
+}
+
+type FlowStep =
+  | 'idle'
+  | 'gps'
+  | 'models'
+  | 'liveness'
+  | 'matching'
+  | 'submitting'
+  | 'result';
+
+export default function EmployeePage() {
+  const { user, loading, logout } = useAuthSession('employee');
+  const [tab, setTab] = useState<'punch' | 'history'>('punch');
+  const [statusData, setStatusData] = useState<StatusPayload | null>(null);
+  const [descriptors, setDescriptors] = useState<number[][]>([]);
+  const [history, setHistory] = useState<Array<Punch & { location_name?: string | null }>>([]);
+  const [deviceId, setDeviceId] = useState<string>('');
+  const [error, setError] = useState<string | null>(null);
+
+  // Punch flow state
+  const [step, setStep] = useState<FlowStep>('idle');
+  const [punchType, setPunchType] = useState<PunchType>('in');
+  const [challenge, setChallenge] = useState<LivenessChallengeType>('blink');
+  const [attempt, setAttempt] = useState(1);
+  const [secondsLeft, setSecondsLeft] = useState(10);
+  const [liveHint, setLiveHint] = useState<string>('');
+  const [resultPunch, setResultPunch] = useState<Punch | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const cancelFlowRef = useRef(false);
+
+  const stopCamera = useCallback(() => {
+    cancelFlowRef.current = true;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+  }, []);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [st, fc, hist] = await Promise.all([
+        apiRequest<StatusPayload>('/api/me/status'),
+        apiRequest<{ faces: Array<{ descriptor: number[] }> }>('/api/me/faces'),
+        apiRequest<{ punches: Array<Punch & { location_name?: string | null }> }>(
+          '/api/me/history'
+        ),
+      ]);
+      setStatusData(st);
+      setDescriptors(fc.faces.map((f) => f.descriptor));
+      setHistory(hist.punches);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to load attendance data');
+    }
+  }, []);
+
+  useEffect(() => {
+    ensureDeviceId().then(setDeviceId).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (user) loadData();
+    return () => stopCamera();
+  }, [user, loadData, stopCamera]);
+
+  const getHighAccuracyGps = (): Promise<GeolocationPosition> =>
+    new Promise((resolve, reject) => {
+      if (!navigator.geolocation) {
+        reject(new Error('GPS geolocation is not supported on this browser.'));
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(resolve, (err) => {
+        reject(new Error(err.message || 'Location permission denied or unavailable.'));
+      }, {
+        enableHighAccuracy: true,
+        timeout: 15000,
+        maximumAge: 0,
+      });
+    });
+
+  const startPunchFlow = async (type: PunchType) => {
+    if (!statusData) return;
+    cancelFlowRef.current = false;
+    setError(null);
+    setResultPunch(null);
+    setPunchType(type);
+    setStep('gps');
+
+    let coords: { lat: number; lng: number; accuracy: number };
+    try {
+      const pos = await getHighAccuracyGps();
+      coords = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: Math.round(pos.coords.accuracy),
+      };
+      if (coords.accuracy > statusData.settings.min_gps_accuracy_m) {
+        setStep('idle');
+        setError(
+          `GPS accuracy is ${coords.accuracy}m (required <= ${statusData.settings.min_gps_accuracy_m}m). Move outdoors or near a window and retry.`
+        );
+        return;
+      }
+    } catch (err) {
+      setStep('idle');
+      setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
+      return;
+    }
+
+    setStep('models');
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+    } catch {
+      setStep('idle');
+      setError('Camera permission denied. Allow camera access to punch.');
+      return;
+    }
+
+    setStep('liveness');
+    // Wait for video element to mount & play
+    await new Promise((r) => setTimeout(r, 150));
+    const video = videoRef.current;
+    if (!video) {
+      stopCamera();
+      setStep('idle');
+      return;
+    }
+    video.srcObject = stream;
+    await video.play();
+
+    let livenessPassed = statusData.settings.liveness_required === 0;
+
+    if (!livenessPassed) {
+      try {
+        const landmarker = await getFaceLandmarker();
+
+        // Up to 3 attempts, 10 seconds each per spec section 8
+        for (let att = 1; att <= 3 && !livenessPassed && !cancelFlowRef.current; att++) {
+          const ch = pickRandomChallenge();
+          setAttempt(att);
+          setChallenge(ch);
+          setSecondsLeft(10);
+          setLiveHint(getChallengeLabel(ch));
+
+          const tracker = createLivenessTracker();
+          const deadline = performance.now() + 10_000;
+
+          while (performance.now() < deadline && !cancelFlowRef.current) {
+            const remaining = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+            setSecondsLeft(remaining);
+
+            if (video.readyState >= 2) {
+              const { passed, metrics } = evaluateLivenessFrame(
+                landmarker,
+                video,
+                performance.now(),
+                ch,
+                tracker
+              );
+              if (!metrics.faceDetected) {
+                setLiveHint('Position your face clearly in the oval');
+              } else {
+                setLiveHint(getChallengeLabel(ch));
+              }
+              if (passed) {
+                livenessPassed = true;
+                break;
+              }
+            }
+            await new Promise((r) => setTimeout(r, 80));
+          }
+        }
+      } catch {
+        stopCamera();
+        setStep('idle');
+        setError('Liveness models failed to load. Check network or retry.');
+        return;
+      }
+    }
+
+    if (cancelFlowRef.current) {
+      setStep('idle');
+      return;
+    }
+
+    setStep('matching');
+    let selfieBlob: Blob;
+    let score = 9.99;
+
+    try {
+      const { blob, canvas } = await captureCompressedSelfie(video, 640, 0.7);
+      selfieBlob = blob;
+
+      try {
+        await getFaceApi();
+        const probe = await extractSingleFaceDescriptor(canvas);
+        score = computeMinFaceDistance(probe, descriptors);
+      } catch {
+        // Keep high distance score if face detection/descriptor fails so server sends to pending review
+        score = 9.99;
+      }
+    } catch (err) {
+      stopCamera();
+      setStep('idle');
+      setError(err instanceof Error ? err.message : 'Failed to capture selfie');
+      return;
+    }
+
+    stopCamera();
+    setStep('submitting');
+
+    try {
+      const devId = deviceId || (await ensureDeviceId());
+      const form = new FormData();
+      form.append('type', type);
+      form.append('lat', String(coords.lat));
+      form.append('lng', String(coords.lng));
+      form.append('accuracy', String(coords.accuracy));
+      form.append('score', String(score));
+      form.append('liveness', String(livenessPassed));
+      form.append('device_meta', JSON.stringify(getDeviceFingerprint()));
+      form.append('selfie', selfieBlob, 'selfie.jpg');
+
+      const res = await apiRequest<{ punch: Punch }>('/api/punch', {
+        method: 'POST',
+        headers: devId ? { 'X-Device-Id': devId } : undefined,
+        body: form,
+      });
+
+      setResultPunch(res.punch);
+      setStep('result');
+      await loadData();
+    } catch (err) {
+      setStep('idle');
+      setError(err instanceof ApiError ? err.message : 'Failed to submit punch');
+    }
+  };
+
+  if (loading || !user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">
+        Loading workspace...
+      </div>
+    );
+  }
+
+  const tz = user.timezone || 'Asia/Kolkata';
+  const openPunch = statusData?.open_punch;
+
+  return (
+    <div className="mx-auto flex min-h-screen max-w-lg flex-col bg-slate-50 pb-20">
+      <header className="sticky top-0 z-20 flex items-center justify-between bg-slate-900 px-4 py-3 text-white shadow">
+        <div>
+          <p className="text-xs font-medium text-blue-300">{user.tenant_name}</p>
+          <h1 className="text-base font-bold">{user.name}</h1>
+        </div>
+        <button
+          onClick={logout}
+          className="flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium hover:bg-slate-700"
+        >
+          <LogOut className="h-3.5 w-3.5" /> Logout
+        </button>
+      </header>
+
+      <main className="flex-1 space-y-4 p-4">
+        {error && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+
+        {tab === 'punch' && (
+          <>
+            {statusData && (
+              <div className="rounded-2xl bg-white p-4 shadow-sm">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-xs font-semibold uppercase text-slate-400">
+                      Current Status
+                    </p>
+                    <p className="mt-0.5 text-lg font-bold text-slate-900">
+                      {openPunch ? 'Punched In' : 'Not Punched In'}
+                    </p>
+                    {openPunch && (
+                      <p className="text-xs text-slate-500">
+                        Since {formatDisplayTime(openPunch.effective_time, tz)}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    onClick={loadData}
+                    className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-slate-50"
+                    title="Refresh"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {statusData.shift && (
+                  <div className="mt-3 flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                    <Clock className="h-4 w-4 text-blue-600" />
+                    <span>
+                      Shift: <strong>{statusData.shift.name}</strong> ({statusData.shift.start_time} –{' '}
+                      {statusData.shift.end_time})
+                    </span>
+                  </div>
+                )}
+
+                <div className="mt-2 flex items-start gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                  <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <span>
+                    Allowed sites:{' '}
+                    {statusData.locations.length > 0
+                      ? statusData.locations.map((l) => `${l.name} (${l.radius_m}m)`).join(', ')
+                      : 'None assigned (ask Admin)'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {step === 'idle' || step === 'result' ? (
+              <div className="space-y-4">
+                {resultPunch && (
+                  <div
+                    className={`rounded-2xl border p-4 ${
+                      resultPunch.status === 'accepted'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                        : resultPunch.status === 'pending'
+                          ? 'border-amber-200 bg-amber-50 text-amber-900'
+                          : 'border-red-200 bg-red-50 text-red-900'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      {resultPunch.status === 'accepted' ? (
+                        <CheckCircle2 className="mt-0.5 h-6 w-6 text-emerald-600" />
+                      ) : resultPunch.status === 'pending' ? (
+                        <ShieldAlert className="mt-0.5 h-6 w-6 text-amber-600" />
+                      ) : (
+                        <XCircle className="mt-0.5 h-6 w-6 text-red-600" />
+                      )}
+                      <div>
+                        <p className="font-bold capitalize">
+                          Punch {resultPunch.type.toUpperCase()} — {resultPunch.status}
+                        </p>
+                        <p className="text-xs">
+                          Time: {formatDisplayDateTime(resultPunch.effective_time, tz)}
+                        </p>
+                        {resultPunch.reason && (
+                          <p className="mt-1 text-xs font-medium">
+                            Reason: {resultPunch.reason}
+                          </p>
+                        )}
+                        {resultPunch.flags && (
+                          <p className="mt-1 text-xs font-medium">
+                            Flags: {resultPunch.flags}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    disabled={!statusData || Boolean(openPunch)}
+                    onClick={() => startPunchFlow('in')}
+                    className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-6 text-white shadow-md transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                  >
+                    <Camera className="h-7 w-7" />
+                    <span className="text-base font-bold">Punch In</span>
+                  </button>
+
+                  <button
+                    disabled={!statusData || !openPunch}
+                    onClick={() => startPunchFlow('out')}
+                    className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-blue-600 py-6 text-white shadow-md transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                  >
+                    <Camera className="h-7 w-7" />
+                    <span className="text-base font-bold">Punch Out</span>
+                  </button>
+                </div>
+
+                {statusData && statusData.today_punches.length > 0 && (
+                  <div className="rounded-2xl bg-white p-4 shadow-sm">
+                    <h2 className="mb-2 text-xs font-semibold uppercase text-slate-500">
+                      Today&apos;s Punches
+                    </h2>
+                    <div className="space-y-2">
+                      {statusData.today_punches.map((p) => (
+                        <div
+                          key={p.id}
+                          className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs"
+                        >
+                          <div>
+                            <span className="font-bold uppercase">{p.type}</span> &middot;{' '}
+                            <span>{formatDisplayTime(p.effective_time, tz)}</span>
+                            {p.location_name && (
+                              <span className="text-slate-500"> &middot; {p.location_name}</span>
+                            )}
+                          </div>
+                          <span
+                            className={`rounded-full px-2 py-0.5 font-semibold capitalize ${
+                              p.status === 'accepted'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : p.status === 'pending'
+                                  ? 'bg-amber-100 text-amber-700'
+                                  : 'bg-red-100 text-red-700'
+                            }`}
+                          >
+                            {p.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-slate-900 p-4 text-white shadow-lg">
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-sm font-bold uppercase tracking-wide text-blue-300">
+                    Punch {punchType}
+                  </span>
+                  <button
+                    onClick={() => {
+                      stopCamera();
+                      setStep('idle');
+                    }}
+                    className="rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-slate-300"
+                  >
+                    Cancel
+                  </button>
+                </div>
+
+                {step === 'gps' && (
+                  <p className="py-12 text-center text-sm text-slate-300">
+                    Acquiring high-accuracy GPS coordinates...
+                  </p>
+                )}
+
+                {step === 'models' && (
+                  <p className="py-12 text-center text-sm text-slate-300">
+                    Starting camera &amp; loading face verification models...
+                  </p>
+                )}
+
+                {(step === 'liveness' || step === 'matching' || step === 'submitting') && (
+                  <div className="space-y-3">
+                    <div className="relative overflow-hidden rounded-2xl bg-black">
+                      <video
+                        ref={videoRef}
+                        playsInline
+                        muted
+                        className="aspect-[3/4] w-full scale-x-[-1] object-cover"
+                      />
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                        <div className="h-56 w-44 rounded-full border-2 border-dashed border-sky-400/80" />
+                      </div>
+                    </div>
+
+                    {step === 'liveness' && (
+                      <div className="rounded-xl bg-slate-800 p-3 text-center">
+                        <p className="text-xs font-semibold text-sky-400">
+                          Attempt {attempt} / 3 &middot; {secondsLeft}s
+                        </p>
+                        <p className="mt-1 text-base font-bold">
+                          {liveHint || getChallengeLabel(challenge)}
+                        </p>
+                      </div>
+                    )}
+
+                    {step === 'matching' && (
+                      <p className="text-center text-sm text-sky-300">
+                        Liveness verified! Matching face descriptor...
+                      </p>
+                    )}
+
+                    {step === 'submitting' && (
+                      <p className="text-center text-sm text-emerald-300">
+                        Uploading selfie &amp; verifying with server...
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === 'history' && (
+          <div className="space-y-2">
+            {history.map((p) => (
+              <div
+                key={p.id}
+                className="flex items-center justify-between rounded-2xl bg-white p-3.5 shadow-sm"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-bold uppercase">
+                      {p.type}
+                    </span>
+                    <span className="text-sm font-semibold text-slate-900">
+                      {formatDisplayDateTime(p.effective_time, tz)}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    {p.location_name || 'No location'}
+                    {p.reason ? ` · ${p.reason}` : ''}
+                    {p.flags ? ` · Flags: ${p.flags}` : ''}
+                    {p.source === 'admin' ? ' · Manual' : ''}
+                  </p>
+                </div>
+                <div className="flex flex-col items-end gap-1">
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold capitalize ${
+                      p.status === 'accepted'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : p.status === 'pending'
+                          ? 'bg-amber-50 text-amber-700'
+                          : 'bg-red-50 text-red-700'
+                    }`}
+                  >
+                    {p.status}
+                  </span>
+                  {p.selfie_url && (
+                    <a
+                      href={resolveFileUrl(p.selfie_url)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[11px] text-blue-600 underline"
+                    >
+                      Selfie
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+            {history.length === 0 && (
+              <div className="rounded-2xl bg-white p-8 text-center text-sm text-slate-500">
+                No attendance punches recorded yet.
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      <nav className="fixed bottom-0 left-0 right-0 z-20 mx-auto flex max-w-lg border-t border-slate-200 bg-white">
+        <button
+          onClick={() => setTab('punch')}
+          className={`flex flex-1 flex-col items-center py-2.5 text-xs font-semibold ${
+            tab === 'punch' ? 'text-blue-600' : 'text-slate-500'
+          }`}
+        >
+          <Camera className="mb-0.5 h-5 w-5" />
+          Punch
+        </button>
+        <button
+          onClick={() => setTab('history')}
+          className={`flex flex-1 flex-col items-center py-2.5 text-xs font-semibold ${
+            tab === 'history' ? 'text-blue-600' : 'text-slate-500'
+          }`}
+        >
+          <History className="mb-0.5 h-5 w-5" />
+          History
+        </button>
+      </nav>
+    </div>
+  );
+}

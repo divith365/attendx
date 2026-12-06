@@ -1,0 +1,184 @@
+export type UserRole = 'superadmin' | 'admin' | 'employee';
+
+export type TenantStatus = 'active' | 'suspended';
+
+export type TimeoutAction = 'flag' | 'auto_close';
+
+export type PunchType = 'in' | 'out';
+
+export type PunchStatus = 'accepted' | 'pending' | 'rejected';
+
+export type PunchSource = 'self' | 'admin';
+
+export interface Tenant {
+  id: string;
+  slug: string;
+  name: string;
+  status: TenantStatus;
+  plan: string;
+  timezone: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Superadmin {
+  id: string;
+  name: string;
+  email: string;
+  active: number;
+  created_at: string;
+}
+
+export interface TenantAdmin {
+  id: string;
+  tenant_id: string;
+  name: string;
+  phone: string;
+  must_change_pin: number;
+  failed_pin_count: number;
+  locked_until: string | null;
+  active: number;
+  created_at: string;
+}
+
+export interface Employee {
+  id: string;
+  tenant_id: string;
+  emp_code: string;
+  name: string;
+  phone: string;
+  must_change_pin: number;
+  failed_pin_count: number;
+  locked_until: string | null;
+  shift_id: string | null;
+  face_consent_at: string | null;
+  active: number;
+  created_at: string;
+  location_ids?: string[];
+  face_count?: number;
+}
+
+export interface EmployeeFace {
+  id: string;
+  tenant_id: string;
+  employee_id: string;
+  descriptor: number[];
+  photo_url?: string;
+  photo_r2_key: string;
+  created_at: string;
+}
+
+export interface Location {
+  id: string;
+  tenant_id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  radius_m: number;
+  active: number;
+  created_at: string;
+}
+
+export interface Shift {
+  id: string;
+  tenant_id: string;
+  name: string;
+  start_time: string; // HH:mm in tenant local time
+  end_time: string;   // HH:mm in tenant local time
+  earliest_in_min: number;
+  grace_late_min: number;
+  punch_out_window_min: number;
+  timeout_hours: number;
+  timeout_action: TimeoutAction;
+  created_at: string;
+}
+
+export interface TenantSettings {
+  tenant_id: string;
+  match_threshold: number;
+  min_gps_accuracy_m: number;
+  liveness_required: number;
+  selfie_retention_days: number;
+  updated_at: string;
+}
+
+export interface DeviceRecord {
+  id: string;
+  tenant_id: string;
+  employee_id: string;
+  device_id: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  ua: string | null;
+  platform: string | null;
+  screen: string | null;
+  tz: string | null;
+  language: string | null;
+  dpr: number | null;
+}
+
+export interface Punch {
+  id: string;
+  tenant_id: string;
+  employee_id: string;
+  employee_name?: string;
+  emp_code?: string;
+  type: PunchType;
+  server_time: string;
+  effective_time: string;
+  status: PunchStatus;
+  reason: string | null;
+  source: PunchSource;
+  location_id: string | null;
+  location_name?: string | null;
+  lat: number | null;
+  lng: number | null;
+  gps_accuracy_m: number | null;
+  distance_m: number | null;
+  match_score: number | null;
+  liveness_passed: number | null;
+  selfie_r2_key: string | null;
+  selfie_url?: string | null;
+  device_id: string | null;
+  new_device: number;
+  flags: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  created_at: string;
+}
+
+export interface AuditLog {
+  id: string;
+  tenant_id: string | null;
+  actor_type: UserRole | 'system';
+  actor_id: string;
+  actor_name?: string | null;
+  action: string;
+  punch_id: string | null;
+  employee_id: string | null;
+  old_value: string | null;
+  new_value: string | null;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface SessionUser {
+  sub: string;
+  role: UserRole;
+  tenant_id: string | null;
+  tenant_slug: string | null;
+  tenant_name: string | null;
+  timezone: string;
+  name: string;
+  must_change_pin: boolean;
+}
+
+export const DEFAULT_TIMEZONE = 'Asia/Kolkata';
+
+export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> = {
+  match_threshold: 0.5,
+  min_gps_accuracy_m: 50,
+  liveness_required: 1,
+  selfie_retention_days: 90,
+};

@@ -1,0 +1,1315 @@
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { getLocalParts, toCsv, type Punch } from '@attendance/shared';
+import type { AppEnv } from '../types.js';
+import { hashSecret, signFileUrl } from '../lib/crypto.js';
+import { writeAuditLog } from '../lib/audit.js';
+import { appendFlag, getTenantSettings } from '../lib/punch-helpers.js';
+import { requireAuth } from '../middleware/auth.js';
+
+const adminRoutes = new Hono<AppEnv>();
+
+adminRoutes.use('*', requireAuth({ roles: ['admin'] }));
+
+const createEmployeeSchema = z.object({
+  emp_code: z.string().trim().min(1).max(32),
+  name: z.string().trim().min(2).max(100),
+  phone: z.string().trim().min(6).max(20),
+  pin: z.string().regex(/^\d{4,8}$/, 'Temporary PIN must be 4-8 digits'),
+  shift_id: z.string().uuid().nullable().optional(),
+  location_ids: z.array(z.string().uuid()).optional().default([]),
+});
+
+const updateEmployeeSchema = z.object({
+  emp_code: z.string().trim().min(1).max(32).optional(),
+  name: z.string().trim().min(2).max(100).optional(),
+  phone: z.string().trim().min(6).max(20).optional(),
+  shift_id: z.string().uuid().nullable().optional(),
+  location_ids: z.array(z.string().uuid()).optional(),
+  active: z.number().int().min(0).max(1).optional(),
+});
+
+const resetPinSchema = z.object({
+  pin: z.string().regex(/^\d{4,8}$/, 'Temporary PIN must be 4-8 digits'),
+});
+
+const locationSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  radius_m: z.number().int().min(10).max(50_000),
+  active: z.number().int().min(0).max(1).optional().default(1),
+});
+
+const shiftSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  start_time: z.string().regex(/^\d{2}:\d{2}$/, 'Use HH:mm format'),
+  end_time: z.string().regex(/^\d{2}:\d{2}$/, 'Use HH:mm format'),
+  earliest_in_min: z.number().int().min(0).max(720).default(60),
+  grace_late_min: z.number().int().min(0).max(1440).default(15),
+  punch_out_window_min: z.number().int().min(0).max(1440).default(120),
+  timeout_hours: z.number().min(1).max(24).default(12),
+  timeout_action: z.enum(['flag', 'auto_close']).default('flag'),
+});
+
+const settingsSchema = z.object({
+  match_threshold: z.number().min(0.1).max(1.2),
+  min_gps_accuracy_m: z.number().int().min(5).max(5000),
+  liveness_required: z.number().int().min(0).max(1),
+  selfie_retention_days: z.number().int().min(1).max(3650),
+});
+
+const manualPunchSchema = z.object({
+  employee_id: z.string().uuid(),
+  type: z.enum(['in', 'out']),
+  effective_time: z.string().datetime(),
+  location_id: z.string().uuid().nullable().optional(),
+  reason: z.string().trim().min(3).max(300),
+});
+
+const editPunchTimeSchema = z.object({
+  effective_time: z.string().datetime(),
+  reason: z.string().trim().min(3).max(300),
+});
+
+const reviewSchema = z.object({
+  note: z.string().trim().max(300).optional(),
+});
+
+// ==================== EMPLOYEES ====================
+
+adminRoutes.get('/employees', async (c) => {
+  const tenantId = c.get('session').tenant_id!;
+  const rows = await c.env.DB.prepare(
+    `SELECT e.id, e.tenant_id, e.emp_code, e.name, e.phone, e.must_change_pin,
+            e.failed_pin_count, e.locked_until, e.shift_id, e.face_consent_at,
+            e.active, e.created_at,
+            s.name as shift_name,
+            (SELECT COUNT(*) FROM employee_faces f WHERE f.employee_id = e.id AND f.tenant_id = e.tenant_id) as face_count
+     FROM employees e
+     LEFT JOIN shifts s ON s.id = e.shift_id AND s.tenant_id = e.tenant_id
+     WHERE e.tenant_id = ?
+     ORDER BY e.created_at DESC`
+  )
+    .bind(tenantId)
+    .all<Record<string, unknown>>();
+
+  const locLinks = await c.env.DB.prepare(
+    'SELECT employee_id, location_id FROM employee_locations WHERE tenant_id = ?'
+  )
+    .bind(tenantId)
+    .all<{ employee_id: string; location_id: string }>();
+
+  const locMap = new Map<string, string[]>();
+  for (const link of locLinks.results) {
+    const arr = locMap.get(link.employee_id) ?? [];
+    arr.push(link.location_id);
+    locMap.set(link.employee_id, arr);
+  }
+
+  const employees = rows.results.map((r) => ({
+    ...r,
+    location_ids: locMap.get(String(r.id)) ?? [],
+  }));
+
+  return c.json({ employees });
+});
+
+adminRoutes.post('/employees', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = createEmployeeSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid employee payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const data = parsed.data;
+  const dup = await c.env.DB.prepare(
+    'SELECT id FROM employees WHERE tenant_id = ? AND (phone = ? OR emp_code = ?)'
+  )
+    .bind(tenantId, data.phone, data.emp_code)
+    .first();
+  if (dup) {
+    return c.json({ error: 'Phone number or employee code already exists in this tenant' }, 409);
+  }
+
+  if (data.shift_id) {
+    const shift = await c.env.DB.prepare(
+      'SELECT id FROM shifts WHERE id = ? AND tenant_id = ?'
+    )
+      .bind(data.shift_id, tenantId)
+      .first();
+    if (!shift) {
+      return c.json({ error: 'Shift not found in this tenant' }, 400);
+    }
+  }
+
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const { hash, salt } = await hashSecret(data.pin);
+
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `INSERT INTO employees (id, tenant_id, emp_code, name, phone, pin_hash, pin_salt, must_change_pin, shift_id, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?)`
+    ).bind(id, tenantId, data.emp_code, data.name, data.phone, hash, salt, data.shift_id ?? null, now),
+  ];
+
+  for (const locId of data.location_ids) {
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO employee_locations (tenant_id, employee_id, location_id)
+         SELECT ?, ?, id FROM locations WHERE id = ? AND tenant_id = ?`
+      ).bind(tenantId, id, locId, tenantId)
+    );
+  }
+
+  await c.env.DB.batch(stmts);
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'create_employee',
+    employeeId: id,
+    newValue: { emp_code: data.emp_code, name: data.name, phone: data.phone },
+    reason: 'Admin created employee',
+  });
+
+  return c.json({ id }, 201);
+});
+
+adminRoutes.get('/employees/:id', async (c) => {
+  const tenantId = c.get('session').tenant_id!;
+  const empId = c.req.param('id');
+
+  const emp = await c.env.DB.prepare(
+    `SELECT id, tenant_id, emp_code, name, phone, must_change_pin, failed_pin_count,
+            locked_until, shift_id, face_consent_at, active, created_at
+     FROM employees WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(empId, tenantId)
+    .first();
+
+  if (!emp) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  const [locs, faces, devices] = await Promise.all([
+    c.env.DB.prepare(
+      'SELECT location_id FROM employee_locations WHERE tenant_id = ? AND employee_id = ?'
+    )
+      .bind(tenantId, empId)
+      .all<{ location_id: string }>(),
+    c.env.DB.prepare(
+      'SELECT id, photo_r2_key, created_at FROM employee_faces WHERE tenant_id = ? AND employee_id = ? ORDER BY created_at ASC'
+    )
+      .bind(tenantId, empId)
+      .all<{ id: string; photo_r2_key: string; created_at: string }>(),
+    c.env.DB.prepare(
+      'SELECT * FROM devices WHERE tenant_id = ? AND employee_id = ? ORDER BY last_seen_at DESC'
+    )
+      .bind(tenantId, empId)
+      .all(),
+  ]);
+
+  const facePhotos = await Promise.all(
+    faces.results.map(async (f) => ({
+      id: f.id,
+      photo_url: await signFileUrl(f.photo_r2_key, c.env.FILE_SIGNING_SECRET, 600),
+      created_at: f.created_at,
+    }))
+  );
+
+  return c.json({
+    employee: {
+      ...emp,
+      location_ids: locs.results.map((l) => l.location_id),
+    },
+    faces: facePhotos,
+    devices: devices.results,
+  });
+});
+
+adminRoutes.patch('/employees/:id', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const empId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = updateEmployeeSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid employee update', details: parsed.error.flatten() }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id, emp_code, name, phone, shift_id, active FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(empId, tenantId)
+    .first<Record<string, unknown>>();
+  if (!existing) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  const data = parsed.data;
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE employees
+       SET emp_code = COALESCE(?, emp_code),
+           name = COALESCE(?, name),
+           phone = COALESCE(?, phone),
+           shift_id = CASE WHEN ? THEN ? ELSE shift_id END,
+           active = COALESCE(?, active)
+       WHERE id = ? AND tenant_id = ?`
+    ).bind(
+      data.emp_code ?? null,
+      data.name ?? null,
+      data.phone ?? null,
+      data.shift_id !== undefined ? 1 : 0,
+      data.shift_id ?? null,
+      data.active ?? null,
+      empId,
+      tenantId
+    ),
+  ];
+
+  if (data.location_ids !== undefined) {
+    stmts.push(
+      c.env.DB.prepare(
+        'DELETE FROM employee_locations WHERE tenant_id = ? AND employee_id = ?'
+      ).bind(tenantId, empId)
+    );
+    for (const locId of data.location_ids) {
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT OR IGNORE INTO employee_locations (tenant_id, employee_id, location_id)
+           SELECT ?, ?, id FROM locations WHERE id = ? AND tenant_id = ?`
+        ).bind(tenantId, empId, locId, tenantId)
+      );
+    }
+  }
+
+  await c.env.DB.batch(stmts);
+
+  // If employee was deactivated, delete face data per Section 11 privacy requirement
+  if (data.active === 0) {
+    const faceRows = await c.env.DB.prepare(
+      'SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
+    )
+      .bind(tenantId, empId)
+      .all<{ photo_r2_key: string }>();
+    for (const fr of faceRows.results) {
+      await c.env.SELFIE_BUCKET.delete(fr.photo_r2_key);
+    }
+    await c.env.DB.prepare(
+      'DELETE FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
+    )
+      .bind(tenantId, empId)
+      .run();
+  }
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: data.active === 0 ? 'deactivate_employee' : 'update_employee',
+    employeeId: empId,
+    oldValue: existing,
+    newValue: data,
+    reason: data.active === 0 ? 'Employee deactivated and face data purged' : 'Admin updated employee',
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.delete('/employees/:id', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const empId = c.req.param('id');
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(empId, tenantId)
+    .first();
+  if (!existing) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  const faceRows = await c.env.DB.prepare(
+    'SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
+  )
+    .bind(tenantId, empId)
+    .all<{ photo_r2_key: string }>();
+  for (const fr of faceRows.results) {
+    await c.env.SELFIE_BUCKET.delete(fr.photo_r2_key);
+  }
+
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM employee_faces WHERE tenant_id = ? AND employee_id = ?').bind(
+      tenantId,
+      empId
+    ),
+    c.env.DB.prepare(
+      'UPDATE employees SET active = 0 WHERE id = ? AND tenant_id = ?'
+    ).bind(empId, tenantId),
+  ]);
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'deactivate_employee',
+    employeeId: empId,
+    reason: 'Admin deactivated employee and deleted biometric data',
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.post('/employees/:id/faces', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const empId = c.req.param('id');
+
+  const emp = await c.env.DB.prepare(
+    'SELECT id FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(empId, tenantId)
+    .first();
+  if (!emp) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  const form = await c.req.formData();
+  const consent = String(form.get('consent') || '');
+  if (consent !== 'true' && consent !== '1') {
+    return c.json({ error: 'Employee biometric consent is required before saving face data' }, 400);
+  }
+
+  const descriptorsRaw = form.get('descriptors');
+  if (typeof descriptorsRaw !== 'string') {
+    return c.json({ error: 'Face descriptors JSON array is required' }, 400);
+  }
+
+  let descriptors: number[][];
+  try {
+    descriptors = JSON.parse(descriptorsRaw);
+  } catch {
+    return c.json({ error: 'Invalid descriptors JSON' }, 400);
+  }
+
+  const photos = (form.getAll('photos') as unknown[]).filter(
+    (f): f is { arrayBuffer: () => Promise<ArrayBuffer>; type?: string } =>
+      typeof f === 'object' && f !== null && 'arrayBuffer' in f
+  );
+  if (descriptors.length < 3 || descriptors.length > 5 || photos.length !== descriptors.length) {
+    return c.json(
+      { error: 'Please capture 3 to 5 valid face photos with matching descriptors' },
+      400
+    );
+  }
+
+  for (const desc of descriptors) {
+    if (!Array.isArray(desc) || desc.length !== 128 || desc.some((n) => !Number.isFinite(n))) {
+      return c.json({ error: 'Each face descriptor must contain 128 finite numbers' }, 400);
+    }
+  }
+
+  // Delete prior face photos/descriptors if re-capturing
+  const prior = await c.env.DB.prepare(
+    'SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
+  )
+    .bind(tenantId, empId)
+    .all<{ photo_r2_key: string }>();
+  for (const row of prior.results) {
+    await c.env.SELFIE_BUCKET.delete(row.photo_r2_key);
+  }
+
+  const now = new Date().toISOString();
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare('DELETE FROM employee_faces WHERE tenant_id = ? AND employee_id = ?').bind(
+      tenantId,
+      empId
+    ),
+    c.env.DB.prepare(
+      'UPDATE employees SET face_consent_at = ? WHERE id = ? AND tenant_id = ?'
+    ).bind(now, empId, tenantId),
+  ];
+
+  for (let i = 0; i < descriptors.length; i++) {
+    const faceId = crypto.randomUUID();
+    const r2Key = `tenants/${tenantId}/faces/${empId}/${faceId}.jpg`;
+    const buf = await photos[i].arrayBuffer();
+    await c.env.SELFIE_BUCKET.put(r2Key, buf, {
+      httpMetadata: { contentType: photos[i].type || 'image/jpeg' },
+    });
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO employee_faces (id, tenant_id, employee_id, descriptor_json, photo_r2_key, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).bind(faceId, tenantId, empId, JSON.stringify(descriptors[i]), r2Key, now)
+    );
+  }
+
+  await c.env.DB.batch(stmts);
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'register_faces',
+    employeeId: empId,
+    newValue: { photo_count: descriptors.length, consent_at: now },
+    reason: 'Admin registered employee face photos with consent',
+  });
+
+  return c.json({ ok: true, count: descriptors.length, consent_at: now }, 201);
+});
+
+adminRoutes.delete('/employees/:id/faces', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const empId = c.req.param('id');
+
+  const prior = await c.env.DB.prepare(
+    'SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
+  )
+    .bind(tenantId, empId)
+    .all<{ photo_r2_key: string }>();
+  for (const row of prior.results) {
+    await c.env.SELFIE_BUCKET.delete(row.photo_r2_key);
+  }
+
+  await c.env.DB.prepare(
+    'DELETE FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
+  )
+    .bind(tenantId, empId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'delete_faces',
+    employeeId: empId,
+    reason: 'Admin deleted employee face data',
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.post('/employees/:id/reset-pin', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const empId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = resetPinSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid PIN format' }, 400);
+  }
+
+  const emp = await c.env.DB.prepare(
+    'SELECT id FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(empId, tenantId)
+    .first();
+  if (!emp) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  const { hash, salt } = await hashSecret(parsed.data.pin);
+  await c.env.DB.prepare(
+    `UPDATE employees
+     SET pin_hash = ?, pin_salt = ?, must_change_pin = 1, failed_pin_count = 0, locked_until = NULL
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(hash, salt, empId, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'reset_pin',
+    employeeId: empId,
+    reason: 'Admin reset employee PIN',
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.get('/employees/:id/devices', async (c) => {
+  const tenantId = c.get('session').tenant_id!;
+  const empId = c.req.param('id');
+  const rows = await c.env.DB.prepare(
+    'SELECT * FROM devices WHERE tenant_id = ? AND employee_id = ? ORDER BY last_seen_at DESC'
+  )
+    .bind(tenantId, empId)
+    .all();
+  return c.json({ devices: rows.results });
+});
+
+// ==================== LOCATIONS ====================
+
+adminRoutes.get('/locations', async (c) => {
+  const tenantId = c.get('session').tenant_id!;
+  const rows = await c.env.DB.prepare(
+    'SELECT * FROM locations WHERE tenant_id = ? ORDER BY created_at DESC'
+  )
+    .bind(tenantId)
+    .all();
+  return c.json({ locations: rows.results });
+});
+
+adminRoutes.post('/locations', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = locationSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid location payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const d = parsed.data;
+  await c.env.DB.prepare(
+    `INSERT INTO locations (id, tenant_id, name, lat, lng, radius_m, active, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(id, tenantId, d.name, d.lat, d.lng, d.radius_m, d.active, now)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'create_location',
+    newValue: d,
+    reason: 'Admin created location',
+  });
+
+  return c.json({ id }, 201);
+});
+
+adminRoutes.patch('/locations/:id', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const locId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = locationSchema.partial().safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid location update' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT * FROM locations WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(locId, tenantId)
+    .first();
+  if (!existing) {
+    return c.json({ error: 'Location not found' }, 404);
+  }
+
+  const d = parsed.data;
+  await c.env.DB.prepare(
+    `UPDATE locations
+     SET name = COALESCE(?, name),
+         lat = COALESCE(?, lat),
+         lng = COALESCE(?, lng),
+         radius_m = COALESCE(?, radius_m),
+         active = COALESCE(?, active)
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(d.name ?? null, d.lat ?? null, d.lng ?? null, d.radius_m ?? null, d.active ?? null, locId, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'update_location',
+    oldValue: existing,
+    newValue: d,
+    reason: 'Admin updated location',
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.delete('/locations/:id', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const locId = c.req.param('id');
+  await c.env.DB.prepare('DELETE FROM locations WHERE id = ? AND tenant_id = ?')
+    .bind(locId, tenantId)
+    .run();
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'delete_location',
+    oldValue: { location_id: locId },
+    reason: 'Admin deleted location',
+  });
+  return c.json({ ok: true });
+});
+
+// ==================== SHIFTS ====================
+
+adminRoutes.get('/shifts', async (c) => {
+  const tenantId = c.get('session').tenant_id!;
+  const rows = await c.env.DB.prepare(
+    'SELECT * FROM shifts WHERE tenant_id = ? ORDER BY created_at ASC'
+  )
+    .bind(tenantId)
+    .all();
+  return c.json({ shifts: rows.results });
+});
+
+adminRoutes.post('/shifts', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = shiftSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid shift payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const d = parsed.data;
+  await c.env.DB.prepare(
+    `INSERT INTO shifts (id, tenant_id, name, start_time, end_time, earliest_in_min, grace_late_min, punch_out_window_min, timeout_hours, timeout_action, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      id,
+      tenantId,
+      d.name,
+      d.start_time,
+      d.end_time,
+      d.earliest_in_min,
+      d.grace_late_min,
+      d.punch_out_window_min,
+      d.timeout_hours,
+      d.timeout_action,
+      now
+    )
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'create_shift',
+    newValue: d,
+    reason: 'Admin created shift',
+  });
+
+  return c.json({ id }, 201);
+});
+
+adminRoutes.patch('/shifts/:id', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const shiftId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = shiftSchema.partial().safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid shift update' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT * FROM shifts WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(shiftId, tenantId)
+    .first();
+  if (!existing) {
+    return c.json({ error: 'Shift not found' }, 404);
+  }
+
+  const d = parsed.data;
+  await c.env.DB.prepare(
+    `UPDATE shifts
+     SET name = COALESCE(?, name),
+         start_time = COALESCE(?, start_time),
+         end_time = COALESCE(?, end_time),
+         earliest_in_min = COALESCE(?, earliest_in_min),
+         grace_late_min = COALESCE(?, grace_late_min),
+         punch_out_window_min = COALESCE(?, punch_out_window_min),
+         timeout_hours = COALESCE(?, timeout_hours),
+         timeout_action = COALESCE(?, timeout_action)
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(
+      d.name ?? null,
+      d.start_time ?? null,
+      d.end_time ?? null,
+      d.earliest_in_min ?? null,
+      d.grace_late_min ?? null,
+      d.punch_out_window_min ?? null,
+      d.timeout_hours ?? null,
+      d.timeout_action ?? null,
+      shiftId,
+      tenantId
+    )
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'update_shift',
+    oldValue: existing,
+    newValue: d,
+    reason: 'Admin updated shift',
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.delete('/shifts/:id', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const shiftId = c.req.param('id');
+  await c.env.DB.prepare('DELETE FROM shifts WHERE id = ? AND tenant_id = ?')
+    .bind(shiftId, tenantId)
+    .run();
+  return c.json({ ok: true });
+});
+
+// ==================== SETTINGS ====================
+
+adminRoutes.get('/settings', async (c) => {
+  const tenantId = c.get('session').tenant_id!;
+  const settings = await getTenantSettings(c.env.DB, tenantId);
+  return c.json({ settings });
+});
+
+adminRoutes.put('/settings', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = settingsSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid settings payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const oldSettings = await getTenantSettings(c.env.DB, tenantId);
+  const now = new Date().toISOString();
+  const d = parsed.data;
+  await c.env.DB.prepare(
+    `INSERT INTO settings (tenant_id, match_threshold, min_gps_accuracy_m, liveness_required, selfie_retention_days, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(tenant_id) DO UPDATE SET
+       match_threshold = excluded.match_threshold,
+       min_gps_accuracy_m = excluded.min_gps_accuracy_m,
+       liveness_required = excluded.liveness_required,
+       selfie_retention_days = excluded.selfie_retention_days,
+       updated_at = excluded.updated_at`
+  )
+    .bind(
+      tenantId,
+      d.match_threshold,
+      d.min_gps_accuracy_m,
+      d.liveness_required,
+      d.selfie_retention_days,
+      now
+    )
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'update_settings',
+    oldValue: oldSettings,
+    newValue: d,
+    reason: 'Admin updated attendance rules',
+  });
+
+  return c.json({ settings: { tenant_id: tenantId, ...d, updated_at: now } });
+});
+
+// ==================== PUNCHES & REVIEW QUEUE ====================
+
+adminRoutes.get('/punches', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const status = c.req.query('status');
+  const employeeId = c.req.query('employee_id');
+  const newDevice = c.req.query('new_device');
+  const date = c.req.query('date'); // YYYY-MM-DD in tenant tz
+  const from = c.req.query('from');
+  const to = c.req.query('to');
+
+  const where: string[] = ['p.tenant_id = ?'];
+  const params: unknown[] = [tenantId];
+
+  if (status) {
+    where.push('p.status = ?');
+    params.push(status);
+  }
+  if (employeeId) {
+    where.push('p.employee_id = ?');
+    params.push(employeeId);
+  }
+  if (newDevice === '1' || newDevice === 'true') {
+    where.push('p.new_device = 1');
+  }
+  if (from) {
+    where.push('p.effective_time >= ?');
+    params.push(from);
+  }
+  if (to) {
+    where.push('p.effective_time <= ?');
+    params.push(to);
+  }
+
+  const sql = `
+    SELECT p.*, e.name as employee_name, e.emp_code as emp_code, e.phone as employee_phone,
+           l.name as location_name
+    FROM punches p
+    INNER JOIN employees e ON e.id = p.employee_id AND e.tenant_id = p.tenant_id
+    LEFT JOIN locations l ON l.id = p.location_id AND l.tenant_id = p.tenant_id
+    WHERE ${where.join(' AND ')}
+    ORDER BY p.effective_time DESC, p.created_at DESC
+    LIMIT 250
+  `;
+
+  const rows = await c.env.DB.prepare(sql).bind(...params).all<
+    Punch & { employee_name: string; emp_code: string; employee_phone: string; location_name: string | null }
+  >();
+
+  let filtered = rows.results;
+  if (date) {
+    filtered = filtered.filter(
+      (p) => getLocalParts(p.effective_time, session.timezone).dateStr === date
+    );
+  }
+
+  // Attach signed selfie URLs and (for pending punches) first registered photo URL for review comparison
+  const empIds = Array.from(new Set(filtered.filter((p) => p.status === 'pending').map((p) => p.employee_id)));
+  const refPhotoMap = new Map<string, string>();
+  for (const eid of empIds) {
+    const face = await c.env.DB.prepare(
+      'SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ? ORDER BY created_at ASC LIMIT 1'
+    )
+      .bind(tenantId, eid)
+      .first<{ photo_r2_key: string }>();
+    if (face) {
+      refPhotoMap.set(eid, await signFileUrl(face.photo_r2_key, c.env.FILE_SIGNING_SECRET, 300));
+    }
+  }
+
+  const punches = await Promise.all(
+    filtered.map(async (p) => ({
+      ...p,
+      selfie_url: p.selfie_r2_key
+        ? await signFileUrl(p.selfie_r2_key, c.env.FILE_SIGNING_SECRET, 300)
+        : null,
+      reference_photo_url: refPhotoMap.get(p.employee_id) ?? null,
+    }))
+  );
+
+  return c.json({ punches });
+});
+
+adminRoutes.post('/punches/:id/approve', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const punchId = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = reviewSchema.safeParse(body);
+  const note = parsed.success ? parsed.data.note ?? null : null;
+
+  const punch = await c.env.DB.prepare(
+    'SELECT * FROM punches WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(punchId, tenantId)
+    .first<Punch>();
+  if (!punch) {
+    return c.json({ error: 'Punch not found' }, 404);
+  }
+
+  const now = new Date().toISOString();
+  await c.env.DB.prepare(
+    `UPDATE punches
+     SET status = 'accepted', reviewed_by = ?, reviewed_at = ?, review_note = ?
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(session.sub, now, note, punchId, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'approve',
+    punchId,
+    employeeId: punch.employee_id,
+    oldValue: { status: punch.status, reason: punch.reason },
+    newValue: { status: 'accepted', note },
+    reason: note || 'Approved pending punch',
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.post('/punches/:id/reject', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const punchId = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = reviewSchema.safeParse(body);
+  const note = parsed.success ? parsed.data.note ?? null : null;
+
+  const punch = await c.env.DB.prepare(
+    'SELECT * FROM punches WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(punchId, tenantId)
+    .first<Punch>();
+  if (!punch) {
+    return c.json({ error: 'Punch not found' }, 404);
+  }
+
+  const now = new Date().toISOString();
+  await c.env.DB.prepare(
+    `UPDATE punches
+     SET status = 'rejected', reviewed_by = ?, reviewed_at = ?, review_note = ?
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(session.sub, now, note, punchId, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'reject',
+    punchId,
+    employeeId: punch.employee_id,
+    oldValue: { status: punch.status, reason: punch.reason },
+    newValue: { status: 'rejected', note },
+    reason: note || 'Rejected pending punch',
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.post('/punches', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = manualPunchSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid manual punch payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const data = parsed.data;
+  const emp = await c.env.DB.prepare(
+    'SELECT id FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(data.employee_id, tenantId)
+    .first();
+  if (!emp) {
+    return c.json({ error: 'Employee not found in this tenant' }, 404);
+  }
+
+  if (data.location_id) {
+    const loc = await c.env.DB.prepare(
+      'SELECT id FROM locations WHERE id = ? AND tenant_id = ?'
+    )
+      .bind(data.location_id, tenantId)
+      .first();
+    if (!loc) {
+      return c.json({ error: 'Location not found in this tenant' }, 400);
+    }
+  }
+
+  const punchId = crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  await c.env.DB.prepare(
+    `INSERT INTO punches (
+       id, tenant_id, employee_id, type, server_time, effective_time,
+       status, reason, source, location_id, flags, reviewed_by, reviewed_at, review_note, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, 'accepted', ?, 'admin', ?, 'manual', ?, ?, ?, ?)`
+  )
+    .bind(
+      punchId,
+      tenantId,
+      data.employee_id,
+      data.type,
+      now,
+      data.effective_time,
+      data.reason,
+      data.location_id ?? null,
+      session.sub,
+      now,
+      data.reason,
+      now
+    )
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'manual_punch',
+    punchId,
+    employeeId: data.employee_id,
+    newValue: {
+      type: data.type,
+      effective_time: data.effective_time,
+      source: 'admin',
+      flags: 'manual',
+    },
+    reason: data.reason,
+  });
+
+  return c.json({ id: punchId }, 201);
+});
+
+adminRoutes.patch('/punches/:id', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const punchId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = editPunchTimeSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Effective time and reason are required', details: parsed.error.flatten() }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT * FROM punches WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(punchId, tenantId)
+    .first<Punch>();
+  if (!existing) {
+    return c.json({ error: 'Punch not found' }, 404);
+  }
+
+  const newFlags = appendFlag(existing.flags, 'manual');
+  await c.env.DB.prepare(
+    `UPDATE punches
+     SET effective_time = ?, flags = ?
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(parsed.data.effective_time, newFlags, punchId, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'edit_time',
+    punchId,
+    employeeId: existing.employee_id,
+    oldValue: { effective_time: existing.effective_time, server_time: existing.server_time },
+    newValue: { effective_time: parsed.data.effective_time, flags: newFlags },
+    reason: parsed.data.reason,
+  });
+
+  return c.json({ ok: true });
+});
+
+// ==================== AUDIT LOG ====================
+
+adminRoutes.get('/audit', async (c) => {
+  const tenantId = c.get('session').tenant_id!;
+  const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') || 100)));
+  const rows = await c.env.DB.prepare(
+    `SELECT a.*, e.name as employee_name, e.emp_code as emp_code
+     FROM audit_log a
+     LEFT JOIN employees e ON e.id = a.employee_id AND e.tenant_id = a.tenant_id
+     WHERE a.tenant_id = ?
+     ORDER BY a.created_at DESC
+     LIMIT ?`
+  )
+    .bind(tenantId, limit)
+    .all();
+
+  return c.json({ logs: rows.results });
+});
+
+// ==================== REPORTS ====================
+
+adminRoutes.get('/reports', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const month = c.req.query('month'); // YYYY-MM
+  const date = c.req.query('date'); // YYYY-MM-DD
+  const format = c.req.query('format'); // 'csv' or json
+
+  const [employeesRes, punchesRes, sharedDevicesRes] = await Promise.all([
+    c.env.DB.prepare(
+      'SELECT id, emp_code, name, phone, active FROM employees WHERE tenant_id = ? ORDER BY emp_code ASC'
+    )
+      .bind(tenantId)
+      .all<{ id: string; emp_code: string; name: string; phone: string; active: number }>(),
+    c.env.DB.prepare(
+      `SELECT p.*, l.name as location_name
+       FROM punches p
+       LEFT JOIN locations l ON l.id = p.location_id AND l.tenant_id = p.tenant_id
+       WHERE p.tenant_id = ?
+       ORDER BY p.effective_time ASC`
+    )
+      .bind(tenantId)
+      .all<Punch & { location_name: string | null }>(),
+    c.env.DB.prepare(
+      `SELECT d.device_id,
+              COUNT(DISTINCT d.employee_id) as employee_count,
+              GROUP_CONCAT(DISTINCT e.name || ' (' || e.emp_code || ')') as employees
+       FROM devices d
+       INNER JOIN employees e ON e.id = d.employee_id AND e.tenant_id = d.tenant_id
+       WHERE d.tenant_id = ?
+       GROUP BY d.device_id
+       HAVING COUNT(DISTINCT d.employee_id) > 1`
+    )
+      .bind(tenantId)
+      .all<{ device_id: string; employee_count: number; employees: string }>(),
+  ]);
+
+  const targetMonth =
+    month || getLocalParts(new Date().toISOString(), session.timezone).dateStr.slice(0, 7);
+
+  const filteredPunches = punchesRes.results.filter((p) => {
+    const localDate = getLocalParts(p.effective_time, session.timezone).dateStr;
+    if (date) return localDate === date;
+    return localDate.startsWith(targetMonth);
+  });
+
+  const summaryMap = new Map<
+    string,
+    {
+      employee_id: string;
+      emp_code: string;
+      name: string;
+      present_days: Set<string>;
+      in_count: number;
+      out_count: number;
+      late_count: number;
+      missed_out_count: number;
+      pending_count: number;
+      rejected_count: number;
+      manual_count: number;
+    }
+  >();
+
+  for (const emp of employeesRes.results) {
+    summaryMap.set(emp.id, {
+      employee_id: emp.id,
+      emp_code: emp.emp_code,
+      name: emp.name,
+      present_days: new Set<string>(),
+      in_count: 0,
+      out_count: 0,
+      late_count: 0,
+      missed_out_count: 0,
+      pending_count: 0,
+      rejected_count: 0,
+      manual_count: 0,
+    });
+  }
+
+  for (const p of filteredPunches) {
+    const entry = summaryMap.get(p.employee_id);
+    if (!entry) continue;
+    const localDate = getLocalParts(p.effective_time, session.timezone).dateStr;
+    const flags = (p.flags ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+
+    if (p.status === 'accepted') {
+      if (p.type === 'in') {
+        entry.in_count++;
+        entry.present_days.add(localDate);
+      } else {
+        entry.out_count++;
+      }
+    } else if (p.status === 'pending') {
+      entry.pending_count++;
+    } else if (p.status === 'rejected') {
+      entry.rejected_count++;
+    }
+
+    if (flags.includes('late')) entry.late_count++;
+    if (flags.includes('missed_out')) entry.missed_out_count++;
+    if (flags.includes('manual') || p.source === 'admin') entry.manual_count++;
+  }
+
+  const summary = Array.from(summaryMap.values()).map((s) => ({
+    employee_id: s.employee_id,
+    emp_code: s.emp_code,
+    name: s.name,
+    present_days: s.present_days.size,
+    in_count: s.in_count,
+    out_count: s.out_count,
+    late_count: s.late_count,
+    missed_out_count: s.missed_out_count,
+    pending_count: s.pending_count,
+    rejected_count: s.rejected_count,
+    manual_count: s.manual_count,
+  }));
+
+  if (format === 'csv') {
+    const empMap = new Map(employeesRes.results.map((e) => [e.id, e]));
+    const csv = toCsv(
+      [
+        'Employee Code',
+        'Employee Name',
+        'Type',
+        'Effective Time (Local)',
+        'Server Time (UTC)',
+        'Status',
+        'Source',
+        'Manual Entry',
+        'Flags',
+        'Location',
+        'Distance (m)',
+        'Match Score',
+        'New Device',
+        'Reason',
+      ],
+      filteredPunches.map((p) => {
+        const emp = empMap.get(p.employee_id);
+        const local = getLocalParts(p.effective_time, session.timezone);
+        const isManual =
+          p.source === 'admin' || (p.flags ?? '').split(',').includes('manual') ? 'Yes' : 'No';
+        return [
+          emp?.emp_code ?? '',
+          emp?.name ?? '',
+          p.type,
+          `${local.dateStr} ${local.timeStr}`,
+          p.server_time,
+          p.status,
+          p.source,
+          isManual,
+          p.flags ?? '',
+          p.location_name ?? '',
+          p.distance_m ?? '',
+          p.match_score ?? '',
+          p.new_device === 1 ? 'Yes' : 'No',
+          p.reason ?? '',
+        ];
+      })
+    );
+
+    return new Response(csv, {
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="attendance-${date || targetMonth}.csv"`,
+      },
+    });
+  }
+
+  return c.json({
+    period: date || targetMonth,
+    timezone: session.timezone,
+    summary,
+    shared_devices: sharedDevicesRes.results,
+  });
+});
+
+export default adminRoutes;

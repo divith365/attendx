@@ -1,0 +1,433 @@
+import { Hono } from 'hono';
+import {
+  checkGeofence,
+  evaluatePunchInShift,
+  evaluatePunchOutShift,
+  getLocalParts,
+  type Location,
+  type Punch,
+} from '@attendance/shared';
+import type { AppEnv } from '../types.js';
+import { signFileUrl } from '../lib/crypto.js';
+import {
+  appendFlag,
+  findOpenPunchIn,
+  getEmployeeShift,
+  getTenantSettings,
+} from '../lib/punch-helpers.js';
+import { requireAuth } from '../middleware/auth.js';
+
+const employeeRoutes = new Hono<AppEnv>();
+
+const requireEmployee = requireAuth({ roles: ['employee'] });
+employeeRoutes.use('/me/*', requireEmployee);
+employeeRoutes.use('/punch', requireEmployee);
+
+async function getEmployeeLocations(
+  db: D1Database,
+  tenantId: string,
+  employeeId: string
+): Promise<Location[]> {
+  const rows = await db
+    .prepare(
+      `SELECT l.*
+       FROM locations l
+       INNER JOIN employee_locations el ON el.location_id = l.id
+       WHERE el.tenant_id = ? AND el.employee_id = ? AND l.tenant_id = ? AND l.active = 1`
+    )
+    .bind(tenantId, employeeId, tenantId)
+    .all<Location>();
+  return rows.results;
+}
+
+employeeRoutes.get('/me/faces', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const rows = await c.env.DB.prepare(
+    `SELECT id, descriptor_json, photo_r2_key, created_at
+     FROM employee_faces
+     WHERE tenant_id = ? AND employee_id = ?
+     ORDER BY created_at ASC`
+  )
+    .bind(tenantId, session.sub)
+    .all<{
+      id: string;
+      descriptor_json: string;
+      photo_r2_key: string;
+      created_at: string;
+    }>();
+
+  const faces = await Promise.all(
+    rows.results.map(async (r) => ({
+      id: r.id,
+      descriptor: JSON.parse(r.descriptor_json) as number[],
+      photo_url: await signFileUrl(r.photo_r2_key, c.env.FILE_SIGNING_SECRET, 600),
+      created_at: r.created_at,
+    }))
+  );
+
+  return c.json({ faces });
+});
+
+employeeRoutes.get('/me/status', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+
+  const emp = await c.env.DB.prepare(
+    'SELECT id, emp_code, name, phone, shift_id, face_consent_at, active FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(session.sub, tenantId)
+    .first<{
+      id: string;
+      emp_code: string;
+      name: string;
+      phone: string;
+      shift_id: string | null;
+      face_consent_at: string | null;
+      active: number;
+    }>();
+
+  if (!emp) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  const [openPunch, shift, locations, settings, faceCountRow, recentPunches] = await Promise.all([
+    findOpenPunchIn(c.env.DB, tenantId, session.sub),
+    getEmployeeShift(c.env.DB, tenantId, emp.shift_id),
+    getEmployeeLocations(c.env.DB, tenantId, session.sub),
+    getTenantSettings(c.env.DB, tenantId),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) as cnt FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
+    )
+      .bind(tenantId, session.sub)
+      .first<{ cnt: number }>(),
+    c.env.DB.prepare(
+      `SELECT p.*, l.name as location_name
+       FROM punches p
+       LEFT JOIN locations l ON l.id = p.location_id
+       WHERE p.tenant_id = ? AND p.employee_id = ?
+       ORDER BY p.effective_time DESC, p.created_at DESC
+       LIMIT 20`
+    )
+      .bind(tenantId, session.sub)
+      .all<Punch & { location_name: string | null }>(),
+  ]);
+
+  const todayLocal = getLocalParts(new Date().toISOString(), session.timezone).dateStr;
+  const todayPunches = recentPunches.results.filter(
+    (p) => getLocalParts(p.effective_time, session.timezone).dateStr === todayLocal
+  );
+
+  return c.json({
+    employee: {
+      ...emp,
+      face_count: faceCountRow?.cnt ?? 0,
+    },
+    open_punch: openPunch,
+    today_punches: todayPunches,
+    shift,
+    locations,
+    settings,
+  });
+});
+
+employeeRoutes.get('/me/history', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || 50)));
+
+  const rows = await c.env.DB.prepare(
+    `SELECT p.*, l.name as location_name
+     FROM punches p
+     LEFT JOIN locations l ON l.id = p.location_id
+     WHERE p.tenant_id = ? AND p.employee_id = ?
+     ORDER BY p.effective_time DESC, p.created_at DESC
+     LIMIT ?`
+  )
+    .bind(tenantId, session.sub, limit)
+    .all<Punch & { location_name: string | null }>();
+
+  const punches = await Promise.all(
+    rows.results.map(async (p) => ({
+      ...p,
+      selfie_url: p.selfie_r2_key
+        ? await signFileUrl(p.selfie_r2_key, c.env.FILE_SIGNING_SECRET, 300)
+        : null,
+    }))
+  );
+
+  return c.json({ punches });
+});
+
+employeeRoutes.post('/punch', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+
+  const contentType = c.req.header('content-type') || '';
+  if (!contentType.includes('multipart/form-data')) {
+    return c.json({ error: 'Expected multipart/form-data' }, 400);
+  }
+
+  const form = await c.req.formData();
+  const type = String(form.get('type') || '');
+  if (type !== 'in' && type !== 'out') {
+    return c.json({ error: 'Punch type must be in or out' }, 400);
+  }
+
+  const lat = Number(form.get('lat'));
+  const lng = Number(form.get('lng'));
+  const accuracy = Number(form.get('accuracy'));
+  const scoreRaw = form.get('score');
+  const matchScore =
+    scoreRaw !== null && scoreRaw !== '' && Number.isFinite(Number(scoreRaw))
+      ? Number(scoreRaw)
+      : null;
+  const livenessRaw = String(form.get('liveness') ?? '');
+  const livenessPassed = livenessRaw === 'true' || livenessRaw === '1' ? 1 : 0;
+
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(accuracy)) {
+    return c.json({ error: 'Valid GPS coordinates (lat, lng, accuracy) are required' }, 400);
+  }
+
+  const deviceId = (c.req.header('X-Device-Id') || '').trim() || null;
+  let deviceMeta: {
+    ua?: string;
+    platform?: string;
+    screen?: string;
+    tz?: string;
+    language?: string;
+    dpr?: number;
+  } = {};
+  const metaRaw = form.get('device_meta');
+  if (typeof metaRaw === 'string' && metaRaw.trim()) {
+    try {
+      deviceMeta = JSON.parse(metaRaw);
+    } catch {
+      // Ignore malformed optional metadata
+    }
+  }
+
+  const emp = await c.env.DB.prepare(
+    'SELECT id, shift_id, active FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(session.sub, tenantId)
+    .first<{ id: string; shift_id: string | null; active: number }>();
+
+  if (!emp || emp.active !== 1) {
+    return c.json({ error: 'Employee not active' }, 403);
+  }
+
+  const openPunch = await findOpenPunchIn(c.env.DB, tenantId, session.sub);
+  if (type === 'in' && openPunch) {
+    return c.json(
+      { error: 'You already have an open punch-in. Punch out first.', code: 'ALREADY_PUNCHED_IN' },
+      409
+    );
+  }
+  if (type === 'out' && !openPunch) {
+    return c.json(
+      { error: 'No open punch-in found. Punch in first.', code: 'NO_OPEN_PUNCH' },
+      409
+    );
+  }
+
+  const [settings, allowedLocations, shift, faceCountRow] = await Promise.all([
+    getTenantSettings(c.env.DB, tenantId),
+    getEmployeeLocations(c.env.DB, tenantId, session.sub),
+    getEmployeeShift(c.env.DB, tenantId, emp.shift_id),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) as cnt FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
+    )
+      .bind(tenantId, session.sub)
+      .first<{ cnt: number }>(),
+  ]);
+
+  const serverTime = new Date().toISOString();
+  const geofence = checkGeofence(lat, lng, allowedLocations);
+
+  let status: 'accepted' | 'pending' | 'rejected' = 'accepted';
+  let reason: string | null = null;
+  let flags: string | null = null;
+
+  // Evaluate rules in server-authoritative order per spec section 8
+  if (accuracy > settings.min_gps_accuracy_m) {
+    status = 'rejected';
+    reason = 'poor_gps_accuracy';
+  } else if (!geofence.inside) {
+    status = 'rejected';
+    reason = 'outside_fence';
+  } else {
+    // Shift rules
+    if (type === 'in') {
+      const shiftEval = evaluatePunchInShift(serverTime, shift, session.timezone);
+      if (!shiftEval.allowed) {
+        status = 'rejected';
+        reason = shiftEval.reason;
+      } else if (shiftEval.late) {
+        flags = appendFlag(flags, 'late');
+      }
+    } else if (type === 'out' && openPunch) {
+      const shiftEval = evaluatePunchOutShift(
+        serverTime,
+        openPunch.effective_time,
+        shift,
+        session.timezone
+      );
+      if (!shiftEval.allowed) {
+        status = 'rejected';
+        reason = shiftEval.reason;
+      }
+    }
+
+    if (status === 'accepted') {
+      if (settings.liveness_required === 1 && livenessPassed !== 1) {
+        status = 'rejected';
+        reason = 'liveness_failed';
+      } else if ((faceCountRow?.cnt ?? 0) === 0) {
+        status = 'pending';
+        reason = 'no_registered_faces';
+      } else if (matchScore === null || matchScore > settings.match_threshold) {
+        status = 'pending';
+        reason = 'face_mismatch';
+      }
+    }
+  }
+
+  const punchId = crypto.randomUUID();
+  let selfieR2Key: string | null = null;
+  const selfieRaw = form.get('selfie') as unknown;
+  const selfieFile =
+    typeof selfieRaw === 'object' && selfieRaw !== null && 'arrayBuffer' in selfieRaw
+      ? (selfieRaw as { arrayBuffer: () => Promise<ArrayBuffer>; type?: string })
+      : null;
+  if (selfieFile) {
+    const buf = await selfieFile.arrayBuffer();
+    if (buf.byteLength > 0) {
+      if (buf.byteLength > 2 * 1024 * 1024) {
+        return c.json({ error: 'Selfie exceeds 2 MB limit' }, 400);
+      }
+      selfieR2Key = `tenants/${tenantId}/selfies/${punchId}.jpg`;
+      await c.env.SELFIE_BUCKET.put(selfieR2Key, buf, {
+        httpMetadata: { contentType: selfieFile.type || 'image/jpeg' },
+      });
+    }
+  }
+
+  // Upsert device record and determine new_device flag
+  let newDevice = 0;
+  if (deviceId) {
+    const existingDevice = await c.env.DB.prepare(
+      'SELECT id FROM devices WHERE tenant_id = ? AND employee_id = ? AND device_id = ?'
+    )
+      .bind(tenantId, session.sub, deviceId)
+      .first<{ id: string }>();
+
+    if (existingDevice) {
+      await c.env.DB.prepare(
+        `UPDATE devices
+         SET last_seen_at = ?,
+             ua = COALESCE(?, ua),
+             platform = COALESCE(?, platform),
+             screen = COALESCE(?, screen),
+             tz = COALESCE(?, tz),
+             language = COALESCE(?, language),
+             dpr = COALESCE(?, dpr)
+         WHERE id = ?`
+      )
+        .bind(
+          serverTime,
+          deviceMeta.ua ?? null,
+          deviceMeta.platform ?? null,
+          deviceMeta.screen ?? null,
+          deviceMeta.tz ?? null,
+          deviceMeta.language ?? null,
+          typeof deviceMeta.dpr === 'number' ? deviceMeta.dpr : null,
+          existingDevice.id
+        )
+        .run();
+    } else {
+      const priorCountRow = await c.env.DB.prepare(
+        'SELECT COUNT(*) as cnt FROM devices WHERE tenant_id = ? AND employee_id = ?'
+      )
+        .bind(tenantId, session.sub)
+        .first<{ cnt: number }>();
+
+      // Spec Section 9: If the employee has no devices yet, the first one is not flagged
+      newDevice = (priorCountRow?.cnt ?? 0) > 0 ? 1 : 0;
+
+      await c.env.DB.prepare(
+        `INSERT INTO devices (id, tenant_id, employee_id, device_id, first_seen_at, last_seen_at, ua, platform, screen, tz, language, dpr)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          crypto.randomUUID(),
+          tenantId,
+          session.sub,
+          deviceId,
+          serverTime,
+          serverTime,
+          deviceMeta.ua ?? null,
+          deviceMeta.platform ?? null,
+          deviceMeta.screen ?? null,
+          deviceMeta.tz ?? null,
+          deviceMeta.language ?? null,
+          typeof deviceMeta.dpr === 'number' ? deviceMeta.dpr : null
+        )
+        .run();
+    }
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO punches (
+       id, tenant_id, employee_id, type, server_time, effective_time,
+       status, reason, source, location_id, lat, lng, gps_accuracy_m, distance_m,
+       match_score, liveness_passed, selfie_r2_key, device_id, new_device, flags, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'self', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      punchId,
+      tenantId,
+      session.sub,
+      type,
+      serverTime,
+      serverTime,
+      status,
+      reason,
+      geofence.location?.id ?? null,
+      lat,
+      lng,
+      accuracy,
+      geofence.distance_m,
+      matchScore,
+      livenessPassed,
+      selfieR2Key,
+      deviceId,
+      newDevice,
+      flags,
+      serverTime
+    )
+    .run();
+
+  const savedPunch = await c.env.DB.prepare(
+    `SELECT p.*, l.name as location_name
+     FROM punches p
+     LEFT JOIN locations l ON l.id = p.location_id
+     WHERE p.id = ? AND p.tenant_id = ?`
+  )
+    .bind(punchId, tenantId)
+    .first<Punch & { location_name: string | null }>();
+
+  return c.json(
+    {
+      punch: {
+        ...savedPunch,
+        selfie_url: selfieR2Key
+          ? await signFileUrl(selfieR2Key, c.env.FILE_SIGNING_SECRET, 300)
+          : null,
+      },
+    },
+    201
+  );
+});
+
+export default employeeRoutes;
