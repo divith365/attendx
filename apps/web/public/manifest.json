@@ -1,6 +1,6 @@
 {
-  "name": "FaceFence Attendance",
-  "short_name": "Attendance",
+  "name": "AttendX",
+  "short_name": "AttendX",
   "description": "Multi-tenant Face + Geofence Attendance Progressive Web App",
   "start_url": "/login",
   "display": "standalone",

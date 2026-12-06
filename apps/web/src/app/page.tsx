@@ -28,7 +28,7 @@ export default function HomePage() {
 
   return (
     <div className="flex min-h-screen items-center justify-center">
-      <div className="text-sm text-slate-500">Loading FaceFence Attendance...</div>
+      <div className="text-sm text-slate-500">Loading AttendX...</div>
     </div>
   );
 }

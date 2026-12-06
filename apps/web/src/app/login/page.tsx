@@ -98,7 +98,7 @@ export default function LoginPage() {
           <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600 text-white">
             <ShieldCheck className="h-7 w-7" />
           </div>
-          <h1 className="text-xl font-bold text-slate-900">FaceFence Attendance</h1>
+          <h1 className="text-xl font-bold text-slate-900">AttendX</h1>
           <p className="mt-1 text-sm text-slate-500">
             Sign in to your organization workspace
           </p>

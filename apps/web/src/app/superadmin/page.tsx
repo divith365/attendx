@@ -14,6 +14,7 @@ import {
 import { formatDisplayDateTime, type AuditLog, type Tenant, type TenantAdmin } from '@attendance/shared';
 import { ApiError, apiRequest } from '@/lib/api';
 import { PinInput } from '@/components/PinInput';
+import { TrustWorkBrandBar } from '@/components/TrustWorkBrandBar';
 import { useAuthSession } from '@/components/useAuthSession';
 
 interface TenantRow extends Tenant {
@@ -168,12 +169,13 @@ export default function SuperadminDashboard() {
 
   return (
     <div className="min-h-screen bg-slate-100">
+      <TrustWorkBrandBar />
       <header className="bg-slate-950 text-white shadow">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
           <div className="flex items-center gap-3">
             <Shield className="h-6 w-6 text-indigo-400" />
             <div>
-              <h1 className="text-base font-bold">FaceFence SaaS Control Plane</h1>
+              <h1 className="text-base font-bold">AttendX SaaS Control Plane</h1>
               <p className="text-xs text-slate-400">{user.name}</p>
             </div>
           </div>

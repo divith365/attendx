@@ -3,13 +3,13 @@ import './globals.css';
 import { PwaRegistrar } from '@/components/PwaRegistrar';
 
 export const metadata: Metadata = {
-  title: 'FaceFence Attendance',
+  title: 'AttendX',
   description: 'Multi-tenant Face + Geofence Attendance PWA',
   manifest: '/manifest.json',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',
-    title: 'Attendance',
+    title: 'AttendX',
   },
 };
 

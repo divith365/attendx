@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Lock, Mail, ShieldAlert } from 'lucide-react';
 import { ApiError, apiRequest } from '@/lib/api';
 import { PinInput } from '@/components/PinInput';
+import { TrustWorkBrandBar } from '@/components/TrustWorkBrandBar';
 
 export default function SuperadminLoginPage() {
   const router = useRouter();
@@ -32,13 +33,15 @@ export default function SuperadminLoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4">
+    <div className="flex min-h-screen flex-col bg-slate-950">
+      <TrustWorkBrandBar />
+      <div className="flex flex-1 items-center justify-center px-4 py-10">
       <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 text-slate-100 shadow-2xl sm:p-8">
         <div className="mb-6 text-center">
           <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-600 text-white">
             <ShieldAlert className="h-7 w-7" />
           </div>
-          <h1 className="text-xl font-bold">Platform Superadmin</h1>
+          <h1 className="text-xl font-bold">AttendX Superadmin</h1>
           <p className="mt-1 text-sm text-slate-400">
             Manage SaaS tenants, admins, and platform status
           </p>
@@ -56,7 +59,7 @@ export default function SuperadminLoginPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="superadmin@attendance.local"
+                placeholder="support@trustwork.co.in"
                 className="w-full rounded-xl border border-slate-700 bg-slate-800 py-2.5 pl-9 pr-3 text-sm text-white outline-none focus:border-indigo-500"
               />
             </div>
@@ -96,6 +99,7 @@ export default function SuperadminLoginPage() {
             &larr; Back to Tenant Login
           </Link>
         </div>
+      </div>
       </div>
     </div>
   );
