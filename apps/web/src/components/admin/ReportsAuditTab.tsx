@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Download, FileSpreadsheet, FileText, Smartphone } from 'lucide-react';
+import { Download, FileSpreadsheet, FileText, Smartphone, Trash2 } from 'lucide-react';
 import {
   formatDisplayDateTime,
   formatMonthLabel,
@@ -66,6 +66,7 @@ export function ReportsAuditTab({
     Array<AuditLog & { employee_name?: string; emp_code?: string }>
   >([]);
   const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
+  const [clearingAudit, setClearingAudit] = useState(false);
 
   const [yearStr, monthNumStr] = month.split('-');
   const currentYear = Number(yearStr) || new Date().getFullYear();
@@ -92,6 +93,23 @@ export function ReportsAuditTab({
   useEffect(() => {
     loadReports().catch(() => {});
   }, [loadReports]);
+
+  const handleClearAudit = async () => {
+    if (
+      !window.confirm(
+        'Clear all Admin & System Audit Log entries for your organization? This cannot be undone.'
+      )
+    ) {
+      return;
+    }
+    setClearingAudit(true);
+    try {
+      await apiRequest('/api/admin/audit', { method: 'DELETE' });
+      setAuditLogs([]);
+    } finally {
+      setClearingAudit(false);
+    }
+  };
 
   const handleExportExcel = async () => {
     setExporting('excel');
@@ -372,7 +390,19 @@ export function ReportsAuditTab({
       </section>
 
       <section className="rounded-2xl bg-white p-5 shadow-sm">
-        <h3 className="mb-3 text-sm font-bold text-slate-900">Admin &amp; System Audit Log</h3>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-slate-900">Admin &amp; System Audit Log</h3>
+          <button
+            type="button"
+            disabled={auditLogs.length === 0 || clearingAudit}
+            onClick={handleClearAudit}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+            title="Clear all audit logs"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            {clearingAudit ? 'Clearing...' : 'Clear All'}
+          </button>
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
@@ -398,6 +428,13 @@ export function ReportsAuditTab({
                   <td className="px-3 py-2 text-slate-600">{log.reason || '—'}</td>
                 </tr>
               ))}
+              {auditLogs.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-3 py-6 text-center text-slate-500">
+                    No audit log entries.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

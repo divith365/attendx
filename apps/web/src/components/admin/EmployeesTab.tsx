@@ -575,52 +575,64 @@ export function EmployeesTab({
                 </span>
               </div>
 
-              <div className="flex flex-wrap gap-1.5 pt-1 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
                 <button
                   onClick={() => openEditModal(emp)}
                   className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 font-semibold text-blue-700"
+                  title="Edit employee and assigned sites"
                 >
-                  <Pencil className="h-3.5 w-3.5" /> Edit / Sites
+                  <Pencil className="h-3.5 w-3.5" /> Edit
                 </button>
                 {onManualPunch && (
                   <button
                     onClick={() => onManualPunch(emp.id)}
                     className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 font-semibold text-slate-700"
+                    title="Record manual punch"
                   >
-                    <Clock className="h-3.5 w-3.5" /> Manual Punch
+                    <Clock className="h-3.5 w-3.5" /> Punch
                   </button>
                 )}
                 <button
                   onClick={() => openFaceModal(emp)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700"
+                  aria-label="Register face photos"
+                  title="Faces"
+                  className="inline-flex items-center justify-center rounded-lg border border-slate-200 p-2 text-slate-700 hover:bg-slate-50"
                 >
-                  <Camera className="h-3.5 w-3.5" /> Faces
+                  <Camera className="h-4 w-4" />
                 </button>
                 <button
                   onClick={() => openDevices(emp)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700"
+                  aria-label="View devices"
+                  title="Devices"
+                  className="inline-flex items-center justify-center rounded-lg border border-slate-200 p-2 text-slate-700 hover:bg-slate-50"
                 >
-                  <Smartphone className="h-3.5 w-3.5" /> Devices
+                  <Smartphone className="h-4 w-4" />
                 </button>
                 <button
                   onClick={() => handleResetPin(emp)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700"
+                  aria-label="Reset PIN"
+                  title="Reset PIN"
+                  className="inline-flex items-center justify-center rounded-lg border border-slate-200 p-2 text-slate-700 hover:bg-slate-50"
                 >
-                  <KeyRound className="h-3.5 w-3.5" /> Reset PIN
+                  <KeyRound className="h-4 w-4" />
                 </button>
                 {emp.active === 1 ? (
                   <button
                     onClick={() => handleDeactivate(emp)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1.5 font-medium text-red-700"
+                    aria-label="Deactivate employee"
+                    title="Deactivate"
+                    className="inline-flex items-center justify-center rounded-lg bg-red-50 p-2 text-red-700 hover:bg-red-100"
                   >
-                    <UserX className="h-3.5 w-3.5" /> Deactivate
+                    <UserX className="h-4 w-4" />
                   </button>
                 ) : (
                   <button
                     onClick={() => handleActivate(emp)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 font-semibold text-emerald-700"
+                    aria-label="Activate employee"
+                    title="Activate"
+                    className="inline-flex items-center justify-center rounded-lg bg-emerald-50 p-2 text-emerald-700 hover:bg-emerald-100"
                   >
-                    <UserCheck className="h-3.5 w-3.5" /> Activate
+                    <UserCheck className="h-4 w-4" />
                   </button>
                 )}
               </div>

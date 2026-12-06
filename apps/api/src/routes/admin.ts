@@ -1261,6 +1261,15 @@ adminRoutes.get('/audit', async (c) => {
   return c.json({ logs: rows.results });
 });
 
+adminRoutes.delete('/audit', async (c) => {
+  const tenantId = c.get('session').tenant_id!;
+  const res = await c.env.DB.prepare('DELETE FROM audit_log WHERE tenant_id = ?')
+    .bind(tenantId)
+    .run();
+
+  return c.json({ ok: true, deleted: res.meta?.changes ?? 0 });
+});
+
 // ==================== REPORTS ====================
 
 adminRoutes.get('/reports', async (c) => {

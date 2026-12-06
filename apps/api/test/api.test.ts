@@ -441,6 +441,16 @@ describe('Multi-tenant SaaS Attendance API', () => {
     });
     expect(bulkAct.status).toBe(200);
 
+    // 12e. Admin clears tenant audit log
+    const clearAuditRes = await apiFetch('/api/admin/audit', adminAJar, {
+      method: 'DELETE',
+    });
+    expect(clearAuditRes.status).toBe(200);
+    const afterClearAudit = (await (await apiFetch('/api/admin/audit', adminAJar)).json()) as {
+      logs: unknown[];
+    };
+    expect(afterClearAudit.logs.length).toBe(0);
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',
