@@ -15,6 +15,7 @@ export default defineConfig(async () => {
             ENVIRONMENT: 'development',
             JWT_SECRET: 'test-jwt-secret-32-bytes-minimum',
             FILE_SIGNING_SECRET: 'test-file-secret-32-bytes-minimum',
+            BOOTSTRAP_SUPERADMIN_EMAIL: 'superadmin@attendance.local',
             BOOTSTRAP_SUPERADMIN_PASSWORD: 'ChangeMe123!',
             TEST_MIGRATIONS: migrations,
           },
