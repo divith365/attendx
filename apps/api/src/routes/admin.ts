@@ -975,8 +975,8 @@ adminRoutes.get('/punches', async (c) => {
     );
   }
 
-  // Attach signed selfie URLs and (for pending punches) first registered photo URL for review comparison
-  const empIds = Array.from(new Set(filtered.filter((p) => p.status === 'pending').map((p) => p.employee_id)));
+  // Attach signed selfie URLs and first registered photo URL for side-by-side audit comparison
+  const empIds = Array.from(new Set(filtered.map((p) => p.employee_id)));
   const refPhotoMap = new Map<string, string>();
   for (const eid of empIds) {
     const face = await c.env.DB.prepare(

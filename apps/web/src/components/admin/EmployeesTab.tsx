@@ -19,7 +19,7 @@ import {
   type Location,
   type Shift,
 } from '@attendance/shared';
-import { ApiError, apiRequest } from '@/lib/api';
+import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
 import { extractSingleFaceDescriptor, getFaceApi } from '@/lib/face-api-client';
 
 interface CapturedFace {
@@ -70,6 +70,10 @@ export function EmployeesTab({
 
   // Face capture modal
   const [faceEmp, setFaceEmp] = useState<Employee | null>(null);
+  const [existingFaces, setExistingFaces] = useState<
+    Array<{ id: string; photo_url: string; created_at: string }>
+  >([]);
+  const [loadingExistingFaces, setLoadingExistingFaces] = useState(false);
   const [captured, setCaptured] = useState<CapturedFace[]>([]);
   const [consent, setConsent] = useState(false);
   const [capturing, setCapturing] = useState(false);
@@ -169,6 +173,16 @@ export function EmployeesTab({
     setFaceEmp(emp);
     setCaptured([]);
     setConsent(false);
+    setExistingFaces([]);
+    setLoadingExistingFaces(true);
+
+    apiRequest<{ faces: Array<{ id: string; photo_url: string; created_at: string }> }>(
+      `/api/admin/employees/${emp.id}`
+    )
+      .then((res) => setExistingFaces(res.faces || []))
+      .catch(() => setExistingFaces([]))
+      .finally(() => setLoadingExistingFaces(false));
+
     try {
       await getFaceApi();
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -187,6 +201,14 @@ export function EmployeesTab({
     }
   };
 
+  const handleDeleteExistingFaces = async () => {
+    if (!faceEmp) return;
+    if (!window.confirm(`Delete all registered face photos for ${faceEmp.name}?`)) return;
+    await apiRequest(`/api/admin/employees/${faceEmp.id}/faces`, { method: 'DELETE' });
+    setExistingFaces([]);
+    await onReload();
+  };
+
   const closeFaceModal = () => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -194,6 +216,7 @@ export function EmployeesTab({
     }
     captured.forEach((c) => URL.revokeObjectURL(c.previewUrl));
     setFaceEmp(null);
+    setExistingFaces([]);
     setCaptured([]);
   };
 
@@ -564,15 +587,17 @@ export function EmployeesTab({
                     Sites: None assigned (Tap to Assign)
                   </button>
                 )}
-                <span
+                <button
+                  type="button"
+                  onClick={() => openFaceModal(emp)}
                   className={`rounded-full px-2.5 py-0.5 font-semibold ${
                     (emp.face_count || 0) >= 3
-                      ? 'bg-emerald-50 text-emerald-700'
-                      : 'bg-amber-50 text-amber-700'
+                      ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                      : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
                   }`}
                 >
                   {emp.face_count || 0} faces
-                </span>
+                </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
@@ -703,15 +728,17 @@ export function EmployeesTab({
                     )}
                   </td>
                   <td className="px-4 py-3">
-                    <span
+                    <button
+                      type="button"
+                      onClick={() => openFaceModal(emp)}
                       className={`rounded-full px-2 py-0.5 font-semibold ${
                         (emp.face_count || 0) >= 3
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-amber-50 text-amber-700'
+                          ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                          : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
                       }`}
                     >
                       {emp.face_count || 0} photos
-                    </span>
+                    </button>
                   </td>
                   <td className="px-4 py-3">
                     {emp.active === 1 ? (
@@ -901,19 +928,59 @@ export function EmployeesTab({
 
       {faceEmp && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold">
-                  Capture Face Photos &middot; {faceEmp.name}
+                  Face Photos &middot; {faceEmp.name}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Capture 3 to 5 photos: front, slight left, slight right, and different lighting.
+                  View registered photos or capture 3 to 5 new photos (front, left, right).
                 </p>
               </div>
               <button onClick={closeFaceModal} className="text-xs font-semibold text-slate-500">
                 Close
               </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-100 bg-slate-50 p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-700">
+                  Registered Photos ({existingFaces.length})
+                </span>
+                {existingFaces.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteExistingFaces}
+                    className="text-[11px] font-semibold text-red-600 hover:underline"
+                  >
+                    Delete All
+                  </button>
+                )}
+              </div>
+              {loadingExistingFaces ? (
+                <p className="text-xs text-slate-400">Loading registered photos...</p>
+              ) : existingFaces.length > 0 ? (
+                <div className="grid grid-cols-5 gap-2">
+                  {existingFaces.map((f, idx) => (
+                    <a
+                      key={f.id}
+                      href={resolveFileUrl(f.photo_url)}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Open full size"
+                    >
+                      <img
+                        src={resolveFileUrl(f.photo_url)}
+                        alt={`Registered ${idx + 1}`}
+                        className="h-16 w-full rounded-lg object-cover ring-1 ring-slate-200"
+                      />
+                    </a>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400">No face photos registered yet.</p>
+              )}
             </div>
 
             <div className="overflow-hidden rounded-xl bg-black">
