@@ -3,6 +3,7 @@ import {
   checkGeofence,
   evaluatePunchInShift,
   evaluatePunchOutShift,
+  formatMonthLabel,
   getLocalParts,
   haversineDistanceMeters,
   localDateTimeToUtcIso,
@@ -102,6 +103,10 @@ describe('time & shift', () => {
     // 18:35 IST -> inside window
     const validOut = localDateTimeToUtcIso('2026-12-06', '18:35', 'Asia/Kolkata');
     expect(evaluatePunchOutShift(validOut, openIn, dayShift, 'Asia/Kolkata').allowed).toBe(true);
+  });
+  it('formats YYYY-MM as MMM-YYYY', () => {
+    expect(formatMonthLabel('2026-01')).toBe('JAN-2026');
+    expect(formatMonthLabel('2026-12')).toBe('DEC-2026');
   });
 });
 

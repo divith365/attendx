@@ -1,7 +1,17 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { Camera, Clock, KeyRound, Pencil, Plus, Smartphone, Trash2, UserX } from 'lucide-react';
+import {
+  Camera,
+  Clock,
+  KeyRound,
+  Pencil,
+  Plus,
+  Smartphone,
+  Trash2,
+  UserCheck,
+  UserX,
+} from 'lucide-react';
 import {
   formatDisplayDateTime,
   type DeviceRecord,
@@ -35,6 +45,8 @@ export function EmployeesTab({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkWorking, setBulkWorking] = useState(false);
   const [form, setForm] = useState({
     emp_code: '',
     name: '',
@@ -263,6 +275,62 @@ export function EmployeesTab({
     await onReload();
   };
 
+  const handleActivate = async (emp: Employee) => {
+    setError(null);
+    try {
+      await apiRequest(`/api/admin/employees/${emp.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active: 1 }),
+      });
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to activate employee');
+    }
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const allSelected =
+    employees.length > 0 && employees.every((e) => selectedIds.includes(e.id));
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(employees.map((e) => e.id));
+    }
+  };
+
+  const handleBulkStatus = async (active: 0 | 1) => {
+    if (selectedIds.length === 0) return;
+    if (
+      active === 0 &&
+      !window.confirm(
+        `Deactivate ${selectedIds.length} selected employee(s) and permanently delete their face photos?`
+      )
+    ) {
+      return;
+    }
+    setBulkWorking(true);
+    setError(null);
+    try {
+      await apiRequest('/api/admin/employees/bulk-status', {
+        method: 'POST',
+        body: JSON.stringify({ employee_ids: selectedIds, active }),
+      });
+      setSelectedIds([]);
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Bulk status update failed');
+    } finally {
+      setBulkWorking(false);
+    }
+  };
+
   const openDevices = async (emp: Employee) => {
     setDeviceEmp(emp);
     const res = await apiRequest<{ devices: DeviceRecord[] }>(
@@ -279,7 +347,50 @@ export function EmployeesTab({
         </div>
       )}
 
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {employees.length > 0 && (
+            <label className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={allSelected}
+                onChange={toggleSelectAll}
+              />
+              Select All ({employees.length})
+            </label>
+          )}
+          {selectedIds.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs">
+              <span className="font-semibold text-blue-900">
+                {selectedIds.length} selected
+              </span>
+              <button
+                type="button"
+                disabled={bulkWorking}
+                onClick={() => handleBulkStatus(1)}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <UserCheck className="h-3.5 w-3.5" /> Activate Selected
+              </button>
+              <button
+                type="button"
+                disabled={bulkWorking}
+                onClick={() => handleBulkStatus(0)}
+                className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                <UserX className="h-3.5 w-3.5" /> Deactivate Selected
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="px-1.5 font-medium text-slate-600 hover:text-slate-900"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+        </div>
+
         <button
           onClick={() => setShowAdd((v) => !v)}
           className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
@@ -405,20 +516,29 @@ export function EmployeesTab({
           const assignedNames = (emp.location_ids || [])
             .map((id) => locations.find((l) => l.id === id)?.name)
             .filter(Boolean);
+          const isChecked = selectedIds.includes(emp.id);
           return (
             <div key={emp.id} className="space-y-3 rounded-2xl bg-white p-4 shadow-sm">
-              <div className="flex items-start justify-between">
-                <div>
-                  <p className="font-bold text-slate-900">
-                    {emp.name}{' '}
-                    <span className="font-mono text-xs font-normal text-slate-500">
-                      ({emp.emp_code})
-                    </span>
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    {emp.phone} &middot; {emp.shift_name || 'No shift'}
-                  </p>
-                </div>
+              <div className="flex items-start justify-between gap-2">
+                <label className="flex items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={() => toggleSelect(emp.id)}
+                    className="mt-1"
+                  />
+                  <div>
+                    <p className="font-bold text-slate-900">
+                      {emp.name}{' '}
+                      <span className="font-mono text-xs font-normal text-slate-500">
+                        ({emp.emp_code})
+                      </span>
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {emp.phone} &middot; {emp.shift_name || 'No shift'}
+                    </p>
+                  </div>
+                </label>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                     emp.active === 1
@@ -488,12 +608,19 @@ export function EmployeesTab({
                 >
                   <KeyRound className="h-3.5 w-3.5" /> Reset PIN
                 </button>
-                {emp.active === 1 && (
+                {emp.active === 1 ? (
                   <button
                     onClick={() => handleDeactivate(emp)}
                     className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1.5 font-medium text-red-700"
                   >
                     <UserX className="h-3.5 w-3.5" /> Deactivate
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => handleActivate(emp)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 font-semibold text-emerald-700"
+                  >
+                    <UserCheck className="h-3.5 w-3.5" /> Activate
                   </button>
                 )}
               </div>
@@ -513,6 +640,9 @@ export function EmployeesTab({
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
               <tr>
+                <th className="px-4 py-3">
+                  <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} />
+                </th>
                 <th className="px-4 py-3">Employee</th>
                 <th className="px-4 py-3">Phone</th>
                 <th className="px-4 py-3">Shift</th>
@@ -527,8 +657,16 @@ export function EmployeesTab({
                 const assignedNames = (emp.location_ids || [])
                   .map((id) => locations.find((l) => l.id === id)?.name)
                   .filter(Boolean);
+                const isChecked = selectedIds.includes(emp.id);
                 return (
                 <tr key={emp.id} className="hover:bg-slate-50">
+                  <td className="px-4 py-3">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => toggleSelect(emp.id)}
+                    />
+                  </td>
                   <td className="px-4 py-3 font-semibold text-slate-900">
                     {emp.name}
                     <div className="font-mono text-[11px] font-normal text-slate-500">
@@ -604,12 +742,19 @@ export function EmployeesTab({
                       >
                         <KeyRound className="h-3.5 w-3.5" /> Reset PIN
                       </button>
-                      {emp.active === 1 && (
+                      {emp.active === 1 ? (
                         <button
                           onClick={() => handleDeactivate(emp)}
                           className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2 py-1 font-medium text-red-700 hover:bg-red-100"
                         >
                           <UserX className="h-3.5 w-3.5" /> Deactivate
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => handleActivate(emp)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 font-semibold text-emerald-700 hover:bg-emerald-100"
+                        >
+                          <UserCheck className="h-3.5 w-3.5" /> Activate
                         </button>
                       )}
                     </div>
@@ -619,7 +764,7 @@ export function EmployeesTab({
               })}
               {employees.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                     No employees registered yet.
                   </td>
                 </tr>

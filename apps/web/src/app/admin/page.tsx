@@ -147,7 +147,12 @@ export default function AdminDashboardPage() {
         {tab === 'rules' && (
           <ShiftsSettingsTab shifts={shifts} settings={settings} onReload={loadWorkspace} />
         )}
-        {tab === 'reports' && <ReportsAuditTab timezone={user.timezone} />}
+        {tab === 'reports' && (
+          <ReportsAuditTab
+            timezone={user.timezone}
+            tenantName={user.tenant_name || 'Organization'}
+          />
+        )}
       </div>
     </div>
   );

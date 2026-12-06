@@ -281,3 +281,31 @@ export function getShiftEndIsoForPunchIn(
     candidates[1];
   return new Date(match.shiftEndUtcMs).toISOString();
 }
+
+export const MONTH_ABBR = [
+  'JAN',
+  'FEB',
+  'MAR',
+  'APR',
+  'MAY',
+  'JUN',
+  'JUL',
+  'AUG',
+  'SEP',
+  'OCT',
+  'NOV',
+  'DEC',
+] as const;
+
+/**
+ * Formats YYYY-MM (e.g. "2026-12") as "DEC-2026".
+ */
+export function formatMonthLabel(yearMonth: string): string {
+  const [year, monthStr] = yearMonth.split('-');
+  const m = Number(monthStr);
+  if (!year || !Number.isInteger(m) || m < 1 || m > 12) {
+    return yearMonth;
+  }
+  return `${MONTH_ABBR[m - 1]}-${year}`;
+}
+

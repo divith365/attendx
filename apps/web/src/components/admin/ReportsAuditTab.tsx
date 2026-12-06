@@ -1,8 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Download, Smartphone } from 'lucide-react';
-import { formatDisplayDateTime, type AuditLog } from '@attendance/shared';
+import { Download, FileSpreadsheet, FileText, Smartphone } from 'lucide-react';
+import {
+  formatDisplayDateTime,
+  formatMonthLabel,
+  getLocalParts,
+  MONTH_ABBR,
+  type AuditLog,
+} from '@attendance/shared';
 import { apiRequest, getApiBase } from '@/lib/api';
 
 interface ReportRow {
@@ -19,30 +25,66 @@ interface ReportRow {
   manual_count: number;
 }
 
+interface ReportPunchRow {
+  id: string;
+  emp_code: string;
+  employee_name: string;
+  type: string;
+  effective_local: string;
+  server_time: string;
+  status: string;
+  source: string;
+  manual_entry: string;
+  flags: string;
+  location_name: string;
+  distance_m: number | null;
+  match_score: number | null;
+  new_device: string;
+  reason: string;
+}
+
 interface SharedDeviceRow {
   device_id: string;
   employee_count: number;
   employees: string;
 }
 
-export function ReportsAuditTab({ timezone }: { timezone: string }) {
-  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+export function ReportsAuditTab({
+  timezone,
+  tenantName,
+}: {
+  timezone: string;
+  tenantName: string;
+}) {
+  const [month, setMonth] = useState(() =>
+    getLocalParts(new Date().toISOString(), timezone).dateStr.slice(0, 7)
+  );
   const [summary, setSummary] = useState<ReportRow[]>([]);
+  const [punches, setPunches] = useState<ReportPunchRow[]>([]);
   const [sharedDevices, setSharedDevices] = useState<SharedDeviceRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<
     Array<AuditLog & { employee_name?: string; emp_code?: string }>
   >([]);
+  const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
+
+  const [yearStr, monthNumStr] = month.split('-');
+  const currentYear = Number(yearStr) || new Date().getFullYear();
+  const years = Array.from({ length: 7 }, (_, i) => currentYear - 3 + i);
+  const periodLabel = formatMonthLabel(month);
 
   const loadReports = useCallback(async () => {
     const [repRes, audRes] = await Promise.all([
-      apiRequest<{ summary: ReportRow[]; shared_devices: SharedDeviceRow[] }>(
-        `/api/admin/reports?month=${encodeURIComponent(month)}`
-      ),
+      apiRequest<{
+        summary: ReportRow[];
+        punches: ReportPunchRow[];
+        shared_devices: SharedDeviceRow[];
+      }>(`/api/admin/reports?month=${encodeURIComponent(month)}`),
       apiRequest<{ logs: Array<AuditLog & { employee_name?: string; emp_code?: string }> }>(
         '/api/admin/audit'
       ),
     ]);
     setSummary(repRes.summary);
+    setPunches(repRes.punches || []);
     setSharedDevices(repRes.shared_devices);
     setAuditLogs(audRes.logs);
   }, [month]);
@@ -50,6 +92,140 @@ export function ReportsAuditTab({ timezone }: { timezone: string }) {
   useEffect(() => {
     loadReports().catch(() => {});
   }, [loadReports]);
+
+  const handleExportExcel = async () => {
+    setExporting('excel');
+    try {
+      const XLSX = await import('xlsx');
+      const wb = XLSX.utils.book_new();
+
+      const summarySheetData = summary.map((r) => ({
+        'Emp Code': r.emp_code,
+        'Employee Name': r.name,
+        Period: periodLabel,
+        'Present Days': r.present_days,
+        'In Count': r.in_count,
+        'Out Count': r.out_count,
+        Late: r.late_count,
+        'Missed Out': r.missed_out_count,
+        Pending: r.pending_count,
+        Rejected: r.rejected_count,
+        Manual: r.manual_count,
+      }));
+      const wsSummary = XLSX.utils.json_to_sheet(
+        summarySheetData.length > 0
+          ? summarySheetData
+          : [{ Info: `No summary records for ${periodLabel}` }]
+      );
+      XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
+
+      const punchSheetData = punches.map((p) => ({
+        'Emp Code': p.emp_code,
+        'Employee Name': p.employee_name,
+        Type: p.type.toUpperCase(),
+        'Effective Time': p.effective_local,
+        Status: p.status,
+        Source: p.source,
+        'Manual Entry': p.manual_entry,
+        Flags: p.flags,
+        Location: p.location_name,
+        'Distance (m)': p.distance_m ?? '',
+        'Match Score': p.match_score ?? '',
+        'New Device': p.new_device,
+        Reason: p.reason,
+      }));
+      const wsPunches = XLSX.utils.json_to_sheet(
+        punchSheetData.length > 0
+          ? punchSheetData
+          : [{ Info: `No punches recorded for ${periodLabel}` }]
+      );
+      XLSX.utils.book_append_sheet(wb, wsPunches, 'Punch Details');
+
+      XLSX.writeFile(wb, `attendance-${periodLabel}.xlsx`);
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    setExporting('pdf');
+    try {
+      const { jsPDF } = await import('jspdf');
+      const autoTableModule = await import('jspdf-autotable');
+      const autoTable = autoTableModule.default;
+
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+      doc.setFontSize(14);
+      doc.text(`${tenantName} — Attendance Report (${periodLabel})`, 40, 40);
+      doc.setFontSize(9);
+      doc.text(`Timezone: ${timezone} | Generated: ${formatDisplayDateTime(new Date().toISOString(), timezone)}`, 40, 56);
+
+      autoTable(doc, {
+        startY: 70,
+        head: [[
+          'Code',
+          'Employee',
+          'Present Days',
+          'In / Out',
+          'Late',
+          'Missed Out',
+          'Pending',
+          'Rejected',
+          'Manual',
+        ]],
+        body: summary.map((r) => [
+          r.emp_code,
+          r.name,
+          String(r.present_days),
+          `${r.in_count} / ${r.out_count}`,
+          String(r.late_count),
+          String(r.missed_out_count),
+          String(r.pending_count),
+          String(r.rejected_count),
+          String(r.manual_count),
+        ]),
+        styles: { fontSize: 8 },
+        headStyles: { fillColor: [37, 99, 235] },
+      });
+
+      const finalY =
+        (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 140;
+
+      if (punches.length > 0) {
+        doc.setFontSize(11);
+        doc.text(`Detailed Punches (${periodLabel})`, 40, finalY + 24);
+        autoTable(doc, {
+          startY: finalY + 32,
+          head: [[
+            'Code',
+            'Employee',
+            'Type',
+            'Time',
+            'Status',
+            'Location',
+            'Manual',
+            'Flags / Reason',
+          ]],
+          body: punches.map((p) => [
+            p.emp_code,
+            p.employee_name,
+            p.type.toUpperCase(),
+            p.effective_local,
+            p.status,
+            p.location_name || '—',
+            p.manual_entry,
+            [p.flags, p.reason].filter(Boolean).join(' · ') || '—',
+          ]),
+          styles: { fontSize: 7.5 },
+          headStyles: { fillColor: [15, 23, 42] },
+        });
+      }
+
+      doc.save(`attendance-${periodLabel}.pdf`);
+    } finally {
+      setExporting(null);
+    }
+  };
 
   const exportCsvUrl = `${getApiBase()}/api/admin/reports?month=${encodeURIComponent(
     month
@@ -59,21 +235,70 @@ export function ReportsAuditTab({ timezone }: { timezone: string }) {
     <div className="space-y-6">
       <section className="rounded-2xl bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <h3 className="text-sm font-bold text-slate-900">Monthly Attendance Report</h3>
-            <input
-              type="month"
-              value={month}
-              onChange={(e) => setMonth(e.target.value)}
-              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
-            />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h3 className="text-sm font-bold text-slate-900">
+              Monthly Attendance Report &middot;{' '}
+              <span className="rounded-lg bg-blue-50 px-2 py-0.5 font-mono text-xs text-blue-700">
+                {periodLabel}
+              </span>
+            </h3>
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="Month"
+                value={monthNumStr}
+                onChange={(e) => setMonth(`${yearStr}-${e.target.value}`)}
+                className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+              >
+                {MONTH_ABBR.map((abbr, idx) => {
+                  const val = String(idx + 1).padStart(2, '0');
+                  return (
+                    <option key={abbr} value={val}>
+                      {abbr}
+                    </option>
+                  );
+                })}
+              </select>
+              <select
+                aria-label="Year"
+                value={yearStr}
+                onChange={(e) => setMonth(`${e.target.value}-${monthNumStr}`)}
+                className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+              >
+                {years.map((y) => (
+                  <option key={y} value={String(y)}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-          <a
-            href={exportCsvUrl}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-          >
-            <Download className="h-4 w-4" /> Export CSV
-          </a>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={exporting !== null}
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              {exporting === 'excel' ? 'Exporting...' : 'Export Excel'}
+            </button>
+            <button
+              type="button"
+              disabled={exporting !== null}
+              onClick={handleExportPdf}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+            >
+              <FileText className="h-4 w-4" />
+              {exporting === 'pdf' ? 'Exporting...' : 'Export PDF'}
+            </button>
+            <a
+              href={exportCsvUrl}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <Download className="h-4 w-4" /> CSV
+            </a>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -111,7 +336,7 @@ export function ReportsAuditTab({ timezone }: { timezone: string }) {
               {summary.length === 0 && (
                 <tr>
                   <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
-                    No attendance records for this month.
+                    No attendance records for {periodLabel}.
                   </td>
                 </tr>
               )}

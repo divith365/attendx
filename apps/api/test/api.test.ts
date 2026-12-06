@@ -426,6 +426,21 @@ describe('Multi-tenant SaaS Attendance API', () => {
     });
     expect(delPunchRes.status).toBe(200);
 
+    // 12d. Bulk deactivate & bulk reactivate employees
+    const bulkDeact = await apiFetch('/api/admin/employees/bulk-status', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ employee_ids: [empId, emp2Id], active: 0 }),
+    });
+    expect(bulkDeact.status).toBe(200);
+
+    const bulkAct = await apiFetch('/api/admin/employees/bulk-status', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ employee_ids: [empId, emp2Id], active: 1 }),
+    });
+    expect(bulkAct.status).toBe(200);
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',

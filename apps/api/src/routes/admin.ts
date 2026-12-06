@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { getLocalParts, toCsv, type Punch } from '@attendance/shared';
+import { formatMonthLabel, getLocalParts, toCsv, type Punch } from '@attendance/shared';
 import type { AppEnv } from '../types.js';
 import { hashSecret, signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
@@ -375,6 +375,66 @@ adminRoutes.delete('/employees/:id', async (c) => {
   });
 
   return c.json({ ok: true });
+});
+
+const bulkStatusSchema = z.object({
+  employee_ids: z.array(z.string().uuid()).min(1).max(200),
+  active: z.number().int().min(0).max(1),
+});
+
+adminRoutes.post('/employees/bulk-status', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = bulkStatusSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid bulk status payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const { employee_ids, active } = parsed.data;
+  const stmts: D1PreparedStatement[] = [];
+
+  for (const empId of employee_ids) {
+    if (active === 0) {
+      const faceRows = await c.env.DB.prepare(
+        'SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
+      )
+        .bind(tenantId, empId)
+        .all<{ photo_r2_key: string }>();
+      for (const fr of faceRows.results) {
+        await c.env.SELFIE_BUCKET.delete(fr.photo_r2_key);
+      }
+      stmts.push(
+        c.env.DB.prepare(
+          'DELETE FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
+        ).bind(tenantId, empId)
+      );
+    }
+
+    stmts.push(
+      c.env.DB.prepare(
+        'UPDATE employees SET active = ? WHERE id = ? AND tenant_id = ?'
+      ).bind(active, empId, tenantId)
+    );
+  }
+
+  if (stmts.length > 0) {
+    await c.env.DB.batch(stmts);
+  }
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: active === 1 ? 'bulk_activate_employees' : 'bulk_deactivate_employees',
+    newValue: { employee_ids, active },
+    reason:
+      active === 1
+        ? `Admin activated ${employee_ids.length} employee(s)`
+        : `Admin deactivated ${employee_ids.length} employee(s) and purged face data`,
+  });
+
+  return c.json({ ok: true, count: employee_ids.length, active });
 });
 
 adminRoutes.post('/employees/:id/faces', async (c) => {
@@ -1319,8 +1379,34 @@ adminRoutes.get('/reports', async (c) => {
     manual_count: s.manual_count,
   }));
 
+  const empMap = new Map(employeesRes.results.map((e) => [e.id, e]));
+  const detailedPunches = filteredPunches.map((p) => {
+    const emp = empMap.get(p.employee_id);
+    const local = getLocalParts(p.effective_time, session.timezone);
+    const isManual =
+      p.source === 'admin' || (p.flags ?? '').split(',').includes('manual') ? 'Yes' : 'No';
+    return {
+      id: p.id,
+      emp_code: emp?.emp_code ?? '',
+      employee_name: emp?.name ?? '',
+      type: p.type,
+      effective_local: `${local.dateStr} ${local.timeStr}`,
+      server_time: p.server_time,
+      status: p.status,
+      source: p.source,
+      manual_entry: isManual,
+      flags: p.flags ?? '',
+      location_name: p.location_name ?? '',
+      distance_m: p.distance_m ?? null,
+      match_score: p.match_score ?? null,
+      new_device: p.new_device === 1 ? 'Yes' : 'No',
+      reason: p.reason ?? '',
+    };
+  });
+
+  const periodLabel = date || formatMonthLabel(targetMonth);
+
   if (format === 'csv') {
-    const empMap = new Map(employeesRes.results.map((e) => [e.id, e]));
     const csv = toCsv(
       [
         'Employee Code',
@@ -1338,42 +1424,38 @@ adminRoutes.get('/reports', async (c) => {
         'New Device',
         'Reason',
       ],
-      filteredPunches.map((p) => {
-        const emp = empMap.get(p.employee_id);
-        const local = getLocalParts(p.effective_time, session.timezone);
-        const isManual =
-          p.source === 'admin' || (p.flags ?? '').split(',').includes('manual') ? 'Yes' : 'No';
-        return [
-          emp?.emp_code ?? '',
-          emp?.name ?? '',
-          p.type,
-          `${local.dateStr} ${local.timeStr}`,
-          p.server_time,
-          p.status,
-          p.source,
-          isManual,
-          p.flags ?? '',
-          p.location_name ?? '',
-          p.distance_m ?? '',
-          p.match_score ?? '',
-          p.new_device === 1 ? 'Yes' : 'No',
-          p.reason ?? '',
-        ];
-      })
+      detailedPunches.map((p) => [
+        p.emp_code,
+        p.employee_name,
+        p.type,
+        p.effective_local,
+        p.server_time,
+        p.status,
+        p.source,
+        p.manual_entry,
+        p.flags,
+        p.location_name,
+        p.distance_m ?? '',
+        p.match_score ?? '',
+        p.new_device,
+        p.reason,
+      ])
     );
 
     return new Response(csv, {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="attendance-${date || targetMonth}.csv"`,
+        'Content-Disposition': `attachment; filename="attendance-${periodLabel}.csv"`,
       },
     });
   }
 
   return c.json({
     period: date || targetMonth,
+    period_label: periodLabel,
     timezone: session.timezone,
     summary,
+    punches: detailedPunches,
     shared_devices: sharedDevicesRes.results,
   });
 });
