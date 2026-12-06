@@ -1254,18 +1254,25 @@ adminRoutes.delete('/punches/:id', async (c) => {
 
 // ==================== AUDIT LOG ====================
 
+const PLATFORM_SECURITY_ACTIONS = [
+  'admin_login_failed',
+  'admin_login_success',
+  'employee_login_failed',
+];
+
 adminRoutes.get('/audit', async (c) => {
   const tenantId = c.get('session').tenant_id!;
   const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') || 100)));
+  const placeholders = PLATFORM_SECURITY_ACTIONS.map(() => '?').join(', ');
   const rows = await c.env.DB.prepare(
     `SELECT a.*, e.name as employee_name, e.emp_code as emp_code
      FROM audit_log a
      LEFT JOIN employees e ON e.id = a.employee_id AND e.tenant_id = a.tenant_id
-     WHERE a.tenant_id = ?
+     WHERE a.tenant_id = ? AND a.action NOT IN (${placeholders})
      ORDER BY a.created_at DESC
      LIMIT ?`
   )
-    .bind(tenantId, limit)
+    .bind(tenantId, ...PLATFORM_SECURITY_ACTIONS, limit)
     .all();
 
   return c.json({ logs: rows.results });
@@ -1273,8 +1280,11 @@ adminRoutes.get('/audit', async (c) => {
 
 adminRoutes.delete('/audit', async (c) => {
   const tenantId = c.get('session').tenant_id!;
-  const res = await c.env.DB.prepare('DELETE FROM audit_log WHERE tenant_id = ?')
-    .bind(tenantId)
+  const placeholders = PLATFORM_SECURITY_ACTIONS.map(() => '?').join(', ');
+  const res = await c.env.DB.prepare(
+    `DELETE FROM audit_log WHERE tenant_id = ? AND action NOT IN (${placeholders})`
+  )
+    .bind(tenantId, ...PLATFORM_SECURITY_ACTIONS)
     .run();
 
   return c.json({ ok: true, deleted: res.meta?.changes ?? 0 });

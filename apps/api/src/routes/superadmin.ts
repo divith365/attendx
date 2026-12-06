@@ -295,29 +295,94 @@ superadminRoutes.post('/tenants/:id/admins/:adminId/reset-pin', async (c) => {
   return c.json({ ok: true });
 });
 
-superadminRoutes.get('/audit', async (c) => {
-  const tenantId = c.req.query('tenant_id');
-  const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') || 100)));
-  const rows = tenantId
-    ? await c.env.DB.prepare(
-        `SELECT a.*, t.name as tenant_name, t.slug as tenant_slug
-         FROM audit_log a
-         LEFT JOIN tenants t ON t.id = a.tenant_id
-         WHERE a.tenant_id = ?
-         ORDER BY a.created_at DESC LIMIT ?`
-      )
-        .bind(tenantId, limit)
-        .all()
-    : await c.env.DB.prepare(
-        `SELECT a.*, t.name as tenant_name, t.slug as tenant_slug
-         FROM audit_log a
-         LEFT JOIN tenants t ON t.id = a.tenant_id
-         ORDER BY a.created_at DESC LIMIT ?`
-      )
-        .bind(limit)
-        .all();
+function buildAuditWhereClause(
+  tenantId: string | undefined,
+  actorType: string | undefined,
+  actionFilter: string | undefined,
+  alias = ''
+): { whereClause: string; params: unknown[] } {
+  const prefix = alias ? `${alias}.` : '';
+  const where: string[] = [];
+  const params: unknown[] = [];
 
+  if (tenantId === 'platform') {
+    where.push(`${prefix}tenant_id IS NULL`);
+  } else if (tenantId && tenantId !== 'all') {
+    where.push(`${prefix}tenant_id = ?`);
+    params.push(tenantId);
+  }
+
+  if (actorType && actorType !== 'all') {
+    where.push(`${prefix}actor_type = ?`);
+    params.push(actorType);
+  }
+
+  if (actionFilter && actionFilter !== 'all') {
+    if (actionFilter === 'login_events') {
+      where.push(`${prefix}action LIKE '%login%'`);
+    } else if (actionFilter === 'login_failed') {
+      where.push(`${prefix}action LIKE '%login_failed%'`);
+    } else if (actionFilter === 'admin_changes') {
+      where.push(`${prefix}action NOT LIKE '%login%' AND ${prefix}actor_type = 'admin'`);
+    } else {
+      where.push(`${prefix}action LIKE ?`);
+      params.push(`%${actionFilter.trim()}%`);
+    }
+  }
+
+  return {
+    whereClause: where.length > 0 ? `WHERE ${where.join(' AND ')}` : '',
+    params,
+  };
+}
+
+superadminRoutes.get('/audit', async (c) => {
+  const limit = Math.min(500, Math.max(1, Number(c.req.query('limit') || 150)));
+  const { whereClause, params } = buildAuditWhereClause(
+    c.req.query('tenant_id'),
+    c.req.query('actor_type'),
+    c.req.query('action'),
+    'a'
+  );
+
+  const sql = `
+    SELECT a.*,
+           t.name as tenant_name,
+           t.slug as tenant_slug,
+           COALESCE(
+             sa.name,
+             adm.name,
+             emp.name,
+             CASE WHEN a.actor_type = 'system' THEN 'System Cron' ELSE NULL END
+           ) as actor_name,
+           target_emp.name as employee_name,
+           target_emp.emp_code as emp_code
+    FROM audit_log a
+    LEFT JOIN tenants t ON t.id = a.tenant_id
+    LEFT JOIN superadmins sa ON a.actor_type = 'superadmin' AND sa.id = a.actor_id
+    LEFT JOIN admins adm ON a.actor_type = 'admin' AND adm.id = a.actor_id
+    LEFT JOIN employees emp ON a.actor_type = 'employee' AND emp.id = a.actor_id
+    LEFT JOIN employees target_emp ON target_emp.id = a.employee_id AND target_emp.tenant_id = a.tenant_id
+    ${whereClause}
+    ORDER BY a.created_at DESC
+    LIMIT ?
+  `;
+
+  const rows = await c.env.DB.prepare(sql).bind(...params, limit).all();
   return c.json({ logs: rows.results });
+});
+
+superadminRoutes.delete('/audit', async (c) => {
+  const { whereClause, params } = buildAuditWhereClause(
+    c.req.query('tenant_id'),
+    c.req.query('actor_type'),
+    c.req.query('action')
+  );
+  const res = await c.env.DB.prepare(`DELETE FROM audit_log ${whereClause}`)
+    .bind(...params)
+    .run();
+
+  return c.json({ ok: true, deleted: res.meta?.changes ?? 0 });
 });
 
 export default superadminRoutes;

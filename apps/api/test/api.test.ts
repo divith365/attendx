@@ -451,6 +451,49 @@ describe('Multi-tenant SaaS Attendance API', () => {
     };
     expect(afterClearAudit.logs.length).toBe(0);
 
+    // 12f. Login failure logging (superadmin + admin), superadmin tenant filtering & clearing
+    const badSaLogin = await apiFetch('/api/auth/superadmin/login', new CookieJar(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'superadmin@attendance.local',
+        password: 'WrongPassword!',
+      }),
+    });
+    expect(badSaLogin.status).toBe(401);
+
+    const badAdminLogin = await apiFetch('/api/auth/login', new CookieJar(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tenant_slug: 'acme',
+        phone: '9990001111',
+        pin: '999999',
+        role: 'admin',
+      }),
+    });
+    expect(badAdminLogin.status).toBe(401);
+
+    const saPlatformAudit = (await (
+      await apiFetch('/api/superadmin/audit?tenant_id=platform&action=login_failed', saJar)
+    ).json()) as { logs: Array<{ action: string }> };
+    expect(saPlatformAudit.logs.some((l) => l.action === 'superadmin_login_failed')).toBe(true);
+
+    const saTenantAAudit = (await (
+      await apiFetch(`/api/superadmin/audit?tenant_id=${tAData.tenant.id}&action=login_events`, saJar)
+    ).json()) as { logs: Array<{ action: string }> };
+    expect(saTenantAAudit.logs.some((l) => l.action === 'admin_login_failed')).toBe(true);
+    expect(saTenantAAudit.logs.some((l) => l.action === 'admin_login_success')).toBe(true);
+
+    const clearPlatformAudit = await apiFetch('/api/superadmin/audit?tenant_id=platform', saJar, {
+      method: 'DELETE',
+    });
+    expect(clearPlatformAudit.status).toBe(200);
+    const afterPlatformClear = (await (
+      await apiFetch('/api/superadmin/audit?tenant_id=platform', saJar)
+    ).json()) as { logs: unknown[] };
+    expect(afterPlatformClear.logs.length).toBe(0);
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',

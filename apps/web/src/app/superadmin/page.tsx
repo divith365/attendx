@@ -6,12 +6,19 @@ import {
   KeyRound,
   LogOut,
   Plus,
+  RefreshCw,
   Shield,
+  Trash2,
   Users,
   CheckCircle2,
   Ban,
 } from 'lucide-react';
-import { formatDisplayDateTime, type AuditLog, type Tenant, type TenantAdmin } from '@attendance/shared';
+import {
+  formatDateTimeDDMMYYYY12Hr,
+  type AuditLog,
+  type Tenant,
+  type TenantAdmin,
+} from '@attendance/shared';
 import { ApiError, apiRequest } from '@/lib/api';
 import { PinInput } from '@/components/PinInput';
 import { TrustWorkBrandBar } from '@/components/TrustWorkBrandBar';
@@ -23,11 +30,45 @@ interface TenantRow extends Tenant {
   punch_count: number;
 }
 
+interface SuperadminAuditRow extends AuditLog {
+  tenant_name?: string | null;
+  tenant_slug?: string | null;
+  actor_name?: string | null;
+  employee_name?: string | null;
+  emp_code?: string | null;
+}
+
+function summarizeAuditDetails(log: SuperadminAuditRow): string {
+  const parts: string[] = [];
+  if (log.employee_name) {
+    parts.push(`${log.employee_name}${log.emp_code ? ` (${log.emp_code})` : ''}`);
+  }
+  if (log.new_value) {
+    try {
+      const parsed = JSON.parse(log.new_value) as Record<string, unknown>;
+      const highlights: string[] = [];
+      for (const key of ['email', 'phone', 'tenant_slug', 'ip', 'failed_login_count', 'failed_pin_count']) {
+        if (parsed[key] !== undefined && parsed[key] !== null && parsed[key] !== '') {
+          highlights.push(`${key}: ${String(parsed[key])}`);
+        }
+      }
+      if (highlights.length > 0) parts.push(highlights.join(' · '));
+    } catch {
+      // Ignore non-JSON details
+    }
+  }
+  return parts.join(' — ');
+}
+
 export default function SuperadminDashboard() {
   const { user, loading, logout } = useAuthSession('superadmin');
   const [tenants, setTenants] = useState<TenantRow[]>([]);
-  const [auditLogs, setAuditLogs] = useState<Array<AuditLog & { tenant_name?: string; tenant_slug?: string }>>([]);
+  const [auditLogs, setAuditLogs] = useState<SuperadminAuditRow[]>([]);
   const [tab, setTab] = useState<'tenants' | 'audit'>('tenants');
+  const [auditTenantFilter, setAuditTenantFilter] = useState<string>('all');
+  const [auditActorFilter, setAuditActorFilter] = useState<string>('all');
+  const [auditActionFilter, setAuditActionFilter] = useState<string>('all');
+  const [clearingAudit, setClearingAudit] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Create tenant form
@@ -50,24 +91,56 @@ export default function SuperadminDashboard() {
   const [resetPinValue, setResetPinValue] = useState('123456');
   const [resettingPin, setResettingPin] = useState(false);
 
+  const buildAuditQuery = useCallback(() => {
+    const params = new URLSearchParams();
+    if (auditTenantFilter !== 'all') params.set('tenant_id', auditTenantFilter);
+    if (auditActorFilter !== 'all') params.set('actor_type', auditActorFilter);
+    if (auditActionFilter !== 'all') params.set('action', auditActionFilter);
+    return params.toString();
+  }, [auditTenantFilter, auditActorFilter, auditActionFilter]);
+
+  const loadAuditLogs = useCallback(async () => {
+    const qs = buildAuditQuery();
+    const aRes = await apiRequest<{ logs: SuperadminAuditRow[] }>(
+      `/api/superadmin/audit${qs ? `?${qs}` : ''}`
+    );
+    setAuditLogs(aRes.logs);
+  }, [buildAuditQuery]);
+
   const loadData = useCallback(async () => {
     try {
-      const [tRes, aRes] = await Promise.all([
+      const [tRes] = await Promise.all([
         apiRequest<{ tenants: TenantRow[] }>('/api/superadmin/tenants'),
-        apiRequest<{ logs: Array<AuditLog & { tenant_name?: string; tenant_slug?: string }> }>(
-          '/api/superadmin/audit'
-        ),
+        loadAuditLogs(),
       ]);
       setTenants(tRes.tenants);
-      setAuditLogs(aRes.logs);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load data');
     }
-  }, []);
+  }, [loadAuditLogs]);
 
   useEffect(() => {
     if (user) loadData();
   }, [user, loadData]);
+
+  const handleClearAudit = async () => {
+    const scopeLabel =
+      auditTenantFilter === 'all' && auditActorFilter === 'all' && auditActionFilter === 'all'
+        ? 'ALL platform and tenant audit logs'
+        : 'all audit logs matching the current filters';
+    if (!window.confirm(`Clear ${scopeLabel}? This cannot be undone.`)) return;
+    setError(null);
+    setClearingAudit(true);
+    try {
+      const qs = buildAuditQuery();
+      await apiRequest(`/api/superadmin/audit${qs ? `?${qs}` : ''}`, { method: 'DELETE' });
+      await loadAuditLogs();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to clear audit logs');
+    } finally {
+      setClearingAudit(false);
+    }
+  };
 
   const handleCreateTenant = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -434,32 +507,151 @@ export default function SuperadminDashboard() {
             </div>
           </div>
         ) : (
-          <div className="overflow-hidden rounded-2xl bg-white shadow-sm">
+          <div className="space-y-3 rounded-2xl bg-white p-4 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Filter by tenant"
+                  value={auditTenantFilter}
+                  onChange={(e) => setAuditTenantFilter(e.target.value)}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700"
+                >
+                  <option value="all">All Tenants &amp; Platform</option>
+                  <option value="platform">Platform Only (Superadmin / Unscoped)</option>
+                  {tenants.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.slug})
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Filter by actor"
+                  value={auditActorFilter}
+                  onChange={(e) => setAuditActorFilter(e.target.value)}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700"
+                >
+                  <option value="all">All Actors</option>
+                  <option value="superadmin">Superadmin</option>
+                  <option value="admin">Admin</option>
+                  <option value="employee">Employee</option>
+                  <option value="system">System</option>
+                </select>
+                <select
+                  aria-label="Filter by event type"
+                  value={auditActionFilter}
+                  onChange={(e) => setAuditActionFilter(e.target.value)}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700"
+                >
+                  <option value="all">All Events</option>
+                  <option value="login_failed">Login Failures &amp; Lockouts</option>
+                  <option value="login_events">All Login Events</option>
+                  <option value="admin_changes">Admin Changes (Employees, Settings, Punches)</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => loadAuditLogs()}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Refresh
+                </button>
+                <button
+                  type="button"
+                  disabled={auditLogs.length === 0 || clearingAudit}
+                  onClick={handleClearAudit}
+                  className="inline-flex items-center gap-1 rounded-xl bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {clearingAudit ? 'Clearing...' : 'Clear Logs'}
+                </button>
+              </div>
+            </div>
+
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
                   <tr>
-                    <th className="px-4 py-3">Time (IST)</th>
-                    <th className="px-4 py-3">Tenant</th>
-                    <th className="px-4 py-3">Actor</th>
-                    <th className="px-4 py-3">Action</th>
-                    <th className="px-4 py-3">Reason</th>
+                    <th className="px-3 py-2.5">Time (IST)</th>
+                    <th className="px-3 py-2.5">Tenant</th>
+                    <th className="px-3 py-2.5">Actor</th>
+                    <th className="px-3 py-2.5">Action</th>
+                    <th className="px-3 py-2.5">Reason &amp; Details</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {auditLogs.map((log) => (
-                    <tr key={log.id}>
-                      <td className="px-4 py-2.5 whitespace-nowrap text-slate-600">
-                        {formatDisplayDateTime(log.created_at, 'Asia/Kolkata')}
+                  {auditLogs.map((log) => {
+                    const details = summarizeAuditDetails(log);
+                    const isFail = log.action.includes('failed');
+                    const isLoginOk = log.action.includes('login_success');
+                    return (
+                      <tr key={log.id} className="hover:bg-slate-50">
+                        <td className="px-3 py-2.5 whitespace-nowrap text-slate-600">
+                          {formatDateTimeDDMMYYYY12Hr(log.created_at, 'Asia/Kolkata')}
+                        </td>
+                        <td className="px-3 py-2.5 font-medium">
+                          {log.tenant_name ? (
+                            <span>
+                              {log.tenant_name}{' '}
+                              <span className="font-mono text-[11px] text-slate-400">
+                                ({log.tenant_slug})
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                              Platform
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize ${
+                              log.actor_type === 'superadmin'
+                                ? 'bg-indigo-100 text-indigo-700'
+                                : log.actor_type === 'admin'
+                                  ? 'bg-blue-100 text-blue-700'
+                                  : log.actor_type === 'system'
+                                    ? 'bg-slate-200 text-slate-700'
+                                    : 'bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {log.actor_type}
+                          </span>
+                          {log.actor_name && (
+                            <div className="mt-0.5 text-[11px] text-slate-600">{log.actor_name}</div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`inline-block rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                              isFail
+                                ? 'bg-red-100 text-red-700'
+                                : isLoginOk
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : 'bg-slate-100 text-slate-800'
+                            }`}
+                          >
+                            {log.action}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-700">
+                          <div>{log.reason || '—'}</div>
+                          {details && (
+                            <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                              {details}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {auditLogs.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                        No audit log entries match the current filters.
                       </td>
-                      <td className="px-4 py-2.5 font-medium">
-                        {log.tenant_name || log.tenant_slug || 'Platform'}
-                      </td>
-                      <td className="px-4 py-2.5">{log.actor_type}</td>
-                      <td className="px-4 py-2.5 font-mono">{log.action}</td>
-                      <td className="px-4 py-2.5 text-slate-600">{log.reason || '—'}</td>
                     </tr>
-                  ))}
+                  )}
                 </tbody>
               </table>
             </div>

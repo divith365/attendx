@@ -65,6 +65,16 @@ authRoutes.post('/auth/login', async (c) => {
   // Rate limit by IP and by tenant+phone
   const ipLimit = await checkRateLimit(c.env.DB, `login:ip:${ip}`, 30, 15 * 60);
   if (!ipLimit.allowed) {
+    if (role === 'admin') {
+      await writeAuditLog(c.env.DB, {
+        tenantId: null,
+        actorType: 'admin',
+        actorId: phone,
+        action: 'admin_login_failed',
+        newValue: { tenant_slug, phone, ip },
+        reason: 'Too many login attempts from this IP',
+      });
+    }
     return c.json(
       { error: 'Too many login attempts from this IP. Try again later.' },
       429
@@ -77,6 +87,16 @@ authRoutes.post('/auth/login', async (c) => {
     15 * 60
   );
   if (!phoneLimit.allowed) {
+    if (role === 'admin') {
+      await writeAuditLog(c.env.DB, {
+        tenantId: null,
+        actorType: 'admin',
+        actorId: phone,
+        action: 'admin_login_failed',
+        newValue: { tenant_slug, phone, ip },
+        reason: 'Too many login attempts for phone number',
+      });
+    }
     return c.json(
       { error: 'Too many login attempts for this phone number. Try again later.' },
       429
@@ -90,9 +110,29 @@ authRoutes.post('/auth/login', async (c) => {
     .first<{ id: string; slug: string; name: string; status: string; timezone: string }>();
 
   if (!tenant) {
+    if (role === 'admin') {
+      await writeAuditLog(c.env.DB, {
+        tenantId: null,
+        actorType: 'admin',
+        actorId: phone,
+        action: 'admin_login_failed',
+        newValue: { tenant_slug, phone, ip },
+        reason: 'Organization not found',
+      });
+    }
     return c.json({ error: 'Invalid organization, phone, or PIN' }, 401);
   }
   if (tenant.status !== 'active') {
+    if (role === 'admin') {
+      await writeAuditLog(c.env.DB, {
+        tenantId: tenant.id,
+        actorType: 'admin',
+        actorId: phone,
+        action: 'admin_login_failed',
+        newValue: { tenant_slug, phone, ip },
+        reason: 'Organization account suspended',
+      });
+    }
     return c.json({ error: 'Organization account is suspended. Contact platform support.' }, 403);
   }
 
@@ -116,11 +156,30 @@ authRoutes.post('/auth/login', async (c) => {
     }>();
 
   if (!account || account.active !== 1) {
+    if (role === 'admin') {
+      await writeAuditLog(c.env.DB, {
+        tenantId: tenant.id,
+        actorType: 'admin',
+        actorId: account?.id ?? phone,
+        action: 'admin_login_failed',
+        newValue: { phone, ip },
+        reason: account ? 'Admin account inactive' : 'Unknown admin phone',
+      });
+    }
     return c.json({ error: 'Invalid organization, phone, or PIN' }, 401);
   }
 
   const now = new Date();
   if (account.locked_until && Date.parse(account.locked_until) > now.getTime()) {
+    await writeAuditLog(c.env.DB, {
+      tenantId: tenant.id,
+      actorType: role,
+      actorId: account.id,
+      employeeId: role === 'employee' ? account.id : null,
+      action: role === 'admin' ? 'admin_login_failed' : 'employee_login_failed',
+      newValue: { phone, ip, locked_until: account.locked_until },
+      reason: 'Login attempt while account locked',
+    });
     return c.json(
       {
         error: 'Account locked due to 5 failed PIN attempts. Try again later.',
@@ -141,6 +200,18 @@ authRoutes.post('/auth/login', async (c) => {
     )
       .bind(nextCount, lockUntil, account.id)
       .run();
+
+    await writeAuditLog(c.env.DB, {
+      tenantId: tenant.id,
+      actorType: role,
+      actorId: account.id,
+      employeeId: role === 'employee' ? account.id : null,
+      action: role === 'admin' ? 'admin_login_failed' : 'employee_login_failed',
+      newValue: { phone, ip, failed_pin_count: nextCount, locked_until: lockUntil },
+      reason: lockUntil
+        ? 'Account locked for 15 minutes after 5 failed PIN attempts'
+        : `Invalid PIN (${nextCount}/5 failed attempts)`,
+    });
 
     if (lockUntil) {
       return c.json(
@@ -167,6 +238,17 @@ authRoutes.post('/auth/login', async (c) => {
   )
     .bind(account.id)
     .run();
+
+  if (role === 'admin') {
+    await writeAuditLog(c.env.DB, {
+      tenantId: tenant.id,
+      actorType: 'admin',
+      actorId: account.id,
+      action: 'admin_login_success',
+      newValue: { phone, name: account.name, ip },
+      reason: 'Admin logged in',
+    });
+  }
 
   const user: SessionUser = {
     sub: account.id,
@@ -199,6 +281,14 @@ authRoutes.post('/auth/superadmin/login', async (c) => {
 
   const ipLimit = await checkRateLimit(c.env.DB, `sa:ip:${ip}`, 20, 15 * 60);
   if (!ipLimit.allowed) {
+    await writeAuditLog(c.env.DB, {
+      tenantId: null,
+      actorType: 'superadmin',
+      actorId: email,
+      action: 'superadmin_login_failed',
+      newValue: { email, ip },
+      reason: 'Rate limit exceeded',
+    });
     return c.json({ error: 'Too many login attempts. Try again later.' }, 429);
   }
 
@@ -219,11 +309,27 @@ authRoutes.post('/auth/superadmin/login', async (c) => {
     }>();
 
   if (!sa || sa.active !== 1) {
+    await writeAuditLog(c.env.DB, {
+      tenantId: null,
+      actorType: 'superadmin',
+      actorId: sa?.id ?? email,
+      action: 'superadmin_login_failed',
+      newValue: { email, ip },
+      reason: sa ? 'Superadmin account inactive' : 'Unknown Superadmin email',
+    });
     return c.json({ error: 'Invalid email or password' }, 401);
   }
 
   const now = new Date();
   if (sa.locked_until && Date.parse(sa.locked_until) > now.getTime()) {
+    await writeAuditLog(c.env.DB, {
+      tenantId: null,
+      actorType: 'superadmin',
+      actorId: sa.id,
+      action: 'superadmin_login_failed',
+      newValue: { email, ip, locked_until: sa.locked_until },
+      reason: 'Login attempt while Superadmin account locked',
+    });
     return c.json(
       { error: 'Account locked due to failed attempts. Try again later.', locked_until: sa.locked_until },
       423
@@ -240,6 +346,16 @@ authRoutes.post('/auth/superadmin/login', async (c) => {
     )
       .bind(nextCount, lockUntil, sa.id)
       .run();
+    await writeAuditLog(c.env.DB, {
+      tenantId: null,
+      actorType: 'superadmin',
+      actorId: sa.id,
+      action: 'superadmin_login_failed',
+      newValue: { email, ip, failed_login_count: nextCount, locked_until: lockUntil },
+      reason: lockUntil
+        ? 'Superadmin locked for 15 minutes after 5 failed attempts'
+        : `Invalid password (${nextCount}/5 failed attempts)`,
+    });
     return c.json({ error: 'Invalid email or password' }, 401);
   }
 
@@ -248,6 +364,15 @@ authRoutes.post('/auth/superadmin/login', async (c) => {
   )
     .bind(sa.id)
     .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId: null,
+    actorType: 'superadmin',
+    actorId: sa.id,
+    action: 'superadmin_login_success',
+    newValue: { email, ip },
+    reason: 'Superadmin logged in',
+  });
 
   const user: SessionUser = {
     sub: sa.id,
@@ -285,6 +410,13 @@ authRoutes.post('/auth/change-pin', requireAuth({ allowMustChangePin: true }), a
       .bind(session.sub)
       .first<{ password_hash: string; password_salt: string }>();
     if (!sa || !(await verifySecret(current_pin, sa.password_hash, sa.password_salt))) {
+      await writeAuditLog(c.env.DB, {
+        tenantId: null,
+        actorType: 'superadmin',
+        actorId: session.sub,
+        action: 'superadmin_change_password_failed',
+        reason: 'Incorrect current password',
+      });
       return c.json({ error: 'Current password is incorrect' }, 400);
     }
     const { hash, salt } = await hashSecret(new_pin);
@@ -293,6 +425,13 @@ authRoutes.post('/auth/change-pin', requireAuth({ allowMustChangePin: true }), a
     )
       .bind(hash, salt, session.sub)
       .run();
+    await writeAuditLog(c.env.DB, {
+      tenantId: null,
+      actorType: 'superadmin',
+      actorId: session.sub,
+      action: 'superadmin_change_password',
+      reason: 'Superadmin updated password',
+    });
     return c.json({ ok: true, user: session });
   }
 
