@@ -114,6 +114,47 @@ function measureBoxLightAndSharpness(
   };
 }
 
+export interface PunchFaceTelemetry {
+  descriptor: number[];
+  detScore: number;
+  faceSizePx: number;
+  brightness: number;
+  blurScore: number;
+}
+
+export async function extractPunchFaceTelemetry(
+  canvas: HTMLCanvasElement
+): Promise<PunchFaceTelemetry> {
+  const faceapi = await getFaceApi();
+  const detections = await faceapi
+    .detectAllFaces(
+      canvas,
+      new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 })
+    )
+    .withFaceLandmarks()
+    .withFaceDescriptors();
+
+  if (detections.length === 0) {
+    throw new Error('No face detected. Center your face in good lighting and try again.');
+  }
+  if (detections.length > 1) {
+    throw new Error('Multiple faces detected. Ensure only one person is in frame.');
+  }
+
+  const det = detections[0];
+  const box = det.detection.box;
+  const { brightness, sharpness } = measureBoxLightAndSharpness(canvas, box);
+  const blurScore = Math.round((100 / Math.max(1, sharpness)) * 10) / 10;
+
+  return {
+    descriptor: Array.from(det.descriptor),
+    detScore: Math.round(det.detection.score * 1000) / 1000,
+    faceSizePx: Math.round(Math.min(box.width, box.height)),
+    brightness,
+    blurScore,
+  };
+}
+
 function evaluateDetectionQuality(
   canvas: HTMLCanvasElement,
   box: { x: number; y: number; width: number; height: number },

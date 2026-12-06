@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Lock, Mail, ShieldAlert } from 'lucide-react';
 import { ApiError, apiRequest } from '@/lib/api';
 import { PinInput } from '@/components/PinInput';
-import { TrustWorkBrandBar } from '@/components/TrustWorkBrandBar';
+import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 
 export default function SuperadminLoginPage() {
   const router = useRouter();
@@ -34,8 +34,7 @@ export default function SuperadminLoginPage() {
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-950">
-      <TrustWorkBrandBar />
-      <div className="flex flex-1 items-center justify-center px-4 py-10">
+      <div className="flex flex-1 flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 text-slate-100 shadow-2xl sm:p-8">
         <div className="mb-6 text-center">
           <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-600 text-white">
@@ -99,6 +98,9 @@ export default function SuperadminLoginPage() {
             &larr; Back to Tenant Login
           </Link>
         </div>
+      </div>
+      <div className="mt-5">
+        <TrustWorkLogoButton align="center" />
       </div>
       </div>
     </div>

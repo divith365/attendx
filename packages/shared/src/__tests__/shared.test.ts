@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkGeofence,
+  euclideanDistance,
   evaluatePunchInShift,
   evaluatePunchOutShift,
   formatDateDDMMYYYY,
@@ -12,6 +13,8 @@ import {
   haversineDistanceMeters,
   localDateTimeToUtcIso,
   pairAttendanceSessions,
+  recommendMatchThreshold,
+  scoreBucketLabel,
   toCsv,
   type Location,
   type Shift,
@@ -171,6 +174,34 @@ describe('sessions', () => {
     expect(sessions[0].flags).toContain('late');
     expect(exceptions).toHaveLength(1);
     expect(exceptions[0].id).toBe('p2');
+  });
+});
+
+describe('face-stats', () => {
+  it('computes euclidean distance and score buckets accurately', () => {
+    expect(euclideanDistance([0, 0, 0], [0.3, 0.4, 0])).toBe(0.5);
+    expect(scoreBucketLabel(0.42)).toBe('0.40-0.45');
+    expect(scoreBucketLabel(1.12)).toBe('1.00+');
+  });
+
+  it('requires 200 labelled samples and recommends lowest zero-false-accept threshold', () => {
+    const small = Array.from({ length: 50 }, () => ({ score: 0.3, label: 'genuine' as const }));
+    expect(recommendMatchThreshold(small).status).toBe('not_enough_data');
+
+    const enough = [
+      ...Array.from({ length: 180 }, () => ({ score: 0.42, label: 'genuine' as const })),
+      ...Array.from({ length: 20 }, () => ({ score: 0.62, label: 'impostor' as const })),
+    ];
+    const rec = recommendMatchThreshold(enough);
+    expect(rec.status).toBe('ok');
+    expect(rec.recommendedThreshold).toBe(0.42);
+    expect(rec.wrongRejectsRemaining).toBe(0);
+
+    const overlapping = [
+      ...Array.from({ length: 150 }, () => ({ score: 0.48, label: 'genuine' as const })),
+      ...Array.from({ length: 60 }, () => ({ score: 0.32, label: 'impostor' as const })),
+    ];
+    expect(recommendMatchThreshold(overlapping).status).toBe('consider_server_matching');
   });
 });
 

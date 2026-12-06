@@ -1,9 +1,21 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { DEFAULT_SETTINGS, DEFAULT_TIMEZONE } from '@attendance/shared';
+import {
+  DEFAULT_SETTINGS,
+  DEFAULT_TIMEZONE,
+  getLocalParts,
+  recommendMatchThreshold,
+  type FaceBreakdownRow,
+  type FaceStatsDailyRow,
+  type LabelledMatchSample,
+  type Punch,
+  type ScoreHistBucketRow,
+} from '@attendance/shared';
 import type { AppEnv } from '../types.js';
-import { hashSecret } from '../lib/crypto.js';
+import { hashSecret, signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { getTenantSettings } from '../lib/punch-helpers.js';
+import { runTenantFaceRollup } from '../lib/face-rollup.js';
 import { requireAuth } from '../middleware/auth.js';
 
 const superadminRoutes = new Hono<AppEnv>();
@@ -383,6 +395,389 @@ superadminRoutes.delete('/audit', async (c) => {
     .run();
 
   return c.json({ ok: true, deleted: res.meta?.changes ?? 0 });
+});
+
+// ==================== FACE QUALITY STATS, AUDIT SAMPLES & TUNING ====================
+
+const faceTuningSchema = z.object({
+  match_threshold: z.number().min(0.1).max(1.2),
+  lookalike_margin: z.number().min(0).max(0.5),
+  min_face_det_score: z.number().min(0).max(1),
+  min_face_size_px: z.number().int().min(20).max(1000),
+  min_brightness: z.number().int().min(0).max(255),
+  max_blur: z.number().min(1).max(200),
+  liveness_required: z.number().int().min(0).max(1),
+  audit_sample_pct: z.number().int().min(0).max(100),
+  rereg_avg_dist_limit: z.number().min(0.1).max(1.2),
+  rereg_pending_count_limit: z.number().int().min(1).max(10),
+  rereg_spread_max: z.number().min(0.05).max(1.5),
+  rereg_spread_min: z.number().min(0).max(0.5),
+});
+
+const auditSampleDecisionSchema = z.object({
+  result: z.enum(['genuine', 'wrong_person']),
+});
+
+superadminRoutes.get('/face-health', async (c) => {
+  const since7d = getLocalParts(new Date(Date.now() - 7 * 86_400_000).toISOString()).dateStr;
+  const [tenantsRes, statsRes, reregRes, confusableRes] = await Promise.all([
+    c.env.DB.prepare('SELECT id, name, slug, status FROM tenants ORDER BY created_at DESC').all<{
+      id: string;
+      name: string;
+      slug: string;
+      status: string;
+    }>(),
+    c.env.DB.prepare(
+      `SELECT tenant_id,
+              SUM(punches) as punches_7d,
+              SUM(pending) as pending_7d,
+              SUM(pending_approved) as pending_approved_7d,
+              SUM(pending_rejected) as pending_rejected_7d,
+              SUM(near_threshold) as near_threshold_7d,
+              SUM(accepted) as accepted_7d,
+              SUM(audit_wrong_person) as audit_wrong_7d,
+              SUM(lookalike_flags) as lookalike_7d
+       FROM face_stats_daily
+       WHERE day >= ?
+       GROUP BY tenant_id`
+    )
+      .bind(since7d)
+      .all<{
+        tenant_id: string;
+        punches_7d: number;
+        pending_7d: number;
+        pending_approved_7d: number;
+        pending_rejected_7d: number;
+        near_threshold_7d: number;
+        accepted_7d: number;
+        audit_wrong_7d: number;
+        lookalike_7d: number;
+      }>(),
+    c.env.DB.prepare(
+      'SELECT tenant_id, COUNT(*) as cnt FROM employee_face_health WHERE rereg_flag = 1 GROUP BY tenant_id'
+    ).all<{ tenant_id: string; cnt: number }>(),
+    c.env.DB.prepare(
+      'SELECT tenant_id, COUNT(*) as cnt FROM employee_face_health WHERE confusable_with IS NOT NULL GROUP BY tenant_id'
+    ).all<{ tenant_id: string; cnt: number }>(),
+  ]);
+
+  const statsMap = new Map(statsRes.results.map((s) => [s.tenant_id, s]));
+  const reregMap = new Map(reregRes.results.map((r) => [r.tenant_id, r.cnt]));
+  const confusableMap = new Map(confusableRes.results.map((r) => [r.tenant_id, r.cnt]));
+
+  const summaries = tenantsRes.results.map((t) => {
+    const s = statsMap.get(t.id);
+    const punches = s?.punches_7d ?? 0;
+    const pendingTotal = (s?.pending_7d ?? 0) + (s?.pending_approved_7d ?? 0) + (s?.pending_rejected_7d ?? 0);
+    const reviewed = (s?.pending_approved_7d ?? 0) + (s?.pending_rejected_7d ?? 0);
+    const pendingRate = punches > 0 ? Math.round((pendingTotal / punches) * 1000) / 10 : 0;
+    const pendingApprovalRate =
+      reviewed > 0 ? Math.round(((s?.pending_approved_7d ?? 0) / reviewed) * 1000) / 10 : 0;
+    const nearShare =
+      (s?.accepted_7d ?? 0) > 0
+        ? Math.round(((s?.near_threshold_7d ?? 0) / (s?.accepted_7d ?? 1)) * 1000) / 10
+        : 0;
+    const auditWrong = s?.audit_wrong_7d ?? 0;
+    const reregCount = reregMap.get(t.id) ?? 0;
+    const confusableCount = confusableMap.get(t.id) ?? 0;
+
+    let health: 'green' | 'amber' | 'red' = 'green';
+    const hints: string[] = [];
+    if (auditWrong > 0) {
+      health = 'red';
+      hints.push(`${auditWrong} audit false accept(s)`);
+    }
+    if (pendingRate > 20) {
+      health = 'red';
+      hints.push(`High pending rate (${pendingRate}%)`);
+    } else if (pendingRate > 10 && health !== 'red') {
+      health = 'amber';
+      hints.push(`Elevated pending rate (${pendingRate}%)`);
+    }
+    if (reviewed >= 3 && pendingApprovalRate > 70) {
+      if (health === 'green') health = 'amber';
+      hints.push(`Wrong rejects (${pendingApprovalRate}% pending approved)`);
+    }
+    if (nearShare > 15) {
+      if (health === 'green') health = 'amber';
+      hints.push(`Near-threshold matches (${nearShare}%)`);
+    }
+    if (confusableCount > 0) {
+      if (health === 'green') health = 'amber';
+      hints.push(`${confusableCount} confusable face(s)`);
+    }
+
+    return {
+      tenant_id: t.id,
+      tenant_name: t.name,
+      tenant_slug: t.slug,
+      tenant_status: t.status,
+      punches_7d: punches,
+      pending_rate: pendingRate,
+      pending_approval_rate: pendingApprovalRate,
+      near_threshold_share: nearShare,
+      audit_wrong_person: auditWrong,
+      lookalike_flags: s?.lookalike_7d ?? 0,
+      rereg_count: reregCount,
+      confusable_count: confusableCount,
+      health,
+      hints,
+    };
+  });
+
+  return c.json({ tenants: summaries });
+});
+
+superadminRoutes.post('/tenants/:id/face-stats/recompute', async (c) => {
+  const tenantId = c.req.param('id');
+  const tenant = await c.env.DB.prepare('SELECT id FROM tenants WHERE id = ?').bind(tenantId).first();
+  if (!tenant) return c.json({ error: 'Tenant not found' }, 404);
+
+  const res = await runTenantFaceRollup(c.env.DB, tenantId);
+  return c.json({ ok: true, ...res });
+});
+
+superadminRoutes.get('/tenants/:id/face-stats', async (c) => {
+  const tenantId = c.req.param('id');
+  const tenant = await c.env.DB.prepare('SELECT id, name, slug, timezone FROM tenants WHERE id = ?')
+    .bind(tenantId)
+    .first<{ id: string; name: string; slug: string; timezone: string }>();
+  if (!tenant) return c.json({ error: 'Tenant not found' }, 404);
+
+  const days = Math.min(90, Math.max(1, Number(c.req.query('days') || 14)));
+  const sinceDay = getLocalParts(new Date(Date.now() - days * 86_400_000).toISOString()).dateStr;
+
+  const [dailyRes, histRes, breakdownRes, healthRes, settings, labelledRes] = await Promise.all([
+    c.env.DB.prepare(
+      'SELECT * FROM face_stats_daily WHERE tenant_id = ? AND day >= ? ORDER BY day ASC'
+    )
+      .bind(tenantId, sinceDay)
+      .all<FaceStatsDailyRow>(),
+    c.env.DB.prepare(
+      `SELECT bucket,
+              SUM(accepted_n) as accepted_n,
+              SUM(pending_approved_n) as pending_approved_n,
+              SUM(pending_rejected_n) as pending_rejected_n,
+              SUM(audit_wrong_n) as audit_wrong_n
+       FROM score_hist_weekly
+       WHERE tenant_id = ?
+       GROUP BY bucket
+       ORDER BY bucket ASC`
+    )
+      .bind(tenantId)
+      .all<Pick<ScoreHistBucketRow, 'bucket' | 'accepted_n' | 'pending_approved_n' | 'pending_rejected_n' | 'audit_wrong_n'>>(),
+    c.env.DB.prepare(
+      `SELECT dimension, key,
+              SUM(punches) as punches,
+              ROUND(AVG(pending_rate), 1) as pending_rate,
+              ROUND(AVG(avg_best_distance), 4) as avg_best_distance
+       FROM face_stats_breakdown
+       WHERE tenant_id = ?
+       GROUP BY dimension, key
+       ORDER BY punches DESC`
+    )
+      .bind(tenantId)
+      .all<Pick<FaceBreakdownRow, 'dimension' | 'key' | 'punches' | 'pending_rate' | 'avg_best_distance'>>(),
+    c.env.DB.prepare(
+      `SELECT h.*,
+              e.name as employee_name, e.emp_code as emp_code,
+              ce.name as confusable_with_name, ce.emp_code as confusable_with_code
+       FROM employee_face_health h
+       INNER JOIN employees e ON e.id = h.employee_id AND e.tenant_id = h.tenant_id
+       LEFT JOIN employees ce ON ce.id = h.confusable_with AND ce.tenant_id = h.tenant_id
+       WHERE h.tenant_id = ?
+       ORDER BY h.rereg_flag DESC, h.avg_best_10 DESC`
+    )
+      .bind(tenantId)
+      .all<Record<string, unknown>>(),
+    getTenantSettings(c.env.DB, tenantId),
+    c.env.DB.prepare(
+      `SELECT COALESCE(best_distance, match_score) as score, review_outcome, audit_result
+       FROM punches
+       WHERE tenant_id = ?
+         AND (review_outcome IN ('approved', 'rejected') OR audit_result IN ('genuine', 'wrong_person'))`
+    )
+      .bind(tenantId)
+      .all<{ score: number | null; review_outcome: string | null; audit_result: string | null }>(),
+  ]);
+
+  const samples: LabelledMatchSample[] = [];
+  for (const row of labelledRes.results) {
+    if (row.score === null || !Number.isFinite(row.score)) continue;
+    if (row.audit_result === 'wrong_person' || row.review_outcome === 'rejected') {
+      samples.push({ score: row.score, label: 'impostor' });
+    } else if (row.audit_result === 'genuine' || row.review_outcome === 'approved') {
+      samples.push({ score: row.score, label: 'genuine' });
+    }
+  }
+  const recommendation = recommendMatchThreshold(samples);
+
+  const reregEmployees = healthRes.results.filter((r) => Number(r.rereg_flag) === 1);
+  const confusablePairs = healthRes.results.filter((r) => Boolean(r.confusable_with));
+
+  return c.json({
+    tenant,
+    daily: dailyRes.results,
+    histogram: histRes.results,
+    breakdowns: breakdownRes.results,
+    rereg_employees: reregEmployees,
+    confusable_pairs: confusablePairs,
+    settings,
+    recommendation,
+  });
+});
+
+superadminRoutes.put('/tenants/:id/face-settings', async (c) => {
+  const session = c.get('session');
+  const tenantId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = faceTuningSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid tuning payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const tenant = await c.env.DB.prepare('SELECT id FROM tenants WHERE id = ?').bind(tenantId).first();
+  if (!tenant) return c.json({ error: 'Tenant not found' }, 404);
+
+  const oldSettings = await getTenantSettings(c.env.DB, tenantId);
+  const d = parsed.data;
+  const now = new Date().toISOString();
+
+  await c.env.DB.prepare(
+    `INSERT INTO settings (
+       tenant_id, match_threshold, min_gps_accuracy_m, liveness_required,
+       selfie_retention_days, one_punch_per_day, lookalike_margin,
+       min_face_det_score, min_face_size_px, min_brightness, max_blur,
+       audit_sample_pct, rereg_avg_dist_limit, rereg_pending_count_limit,
+       rereg_spread_max, rereg_spread_min, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(tenant_id) DO UPDATE SET
+       match_threshold = excluded.match_threshold,
+       lookalike_margin = excluded.lookalike_margin,
+       min_face_det_score = excluded.min_face_det_score,
+       min_face_size_px = excluded.min_face_size_px,
+       min_brightness = excluded.min_brightness,
+       max_blur = excluded.max_blur,
+       liveness_required = excluded.liveness_required,
+       audit_sample_pct = excluded.audit_sample_pct,
+       rereg_avg_dist_limit = excluded.rereg_avg_dist_limit,
+       rereg_pending_count_limit = excluded.rereg_pending_count_limit,
+       rereg_spread_max = excluded.rereg_spread_max,
+       rereg_spread_min = excluded.rereg_spread_min,
+       updated_at = excluded.updated_at`
+  )
+    .bind(
+      tenantId,
+      d.match_threshold,
+      oldSettings.min_gps_accuracy_m,
+      d.liveness_required,
+      oldSettings.selfie_retention_days,
+      oldSettings.one_punch_per_day,
+      d.lookalike_margin,
+      d.min_face_det_score,
+      d.min_face_size_px,
+      d.min_brightness,
+      d.max_blur,
+      d.audit_sample_pct,
+      d.rereg_avg_dist_limit,
+      d.rereg_pending_count_limit,
+      d.rereg_spread_max,
+      d.rereg_spread_min,
+      now
+    )
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'superadmin',
+    actorId: session.sub,
+    action: 'superadmin_update_face_settings',
+    oldValue: oldSettings,
+    newValue: d,
+    reason: 'Superadmin updated tenant face quality & threshold settings',
+  });
+
+  const updated = await getTenantSettings(c.env.DB, tenantId);
+  return c.json({ settings: updated });
+});
+
+superadminRoutes.get('/tenants/:id/audit-samples', async (c) => {
+  const tenantId = c.req.param('id');
+  const rows = await c.env.DB.prepare(
+    `SELECT p.*, e.name as employee_name, e.emp_code as emp_code, l.name as location_name
+     FROM punches p
+     INNER JOIN employees e ON e.id = p.employee_id AND e.tenant_id = p.tenant_id
+     LEFT JOIN locations l ON l.id = p.location_id AND l.tenant_id = p.tenant_id
+     WHERE p.tenant_id = ? AND p.audit_sampled = 1
+     ORDER BY CASE WHEN p.audit_result IS NULL THEN 0 ELSE 1 END, p.effective_time DESC
+     LIMIT 60`
+  )
+    .bind(tenantId)
+    .all<Punch & { employee_name: string; emp_code: string; location_name: string | null }>();
+
+  const empIds = Array.from(new Set(rows.results.map((r) => r.employee_id)));
+  const refPhotoMap = new Map<string, string>();
+  for (const eid of empIds) {
+    const face = await c.env.DB.prepare(
+      'SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ? ORDER BY created_at ASC LIMIT 1'
+    )
+      .bind(tenantId, eid)
+      .first<{ photo_r2_key: string }>();
+    if (face) {
+      refPhotoMap.set(eid, await signFileUrl(face.photo_r2_key, c.env.FILE_SIGNING_SECRET, 300));
+    }
+  }
+
+  const samples = await Promise.all(
+    rows.results.map(async (p) => ({
+      ...p,
+      selfie_url: p.selfie_r2_key
+        ? await signFileUrl(p.selfie_r2_key, c.env.FILE_SIGNING_SECRET, 300)
+        : null,
+      reference_photo_url: refPhotoMap.get(p.employee_id) ?? null,
+    }))
+  );
+
+  return c.json({ samples });
+});
+
+superadminRoutes.post('/tenants/:id/audit-samples/:punchId', async (c) => {
+  const session = c.get('session');
+  const tenantId = c.req.param('id');
+  const punchId = c.req.param('punchId');
+  const body = await c.req.json().catch(() => null);
+  const parsed = auditSampleDecisionSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid audit decision' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id, employee_id, audit_result FROM punches WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(punchId, tenantId)
+    .first<{ id: string; employee_id: string; audit_result: string | null }>();
+  if (!existing) return c.json({ error: 'Sampled punch not found' }, 404);
+
+  await c.env.DB.prepare(
+    'UPDATE punches SET audit_result = ? WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(parsed.data.result, punchId, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'superadmin',
+    actorId: session.sub,
+    action: 'superadmin_audit_sample',
+    punchId,
+    employeeId: existing.employee_id,
+    oldValue: { audit_result: existing.audit_result },
+    newValue: { audit_result: parsed.data.result },
+    reason: `Audit sample marked ${parsed.data.result}`,
+  });
+
+  await runTenantFaceRollup(c.env.DB, tenantId);
+  return c.json({ ok: true, audit_result: parsed.data.result });
 });
 
 export default superadminRoutes;

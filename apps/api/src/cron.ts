@@ -9,16 +9,19 @@ import {
 import type { Bindings } from './types.js';
 import { writeAuditLog } from './lib/audit.js';
 import { appendFlag } from './lib/punch-helpers.js';
+import { runAllTenantsFaceRollup } from './lib/face-rollup.js';
 
 export async function runScheduledMaintenance(
   env: Bindings,
-  now: Date = new Date()
-): Promise<{ flagged: number; autoClosed: number; selfiesPurged: number }> {
+  now: Date = new Date(),
+  options: { forceRollup?: boolean } = {}
+): Promise<{ flagged: number; autoClosed: number; selfiesPurged: number; rollupTenants: number }> {
   const nowIso = now.toISOString();
   const nowMs = now.getTime();
   let flagged = 0;
   let autoClosed = 0;
   let selfiesPurged = 0;
+  let rollupTenants = 0;
 
   const tenants = await env.DB.prepare(
     "SELECT id, timezone FROM tenants WHERE status = 'active'"
@@ -141,5 +144,10 @@ export async function runScheduledMaintenance(
     }
   }
 
-  return { flagged, autoClosed, selfiesPurged };
+  if (options.forceRollup || now.getUTCHours() === 18) {
+    const rollup = await runAllTenantsFaceRollup(env.DB, now);
+    rollupTenants = rollup.tenantsProcessed;
+  }
+
+  return { flagged, autoClosed, selfiesPurged, rollupTenants };
 }

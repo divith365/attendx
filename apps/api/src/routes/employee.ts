@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import {
   checkGeofence,
+  euclideanDistance,
   evaluatePunchInShift,
   evaluatePunchOutShift,
   getLocalParts,
@@ -197,6 +198,32 @@ employeeRoutes.post('/punch', async (c) => {
     return c.json({ error: 'Valid GPS coordinates (lat, lng, accuracy) are required' }, 400);
   }
 
+  const parseOptNum = (key: string): number | null => {
+    const v = form.get(key);
+    if (v === null || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const faceDetScore = parseOptNum('face_det_score');
+  const faceSizePx = parseOptNum('face_size_px');
+  const brightness = parseOptNum('brightness');
+  const blurScore = parseOptNum('blur_score');
+  const livenessMs = parseOptNum('liveness_ms');
+  const explicitPhoneModel = (String(form.get('phone_model') || '').trim() || null);
+
+  let probeDescriptor: number[] | null = null;
+  const descriptorRaw = form.get('descriptor');
+  if (typeof descriptorRaw === 'string' && descriptorRaw.trim()) {
+    try {
+      const arr = JSON.parse(descriptorRaw);
+      if (Array.isArray(arr) && arr.length === 128 && arr.every((x) => Number.isFinite(x))) {
+        probeDescriptor = arr;
+      }
+    } catch {
+      // Ignore malformed optional descriptor
+    }
+  }
+
   const deviceId = (c.req.header('X-Device-Id') || '').trim() || null;
   let deviceMeta: {
     ua?: string;
@@ -214,6 +241,13 @@ employeeRoutes.post('/punch', async (c) => {
       // Ignore malformed optional metadata
     }
   }
+
+  const phoneModel =
+    explicitPhoneModel ||
+    (deviceMeta.ua
+      ? deviceMeta.ua.match(/\(([^)]+)\)/)?.[1]?.split(';').slice(0, 2).join('; ').trim().slice(0, 80) || null
+      : null);
+  const platformName = deviceMeta.platform || null;
 
   const emp = await c.env.DB.prepare(
     'SELECT id, shift_id, active FROM employees WHERE id = ? AND tenant_id = ?'
@@ -276,6 +310,51 @@ employeeRoutes.post('/punch', async (c) => {
   let reason: string | null = null;
   let flags: string | null = null;
 
+  let bestDistance: number | null = matchScore;
+  let bestFaceId: string | null = null;
+  let nearestOtherDist: number | null = null;
+  let nearestOtherEmpId: string | null = null;
+
+  if (probeDescriptor) {
+    const tenantFaces = await c.env.DB.prepare(
+      `SELECT f.id, f.employee_id, f.descriptor_json
+       FROM employee_faces f
+       INNER JOIN employees e ON e.id = f.employee_id AND e.tenant_id = f.tenant_id
+       WHERE f.tenant_id = ? AND e.active = 1`
+    )
+      .bind(tenantId)
+      .all<{ id: string; employee_id: string; descriptor_json: string }>();
+
+    let ownBest = Infinity;
+    let otherBest = Infinity;
+    for (const tf of tenantFaces.results) {
+      try {
+        const desc = JSON.parse(tf.descriptor_json) as number[];
+        if (!Array.isArray(desc) || desc.length !== 128) continue;
+        const dist = euclideanDistance(probeDescriptor, desc);
+        if (tf.employee_id === session.sub) {
+          if (dist < ownBest) {
+            ownBest = dist;
+            bestFaceId = tf.id;
+          }
+        } else if (dist < otherBest) {
+          otherBest = dist;
+          nearestOtherEmpId = tf.employee_id;
+        }
+      } catch {
+        // Ignore malformed stored descriptor
+      }
+    }
+    if (Number.isFinite(ownBest)) {
+      bestDistance = ownBest;
+    }
+    if (Number.isFinite(otherBest)) {
+      nearestOtherDist = otherBest;
+    }
+  }
+
+  const effectiveScore = bestDistance ?? matchScore;
+
   // Evaluate rules in server-authoritative order per spec section 8
   if (accuracy > settings.min_gps_accuracy_m) {
     status = 'rejected';
@@ -316,11 +395,31 @@ employeeRoutes.post('/punch', async (c) => {
       } else if ((faceCountRow?.cnt ?? 0) === 0) {
         status = 'pending';
         reason = 'no_registered_faces';
-      } else if (matchScore === null || matchScore > settings.match_threshold) {
+      } else if (effectiveScore === null || effectiveScore > settings.match_threshold) {
         status = 'pending';
         reason = 'face_mismatch';
+      } else if (
+        nearestOtherDist !== null &&
+        (nearestOtherDist <= effectiveScore || nearestOtherDist - effectiveScore < settings.lookalike_margin)
+      ) {
+        status = 'pending';
+        reason = 'lookalike_flag';
+        flags = appendFlag(flags, 'lookalike');
       }
     }
+  }
+
+  const auditSampled =
+    status === 'accepted' && settings.audit_sample_pct > 0 && Math.random() * 100 < settings.audit_sample_pct
+      ? 1
+      : 0;
+
+  if (status === 'accepted' && bestFaceId) {
+    await c.env.DB.prepare(
+      'UPDATE employee_faces SET best_match_count = best_match_count + 1 WHERE id = ? AND tenant_id = ?'
+    )
+      .bind(bestFaceId, tenantId)
+      .run();
   }
 
   const punchId = crypto.randomUUID();
@@ -411,8 +510,11 @@ employeeRoutes.post('/punch', async (c) => {
     `INSERT INTO punches (
        id, tenant_id, employee_id, type, server_time, effective_time,
        status, reason, source, location_id, lat, lng, gps_accuracy_m, distance_m,
-       match_score, liveness_passed, selfie_r2_key, device_id, new_device, flags, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'self', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       match_score, liveness_passed, selfie_r2_key, device_id, new_device, flags,
+       best_distance, nearest_other_distance, nearest_other_employee_id,
+       face_det_score, face_size_px, brightness, blur_score, liveness_ms,
+       phone_model, platform, audit_sampled, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'self', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       punchId,
@@ -428,12 +530,23 @@ employeeRoutes.post('/punch', async (c) => {
       lng,
       accuracy,
       geofence.distance_m,
-      matchScore,
+      effectiveScore,
       livenessPassed,
       selfieR2Key,
       deviceId,
       newDevice,
       flags,
+      bestDistance,
+      nearestOtherDist,
+      nearestOtherEmpId,
+      faceDetScore,
+      faceSizePx !== null ? Math.round(faceSizePx) : null,
+      brightness,
+      blurScore,
+      livenessMs !== null ? Math.round(livenessMs) : null,
+      phoneModel,
+      platformName,
+      auditSampled,
       serverTime
     )
     .run();

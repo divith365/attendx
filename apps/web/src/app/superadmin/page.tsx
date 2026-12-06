@@ -21,7 +21,8 @@ import {
 } from '@attendance/shared';
 import { ApiError, apiRequest } from '@/lib/api';
 import { PinInput } from '@/components/PinInput';
-import { TrustWorkBrandBar } from '@/components/TrustWorkBrandBar';
+import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
+import { FaceHealthTab } from '@/components/superadmin/FaceHealthTab';
 import { useAuthSession } from '@/components/useAuthSession';
 
 interface TenantRow extends Tenant {
@@ -64,7 +65,7 @@ export default function SuperadminDashboard() {
   const { user, loading, logout } = useAuthSession('superadmin');
   const [tenants, setTenants] = useState<TenantRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<SuperadminAuditRow[]>([]);
-  const [tab, setTab] = useState<'tenants' | 'audit'>('tenants');
+  const [tab, setTab] = useState<'tenants' | 'audit' | 'face'>('tenants');
   const [auditTenantFilter, setAuditTenantFilter] = useState<string>('all');
   const [auditActorFilter, setAuditActorFilter] = useState<string>('all');
   const [auditActionFilter, setAuditActionFilter] = useState<string>('all');
@@ -242,7 +243,6 @@ export default function SuperadminDashboard() {
 
   return (
     <div className="min-h-screen bg-slate-100">
-      <TrustWorkBrandBar />
       <header className="bg-slate-950 text-white shadow">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
           <div className="flex items-center gap-3">
@@ -252,12 +252,15 @@ export default function SuperadminDashboard() {
               <p className="text-xs text-slate-400">{user.name}</p>
             </div>
           </div>
-          <button
-            onClick={logout}
-            className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-          >
-            <LogOut className="h-4 w-4" /> Logout
-          </button>
+          <div className="flex items-center gap-2">
+            <TrustWorkLogoButton align="right" />
+            <button
+              onClick={logout}
+              className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            >
+              <LogOut className="h-4 w-4" /> Logout
+            </button>
+          </div>
         </div>
       </header>
 
@@ -314,6 +317,16 @@ export default function SuperadminDashboard() {
               }`}
             >
               Platform Audit Log
+            </button>
+            <button
+              onClick={() => setTab('face')}
+              className={`rounded-xl px-4 py-2 text-sm font-semibold ${
+                tab === 'face'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              Face Quality &amp; Tuning
             </button>
           </div>
 
@@ -657,6 +670,8 @@ export default function SuperadminDashboard() {
             </div>
           </div>
         )}
+
+        {tab === 'face' && <FaceHealthTab />}
 
         {selectedTenant && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">

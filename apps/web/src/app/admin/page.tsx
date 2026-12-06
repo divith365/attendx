@@ -18,7 +18,7 @@ import {
   type TenantSettings,
 } from '@attendance/shared';
 import { apiRequest } from '@/lib/api';
-import { TrustWorkBrandBar } from '@/components/TrustWorkBrandBar';
+import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { useAuthSession } from '@/components/useAuthSession';
 import { ReviewPunchesTab } from '@/components/admin/ReviewPunchesTab';
 import { EmployeesTab } from '@/components/admin/EmployeesTab';
@@ -32,7 +32,9 @@ export default function AdminDashboardPage() {
   const { user, loading, logout } = useAuthSession('admin');
   const [tab, setTab] = useState<AdminTab>('punches');
   const [preselectManualEmpId, setPreselectManualEmpId] = useState<string | null>(null);
-  const [employees, setEmployees] = useState<Array<Employee & { shift_name?: string | null }>>([]);
+  const [employees, setEmployees] = useState<
+    Array<Employee & { shift_name?: string | null; rereg_flag?: number; rereg_reason?: string | null }>
+  >([]);
   const [locations, setLocations] = useState<Location[]>([]);
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [settings, setSettings] = useState<TenantSettings>({
@@ -43,9 +45,11 @@ export default function AdminDashboardPage() {
 
   const loadWorkspace = useCallback(async () => {
     const [eRes, lRes, sRes, setRes] = await Promise.all([
-      apiRequest<{ employees: Array<Employee & { shift_name?: string | null }> }>(
-        '/api/admin/employees'
-      ),
+      apiRequest<{
+        employees: Array<
+          Employee & { shift_name?: string | null; rereg_flag?: number; rereg_reason?: string | null }
+        >;
+      }>('/api/admin/employees'),
       apiRequest<{ locations: Location[] }>('/api/admin/locations'),
       apiRequest<{ shifts: Shift[] }>('/api/admin/shifts'),
       apiRequest<{ settings: TenantSettings }>('/api/admin/settings'),
@@ -80,7 +84,6 @@ export default function AdminDashboardPage() {
 
   return (
     <div className="min-h-screen bg-slate-100">
-      <TrustWorkBrandBar />
       <header className="bg-slate-900 text-white shadow">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
           <div className="flex items-center gap-3">
@@ -94,12 +97,15 @@ export default function AdminDashboardPage() {
               </p>
             </div>
           </div>
-          <button
-            onClick={logout}
-            className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium hover:bg-slate-700"
-          >
-            <LogOut className="h-4 w-4" /> Logout
-          </button>
+          <div className="flex items-center gap-2">
+            <TrustWorkLogoButton align="right" />
+            <button
+              onClick={logout}
+              className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium hover:bg-slate-700"
+            >
+              <LogOut className="h-4 w-4" /> Logout
+            </button>
+          </div>
         </div>
       </header>
 

@@ -589,6 +589,217 @@ describe('Multi-tenant SaaS Attendance API', () => {
     ).json()) as { logs: unknown[] };
     expect(afterPlatformClear.logs.length).toBe(0);
 
+    // 12g. Face telemetry, look-alike check, rollups, re-registration clear, audit samples & tuning
+    const emp2Jar = new CookieJar();
+    const emp2Login = await apiFetch('/api/auth/login', emp2Jar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenant_slug: 'acme', phone: '9876543211', pin: '111222' }),
+    });
+    expect(emp2Login.status).toBe(200);
+    await apiFetch('/api/auth/change-pin', emp2Jar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_pin: '111222', new_pin: '222333' }),
+    });
+
+    // Re-register EMP001 faces (prior 12d deactivation wiped biometrics) and register EMP002 very close (0.14 vs 0.15)
+    const emp1ReFaces = new FormData();
+    emp1ReFaces.append('consent', 'true');
+    emp1ReFaces.append(
+      'descriptors',
+      JSON.stringify([makeDescriptor(0.1), makeDescriptor(0.12), makeDescriptor(0.14)])
+    );
+    emp1ReFaces.append('photos', makeFakeJpeg(), 'e1f1.jpg');
+    emp1ReFaces.append('photos', makeFakeJpeg(), 'e1f2.jpg');
+    emp1ReFaces.append('photos', makeFakeJpeg(), 'e1f3.jpg');
+    expect(
+      (await apiFetch(`/api/admin/employees/${empId}/faces`, adminAJar, { method: 'POST', body: emp1ReFaces }))
+        .status
+    ).toBe(201);
+
+    const emp2Faces = new FormData();
+    emp2Faces.append('consent', 'true');
+    emp2Faces.append(
+      'descriptors',
+      JSON.stringify([makeDescriptor(0.15), makeDescriptor(0.151), makeDescriptor(0.152)])
+    );
+    emp2Faces.append('photos', makeFakeJpeg(), 'e2f1.jpg');
+    emp2Faces.append('photos', makeFakeJpeg(), 'e2f2.jpg');
+    emp2Faces.append('photos', makeFakeJpeg(), 'e2f3.jpg');
+    expect(
+      (await apiFetch(`/api/admin/employees/${emp2Id}/faces`, adminAJar, { method: 'POST', body: emp2Faces }))
+        .status
+    ).toBe(201);
+
+    // EMP002 punches with descriptor closer to EMP001 (0.142) -> flagged lookalike_flag & stores telemetry
+    const lookalikeForm = new FormData();
+    lookalikeForm.append('type', 'in');
+    lookalikeForm.append('lat', '19.0761');
+    lookalikeForm.append('lng', '72.8777');
+    lookalikeForm.append('accuracy', '10');
+    lookalikeForm.append('score', '0.10');
+    lookalikeForm.append('liveness', 'true');
+    lookalikeForm.append('liveness_ms', '1350');
+    lookalikeForm.append('descriptor', JSON.stringify(makeDescriptor(0.142)));
+    lookalikeForm.append('face_det_score', '0.92');
+    lookalikeForm.append('face_size_px', '148');
+    lookalikeForm.append('brightness', '125');
+    lookalikeForm.append('blur_score', '6.2');
+    lookalikeForm.append(
+      'device_meta',
+      JSON.stringify({ model: 'Pixel 7', platform: 'Android' })
+    );
+    lookalikeForm.append('selfie', makeFakeJpeg(), 'lookalike.jpg');
+    const lookalikeRes = await apiFetch('/api/punch', emp2Jar, {
+      method: 'POST',
+      headers: { 'X-Device-Id': 'emp2-dev-1' },
+      body: lookalikeForm,
+    });
+    expect(lookalikeRes.status).toBe(201);
+    const lookalikeJson = (await lookalikeRes.json()) as {
+      punch: {
+        status: string;
+        reason: string | null;
+        flags: string | null;
+        best_distance: number | null;
+        nearest_other_distance: number | null;
+        nearest_other_employee_id: string | null;
+        brightness: number | null;
+        liveness_ms: number | null;
+      };
+    };
+    expect(lookalikeJson.punch).toMatchObject({
+      status: 'pending',
+      reason: 'lookalike_flag',
+      flags: 'lookalike',
+      nearest_other_employee_id: empId,
+      brightness: 125,
+      liveness_ms: 1350,
+    });
+
+    // Run forced rollup -> flags confusable pairs with rereg_flag = 1
+    await runScheduledMaintenance(
+      env as unknown as Parameters<typeof runScheduledMaintenance>[0],
+      new Date(),
+      { forceRollup: true }
+    );
+    const empsWithHealth = (await (
+      await apiFetch('/api/admin/employees', adminAJar)
+    ).json()) as { employees: Array<{ id: string; rereg_flag?: number }> };
+    const emp2HealthRow = empsWithHealth.employees.find((e) => e.id === emp2Id);
+    expect(emp2HealthRow?.rereg_flag).toBe(1);
+
+    // Re-registering distinct faces for EMP002 clears rereg_flag
+    const distinctFaces = new FormData();
+    distinctFaces.append('consent', 'true');
+    distinctFaces.append(
+      'descriptors',
+      JSON.stringify([makeDescriptor(0.8), makeDescriptor(0.82), makeDescriptor(0.84)])
+    );
+    distinctFaces.append('photos', makeFakeJpeg(), 'd1.jpg');
+    distinctFaces.append('photos', makeFakeJpeg(), 'd2.jpg');
+    distinctFaces.append('photos', makeFakeJpeg(), 'd3.jpg');
+    expect(
+      (
+        await apiFetch(`/api/admin/employees/${emp2Id}/faces`, adminAJar, {
+          method: 'POST',
+          body: distinctFaces,
+        })
+      ).status
+    ).toBe(201);
+    const empsAfterRereg = (await (
+      await apiFetch('/api/admin/employees', adminAJar)
+    ).json()) as { employees: Array<{ id: string; rereg_flag?: number }> };
+    expect(empsAfterRereg.employees.find((e) => e.id === emp2Id)?.rereg_flag).toBe(0);
+
+    // Superadmin updates face-settings (audit_sample_pct = 100) and writes audit log
+    const tuneRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}/face-settings`, saJar, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        match_threshold: 0.5,
+        lookalike_margin: 0.05,
+        min_face_det_score: 0.5,
+        min_face_size_px: 80,
+        min_brightness: 45,
+        max_blur: 25,
+        liveness_required: 1,
+        audit_sample_pct: 100,
+        rereg_avg_dist_limit: 0.45,
+        rereg_pending_count_limit: 3,
+        rereg_spread_max: 0.4,
+        rereg_spread_min: 0.1,
+      }),
+    });
+    expect(tuneRes.status).toBe(200);
+
+    // Accepted punch by EMP001 gets audit_sampled = 1
+    const sampledForm = new FormData();
+    sampledForm.append('type', 'in');
+    sampledForm.append('lat', '19.0761');
+    sampledForm.append('lng', '72.8777');
+    sampledForm.append('accuracy', '10');
+    sampledForm.append('score', '0.08');
+    sampledForm.append('liveness', 'true');
+    sampledForm.append('descriptor', JSON.stringify(makeDescriptor(0.1)));
+    sampledForm.append('selfie', makeFakeJpeg(), 'sampled.jpg');
+    const sampledPunchRes = await apiFetch('/api/punch', empAJar, {
+      method: 'POST',
+      headers: { 'X-Device-Id': 'dev-uuid-1' },
+      body: sampledForm,
+    });
+    expect(sampledPunchRes.status).toBe(201);
+    const sampledJson = (await sampledPunchRes.json()) as {
+      punch: { id: string; status: string; audit_sampled: number };
+    };
+    expect(sampledJson.punch.status).toBe('accepted');
+    expect(sampledJson.punch.audit_sampled).toBe(1);
+
+    // Superadmin reviews audit sample as wrong_person -> recomputes -> Tenant A health becomes red
+    const samplesRes = (await (
+      await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}/audit-samples`, saJar)
+    ).json()) as { samples: Array<{ id: string }> };
+    expect(samplesRes.samples.some((s) => s.id === sampledJson.punch.id)).toBe(true);
+
+    const markWrongRes = await apiFetch(
+      `/api/superadmin/tenants/${tAData.tenant.id}/audit-samples/${sampledJson.punch.id}`,
+      saJar,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ result: 'wrong_person' }),
+      }
+    );
+    expect(markWrongRes.status).toBe(200);
+
+    const recomputeRes = await apiFetch(
+      `/api/superadmin/tenants/${tAData.tenant.id}/face-stats/recompute`,
+      saJar,
+      { method: 'POST' }
+    );
+    expect(recomputeRes.status).toBe(200);
+
+    const healthRes = (await (await apiFetch('/api/superadmin/face-health', saJar)).json()) as {
+      tenants: Array<{ tenant_id: string; health: string; audit_wrong_person: number }>;
+    };
+    const tenantAHealth = healthRes.tenants.find((t) => t.tenant_id === tAData.tenant.id);
+    expect(tenantAHealth?.health).toBe('red');
+    expect(tenantAHealth?.audit_wrong_person).toBeGreaterThanOrEqual(1);
+
+    const detailRes = (await (
+      await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}/face-stats?days=14`, saJar)
+    ).json()) as {
+      daily: unknown[];
+      histogram: unknown[];
+      breakdowns: unknown[];
+      recommendation: { status: string };
+    };
+    expect(detailRes.daily.length).toBeGreaterThanOrEqual(1);
+    expect(detailRes.histogram.length).toBeGreaterThanOrEqual(1);
+    expect(detailRes.breakdowns.length).toBeGreaterThanOrEqual(1);
+    expect(detailRes.recommendation.status).toBe('not_enough_data');
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',

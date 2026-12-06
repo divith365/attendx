@@ -43,7 +43,9 @@ export function EmployeesTab({
   onReload,
   onManualPunch,
 }: {
-  employees: Array<Employee & { shift_name?: string | null }>;
+  employees: Array<
+    Employee & { shift_name?: string | null; rereg_flag?: number; rereg_reason?: string | null }
+  >;
   shifts: Shift[];
   locations: Location[];
   timezone: string;
@@ -717,6 +719,16 @@ export function EmployeesTab({
                 >
                   {emp.face_count || 0} faces
                 </button>
+                {emp.rereg_flag === 1 && (
+                  <button
+                    type="button"
+                    onClick={() => openFaceModal(emp)}
+                    title={emp.rereg_reason || 'Face health alert — please re-register photos'}
+                    className="rounded-full bg-red-100 px-2.5 py-0.5 font-semibold text-red-700 hover:bg-red-200"
+                  >
+                    Re-register
+                  </button>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
@@ -847,17 +859,29 @@ export function EmployeesTab({
                     )}
                   </td>
                   <td className="px-4 py-3">
-                    <button
-                      type="button"
-                      onClick={() => openFaceModal(emp)}
-                      className={`rounded-full px-2 py-0.5 font-semibold ${
-                        (emp.face_count || 0) >= 3
-                          ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                          : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
-                      }`}
-                    >
-                      {emp.face_count || 0} photos
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openFaceModal(emp)}
+                        className={`rounded-full px-2 py-0.5 font-semibold ${
+                          (emp.face_count || 0) >= 3
+                            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                            : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+                        }`}
+                      >
+                        {emp.face_count || 0} photos
+                      </button>
+                      {emp.rereg_flag === 1 && (
+                        <button
+                          type="button"
+                          onClick={() => openFaceModal(emp)}
+                          title={emp.rereg_reason || 'Face health alert — please re-register photos'}
+                          className="rounded-full bg-red-100 px-2 py-0.5 font-semibold text-red-700 hover:bg-red-200"
+                        >
+                          Re-register
+                        </button>
+                      )}
+                    </div>
                   </td>
                   <td className="px-4 py-3">
                     {emp.active === 1 ? (

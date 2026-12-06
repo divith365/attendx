@@ -100,6 +100,16 @@ export interface TenantSettings {
   liveness_required: number;
   selfie_retention_days: number;
   one_punch_per_day: number;
+  lookalike_margin: number;
+  min_face_det_score: number;
+  min_face_size_px: number;
+  min_brightness: number;
+  max_blur: number;
+  audit_sample_pct: number;
+  rereg_avg_dist_limit: number;
+  rereg_pending_count_limit: number;
+  rereg_spread_max: number;
+  rereg_spread_min: number;
   updated_at: string;
 }
 
@@ -147,6 +157,75 @@ export interface Punch {
   reviewed_at: string | null;
   review_note: string | null;
   created_at: string;
+  best_distance?: number | null;
+  nearest_other_distance?: number | null;
+  nearest_other_employee_id?: string | null;
+  face_det_score?: number | null;
+  face_size_px?: number | null;
+  brightness?: number | null;
+  blur_score?: number | null;
+  liveness_ms?: number | null;
+  phone_model?: string | null;
+  platform?: string | null;
+  review_outcome?: 'approved' | 'rejected' | null;
+  audit_sampled?: number;
+  audit_result?: 'genuine' | 'wrong_person' | null;
+}
+
+export interface FaceStatsDailyRow {
+  tenant_id: string;
+  day: string;
+  punches: number;
+  accepted: number;
+  pending: number;
+  rejected: number;
+  pending_approved: number;
+  pending_rejected: number;
+  near_threshold: number;
+  avg_best_distance: number | null;
+  p50: number | null;
+  p90: number | null;
+  audit_sampled: number;
+  audit_wrong_person: number;
+  lookalike_flags: number;
+}
+
+export interface ScoreHistBucketRow {
+  tenant_id: string;
+  week: string;
+  bucket: string;
+  accepted_n: number;
+  pending_approved_n: number;
+  pending_rejected_n: number;
+  audit_wrong_n: number;
+}
+
+export interface FaceBreakdownRow {
+  tenant_id: string;
+  week: string;
+  dimension: 'hour' | 'location' | 'phone_model';
+  key: string;
+  punches: number;
+  pending_rate: number;
+  avg_best_distance: number | null;
+}
+
+export interface EmployeeFaceHealthRow {
+  tenant_id: string;
+  employee_id: string;
+  employee_name?: string;
+  emp_code?: string;
+  avg_best_10: number | null;
+  mismatch_10: number;
+  trend_90d: number | null;
+  reg_spread: number | null;
+  reg_min_gap: number | null;
+  confusable_with: string | null;
+  confusable_with_name?: string | null;
+  confusable_distance: number | null;
+  rereg_flag: number;
+  rereg_reason: string | null;
+  updated_at: string;
 }
 
 export interface AuditLog {
@@ -183,4 +262,14 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   liveness_required: 1,
   selfie_retention_days: 90,
   one_punch_per_day: 1,
+  lookalike_margin: 0.05,
+  min_face_det_score: 0.5,
+  min_face_size_px: 80,
+  min_brightness: 45,
+  max_blur: 25,
+  audit_sample_pct: 5,
+  rereg_avg_dist_limit: 0.45,
+  rereg_pending_count_limit: 3,
+  rereg_spread_max: 0.4,
+  rereg_spread_min: 0.1,
 };

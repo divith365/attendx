@@ -8,7 +8,7 @@ import type { SessionUser } from '@attendance/shared';
 import { ApiError, apiRequest } from '@/lib/api';
 import { ensureDeviceId, requestPersistentStorage } from '@/lib/device-id';
 import { PinInput } from '@/components/PinInput';
-import { TrustWorkBrandBar } from '@/components/TrustWorkBrandBar';
+import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -91,7 +91,6 @@ export default function LoginPage() {
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-900">
-      <TrustWorkBrandBar />
       <div className="flex flex-1 flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl sm:p-8">
         <div className="mb-6 text-center">
@@ -207,6 +206,9 @@ export default function LoginPage() {
             Platform Superadmin Portal &rarr;
           </Link>
         </div>
+      </div>
+      <div className="mt-5">
+        <TrustWorkLogoButton align="center" />
       </div>
       </div>
     </div>

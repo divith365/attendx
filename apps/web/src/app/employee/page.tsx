@@ -22,13 +22,14 @@ import {
   type TenantSettings,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
-import { TrustWorkBrandBar } from '@/components/TrustWorkBrandBar';
+import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { ensureDeviceId, getDeviceFingerprint } from '@/lib/device-id';
 import {
   captureCompressedSelfie,
   computeMinFaceDistance,
-  extractSingleFaceDescriptor,
+  extractPunchFaceTelemetry,
   getFaceApi,
+  type PunchFaceTelemetry,
 } from '@/lib/face-api-client';
 import {
   createLivenessTracker,
@@ -192,6 +193,7 @@ export default function EmployeePage() {
     video.srcObject = stream;
     await video.play();
 
+    const livenessStartMs = Date.now();
     let livenessPassed = statusData.settings.liveness_required === 0;
 
     if (!livenessPassed) {
@@ -247,9 +249,12 @@ export default function EmployeePage() {
       return;
     }
 
+    const livenessMs =
+      statusData.settings.liveness_required === 0 ? 0 : Math.max(0, Date.now() - livenessStartMs);
     setStep('matching');
     let selfieBlob: Blob;
     let score = 9.99;
+    let telemetry: PunchFaceTelemetry | null = null;
 
     try {
       const { blob, canvas } = await captureCompressedSelfie(video, 640, 0.7);
@@ -257,8 +262,33 @@ export default function EmployeePage() {
 
       try {
         await getFaceApi();
-        const probe = await extractSingleFaceDescriptor(canvas);
-        score = computeMinFaceDistance(probe, descriptors);
+        telemetry = await extractPunchFaceTelemetry(canvas);
+        const s = statusData.settings;
+        if (telemetry.detScore < s.min_face_det_score) {
+          stopCamera();
+          setStep('idle');
+          setError('Face not clearly visible. Face the camera directly and retry.');
+          return;
+        }
+        if (telemetry.faceSizePx < s.min_face_size_px) {
+          stopCamera();
+          setStep('idle');
+          setError('Move closer to the camera so your face fills more of the frame, then retry.');
+          return;
+        }
+        if (telemetry.brightness < s.min_brightness) {
+          stopCamera();
+          setStep('idle');
+          setError('Lighting is too dark. Move to a brighter area and retry.');
+          return;
+        }
+        if (telemetry.blurScore > s.max_blur) {
+          stopCamera();
+          setStep('idle');
+          setError('Photo is too blurry. Hold the phone steady and retry.');
+          return;
+        }
+        score = computeMinFaceDistance(telemetry.descriptor, descriptors);
       } catch {
         // Keep high distance score if face detection/descriptor fails so server sends to pending review
         score = 9.99;
@@ -282,6 +312,14 @@ export default function EmployeePage() {
       form.append('accuracy', String(coords.accuracy));
       form.append('score', String(score));
       form.append('liveness', String(livenessPassed));
+      form.append('liveness_ms', String(livenessMs));
+      if (telemetry) {
+        form.append('descriptor', JSON.stringify(telemetry.descriptor));
+        form.append('face_det_score', String(telemetry.detScore));
+        form.append('face_size_px', String(telemetry.faceSizePx));
+        form.append('brightness', String(telemetry.brightness));
+        form.append('blur_score', String(telemetry.blurScore));
+      }
       form.append('device_meta', JSON.stringify(getDeviceFingerprint()));
       form.append('selfie', selfieBlob, 'selfie.jpg');
 
@@ -313,18 +351,20 @@ export default function EmployeePage() {
 
   return (
     <div className="mx-auto flex min-h-screen max-w-lg flex-col bg-slate-50 pb-20">
-      <TrustWorkBrandBar compact />
       <header className="sticky top-0 z-20 flex items-center justify-between bg-slate-900 px-4 py-3 text-white shadow">
         <div>
           <p className="text-xs font-medium text-blue-300">{user.tenant_name}</p>
           <h1 className="text-base font-bold">{user.name}</h1>
         </div>
-        <button
-          onClick={logout}
-          className="flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium hover:bg-slate-700"
-        >
-          <LogOut className="h-3.5 w-3.5" /> Logout
-        </button>
+        <div className="flex items-center gap-2">
+          <TrustWorkLogoButton align="right" />
+          <button
+            onClick={logout}
+            className="flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium hover:bg-slate-700"
+          >
+            <LogOut className="h-3.5 w-3.5" /> Logout
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 space-y-4 p-4">

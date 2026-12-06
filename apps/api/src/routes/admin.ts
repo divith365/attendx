@@ -68,6 +68,16 @@ const settingsSchema = z.object({
   liveness_required: z.number().int().min(0).max(1),
   selfie_retention_days: z.number().int().min(1).max(3650),
   one_punch_per_day: z.number().int().min(0).max(1).optional().default(1),
+  lookalike_margin: z.number().min(0).max(0.5).optional().default(0.05),
+  min_face_det_score: z.number().min(0).max(1).optional().default(0.5),
+  min_face_size_px: z.number().int().min(20).max(1000).optional().default(80),
+  min_brightness: z.number().int().min(0).max(255).optional().default(45),
+  max_blur: z.number().min(1).max(200).optional().default(25),
+  audit_sample_pct: z.number().int().min(0).max(100).optional().default(5),
+  rereg_avg_dist_limit: z.number().min(0.1).max(1.2).optional().default(0.45),
+  rereg_pending_count_limit: z.number().int().min(1).max(10).optional().default(3),
+  rereg_spread_max: z.number().min(0.05).max(1.5).optional().default(0.4),
+  rereg_spread_min: z.number().min(0).max(0.5).optional().default(0.1),
 });
 
 const manualPunchSchema = z.object({
@@ -96,9 +106,12 @@ adminRoutes.get('/employees', async (c) => {
             e.failed_pin_count, e.locked_until, e.shift_id, e.face_consent_at,
             e.active, e.created_at,
             s.name as shift_name,
+            COALESCE(h.rereg_flag, 0) as rereg_flag,
+            h.rereg_reason as rereg_reason,
             (SELECT COUNT(*) FROM employee_faces f WHERE f.employee_id = e.id AND f.tenant_id = e.tenant_id) as face_count
      FROM employees e
      LEFT JOIN shifts s ON s.id = e.shift_id AND s.tenant_id = e.tenant_id
+     LEFT JOIN employee_face_health h ON h.employee_id = e.id AND h.tenant_id = e.tenant_id
      WHERE e.tenant_id = ?
      ORDER BY e.created_at DESC`
   )
@@ -533,6 +546,45 @@ adminRoutes.post('/employees/:id/faces', async (c) => {
     );
   }
 
+  let regSpread: number | null = null;
+  let regMinGap: number | null = null;
+  if (descriptors.length >= 2) {
+    let maxD = 0;
+    let minD = Infinity;
+    for (let i = 0; i < descriptors.length; i++) {
+      for (let j = i + 1; j < descriptors.length; j++) {
+        let sum = 0;
+        for (let k = 0; k < 128; k++) {
+          const diff = descriptors[i][k] - descriptors[j][k];
+          sum += diff * diff;
+        }
+        const dist = Math.round(Math.sqrt(sum) * 10000) / 10000;
+        if (dist > maxD) maxD = dist;
+        if (dist < minD) minD = dist;
+      }
+    }
+    regSpread = Math.round(maxD * 10000) / 10000;
+    regMinGap = Number.isFinite(minD) ? Math.round(minD * 10000) / 10000 : null;
+  }
+
+  stmts.push(
+    c.env.DB.prepare(
+      `INSERT INTO employee_face_health (
+         tenant_id, employee_id, avg_best_10, mismatch_10, trend_90d,
+         reg_spread, reg_min_gap, rereg_flag, rereg_reason, updated_at
+       ) VALUES (?, ?, NULL, 0, NULL, ?, ?, 0, NULL, ?)
+       ON CONFLICT(tenant_id, employee_id) DO UPDATE SET
+         avg_best_10 = NULL,
+         mismatch_10 = 0,
+         trend_90d = NULL,
+         reg_spread = excluded.reg_spread,
+         reg_min_gap = excluded.reg_min_gap,
+         rereg_flag = 0,
+         rereg_reason = NULL,
+         updated_at = excluded.updated_at`
+    ).bind(tenantId, empId, regSpread, regMinGap, now)
+  );
+
   await c.env.DB.batch(stmts);
 
   await writeAuditLog(c.env.DB, {
@@ -541,7 +593,7 @@ adminRoutes.post('/employees/:id/faces', async (c) => {
     actorId: session.sub,
     action: 'register_faces',
     employeeId: empId,
-    newValue: { photo_count: descriptors.length, consent_at: now },
+    newValue: { photo_count: descriptors.length, consent_at: now, reg_spread: regSpread, reg_min_gap: regMinGap },
     reason: 'Admin registered employee face photos with consent',
   });
 
@@ -893,27 +945,74 @@ adminRoutes.put('/settings', async (c) => {
     return c.json({ error: 'Invalid settings payload', details: parsed.error.flatten() }, 400);
   }
 
-  const oldSettings = await getTenantSettings(c.env.DB, tenantId);
-  const now = new Date().toISOString();
   const d = parsed.data;
+  const now = new Date().toISOString();
+  const oldSettings = await getTenantSettings(c.env.DB, tenantId);
+  const rawBody = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const pickNum = (k: keyof typeof oldSettings, parsedVal: number) =>
+    rawBody[k] !== undefined ? parsedVal : Number(oldSettings[k]);
+
+  const merged = {
+    match_threshold: d.match_threshold,
+    min_gps_accuracy_m: d.min_gps_accuracy_m,
+    liveness_required: d.liveness_required,
+    selfie_retention_days: d.selfie_retention_days,
+    one_punch_per_day: rawBody.one_punch_per_day !== undefined ? d.one_punch_per_day : oldSettings.one_punch_per_day,
+    lookalike_margin: pickNum('lookalike_margin', d.lookalike_margin),
+    min_face_det_score: pickNum('min_face_det_score', d.min_face_det_score),
+    min_face_size_px: pickNum('min_face_size_px', d.min_face_size_px),
+    min_brightness: pickNum('min_brightness', d.min_brightness),
+    max_blur: pickNum('max_blur', d.max_blur),
+    audit_sample_pct: pickNum('audit_sample_pct', d.audit_sample_pct),
+    rereg_avg_dist_limit: pickNum('rereg_avg_dist_limit', d.rereg_avg_dist_limit),
+    rereg_pending_count_limit: pickNum('rereg_pending_count_limit', d.rereg_pending_count_limit),
+    rereg_spread_max: pickNum('rereg_spread_max', d.rereg_spread_max),
+    rereg_spread_min: pickNum('rereg_spread_min', d.rereg_spread_min),
+  };
+
   await c.env.DB.prepare(
-    `INSERT INTO settings (tenant_id, match_threshold, min_gps_accuracy_m, liveness_required, selfie_retention_days, one_punch_per_day, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO settings (
+       tenant_id, match_threshold, min_gps_accuracy_m, liveness_required,
+       selfie_retention_days, one_punch_per_day, lookalike_margin,
+       min_face_det_score, min_face_size_px, min_brightness, max_blur,
+       audit_sample_pct, rereg_avg_dist_limit, rereg_pending_count_limit,
+       rereg_spread_max, rereg_spread_min, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        match_threshold = excluded.match_threshold,
        min_gps_accuracy_m = excluded.min_gps_accuracy_m,
        liveness_required = excluded.liveness_required,
        selfie_retention_days = excluded.selfie_retention_days,
        one_punch_per_day = excluded.one_punch_per_day,
+       lookalike_margin = excluded.lookalike_margin,
+       min_face_det_score = excluded.min_face_det_score,
+       min_face_size_px = excluded.min_face_size_px,
+       min_brightness = excluded.min_brightness,
+       max_blur = excluded.max_blur,
+       audit_sample_pct = excluded.audit_sample_pct,
+       rereg_avg_dist_limit = excluded.rereg_avg_dist_limit,
+       rereg_pending_count_limit = excluded.rereg_pending_count_limit,
+       rereg_spread_max = excluded.rereg_spread_max,
+       rereg_spread_min = excluded.rereg_spread_min,
        updated_at = excluded.updated_at`
   )
     .bind(
       tenantId,
-      d.match_threshold,
-      d.min_gps_accuracy_m,
-      d.liveness_required,
-      d.selfie_retention_days,
-      d.one_punch_per_day,
+      merged.match_threshold,
+      merged.min_gps_accuracy_m,
+      merged.liveness_required,
+      merged.selfie_retention_days,
+      merged.one_punch_per_day,
+      merged.lookalike_margin,
+      merged.min_face_det_score,
+      merged.min_face_size_px,
+      merged.min_brightness,
+      merged.max_blur,
+      merged.audit_sample_pct,
+      merged.rereg_avg_dist_limit,
+      merged.rereg_pending_count_limit,
+      merged.rereg_spread_max,
+      merged.rereg_spread_min,
       now
     )
     .run();
@@ -924,11 +1023,11 @@ adminRoutes.put('/settings', async (c) => {
     actorId: session.sub,
     action: 'update_settings',
     oldValue: oldSettings,
-    newValue: d,
+    newValue: merged,
     reason: 'Admin updated attendance rules',
   });
 
-  return c.json({ settings: { tenant_id: tenantId, ...d, updated_at: now } });
+  return c.json({ settings: { tenant_id: tenantId, ...merged, updated_at: now } });
 });
 
 // ==================== PUNCHES & REVIEW QUEUE ====================
@@ -1035,7 +1134,7 @@ adminRoutes.post('/punches/:id/approve', async (c) => {
   const now = new Date().toISOString();
   await c.env.DB.prepare(
     `UPDATE punches
-     SET status = 'accepted', reviewed_by = ?, reviewed_at = ?, review_note = ?
+     SET status = 'accepted', review_outcome = 'approved', reviewed_by = ?, reviewed_at = ?, review_note = ?
      WHERE id = ? AND tenant_id = ?`
   )
     .bind(session.sub, now, note, punchId, tenantId)
@@ -1076,7 +1175,7 @@ adminRoutes.post('/punches/:id/reject', async (c) => {
   const now = new Date().toISOString();
   await c.env.DB.prepare(
     `UPDATE punches
-     SET status = 'rejected', reviewed_by = ?, reviewed_at = ?, review_note = ?
+     SET status = 'rejected', review_outcome = 'rejected', reviewed_by = ?, reviewed_at = ?, review_note = ?
      WHERE id = ? AND tenant_id = ?`
   )
     .bind(session.sub, now, note, punchId, tenantId)
