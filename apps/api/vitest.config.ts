@@ -12,6 +12,10 @@ export default defineConfig(async () => {
         wrangler: { configPath: './wrangler.toml' },
         miniflare: {
           bindings: {
+            ENVIRONMENT: 'development',
+            JWT_SECRET: 'test-jwt-secret-32-bytes-minimum',
+            FILE_SIGNING_SECRET: 'test-file-secret-32-bytes-minimum',
+            BOOTSTRAP_SUPERADMIN_PASSWORD: 'ChangeMe123!',
             TEST_MIGRATIONS: migrations,
           },
         },

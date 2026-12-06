@@ -9,7 +9,7 @@ crons = ["*/15 * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "attendance-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "f7e9fcd3-b074-4bba-8a11-b48d367a9ff3"
 migrations_dir = "migrations"
 
 [[r2_buckets]]
@@ -17,11 +17,8 @@ binding = "SELFIE_BUCKET"
 bucket_name = "attendance-selfies"
 
 [vars]
-ENVIRONMENT = "development"
+ENVIRONMENT = "production"
 COOKIE_NAME = "att_session"
-CORS_ORIGIN = "http://localhost:3000"
-JWT_SECRET = "dev-only-replace-with-wrangler-secret-in-production-32bytes"
-FILE_SIGNING_SECRET = "dev-only-file-secret-replace-in-production-32bytes"
+CORS_ORIGIN = "https://attendx-5en.pages.dev,http://localhost:3000"
 BOOTSTRAP_SUPERADMIN_EMAIL = "superadmin@attendance.local"
-BOOTSTRAP_SUPERADMIN_PASSWORD = "ChangeMe123!"
 BOOTSTRAP_SUPERADMIN_NAME = "Platform Superadmin"
