@@ -21,6 +21,7 @@ import {
   type Shift,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
+import { PinInput } from '@/components/PinInput';
 import {
   checkLiveRegistrationQuality,
   extractVerifiedRegistrationFace,
@@ -89,6 +90,11 @@ export function EmployeesTab({
   const [savingFaces, setSavingFaces] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  // Reset PIN modal
+  const [resetPinEmp, setResetPinEmp] = useState<Employee | null>(null);
+  const [resetPinValue, setResetPinValue] = useState('123456');
+  const [resettingPin, setResettingPin] = useState(false);
 
   // Devices modal
   const [deviceEmp, setDeviceEmp] = useState<Employee | null>(null);
@@ -373,14 +379,33 @@ export function EmployeesTab({
     }
   };
 
-  const handleResetPin = async (emp: Employee) => {
-    const pin = window.prompt(`Enter temporary 4-8 digit PIN for ${emp.name}:`, '123456');
-    if (!pin) return;
-    await apiRequest(`/api/admin/employees/${emp.id}/reset-pin`, {
-      method: 'POST',
-      body: JSON.stringify({ pin }),
-    });
-    await onReload();
+  const handleResetPin = (emp: Employee) => {
+    setError(null);
+    setResetPinValue('123456');
+    setResetPinEmp(emp);
+  };
+
+  const submitResetPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPinEmp) return;
+    if (!/^\d{6}$/.test(resetPinValue)) {
+      setError('Temporary PIN must be 6 digits');
+      return;
+    }
+    setError(null);
+    setResettingPin(true);
+    try {
+      await apiRequest(`/api/admin/employees/${resetPinEmp.id}/reset-pin`, {
+        method: 'POST',
+        body: JSON.stringify({ pin: resetPinValue }),
+      });
+      setResetPinEmp(null);
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to reset PIN');
+    } finally {
+      setResettingPin(false);
+    }
   };
 
   const handleDeactivate = async (emp: Employee) => {
@@ -540,12 +565,13 @@ export function EmployeesTab({
               onChange={(e) => setForm({ ...form, phone: e.target.value })}
               className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
             />
-            <input
+            <PinInput
               required
               placeholder="Temp PIN (6 digits)"
               value={form.pin}
-              onChange={(e) => setForm({ ...form, pin: e.target.value })}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              onChange={(pin) => setForm({ ...form, pin })}
+              inputClassName="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              ariaLabel="Temporary Employee PIN"
             />
           </div>
 
@@ -1238,6 +1264,60 @@ export function EmployeesTab({
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {resetPinEmp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <form
+            onSubmit={submitResetPin}
+            className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                Reset PIN &middot; {resetPinEmp.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setResetPinEmp(null)}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+              >
+                Close
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Temporary 6-digit PIN
+              </label>
+              <PinInput
+                required
+                placeholder="123456"
+                value={resetPinValue}
+                onChange={setResetPinValue}
+                leftIcon={<KeyRound className="h-4 w-4 text-slate-400" />}
+                ariaLabel="Temporary 6-digit Employee PIN"
+              />
+              <p className="mt-1 text-xs text-slate-500">
+                Employee will be asked to set a new 6-digit PIN on next login.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResetPinEmp(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={resettingPin || resetPinValue.length !== 6}
+                className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {resettingPin ? 'Saving...' : 'Reset PIN'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { KeyRound } from 'lucide-react';
 import type { SessionUser } from '@attendance/shared';
 import { ApiError, apiRequest } from '@/lib/api';
+import { PinInput } from '@/components/PinInput';
 
 export default function ChangePinPage() {
   const router = useRouter();
@@ -21,6 +22,8 @@ export default function ChangePinPage() {
       .catch(() => router.replace('/login'));
   }, [router]);
 
+  const isSuperadmin = user?.role === 'superadmin';
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -28,8 +31,8 @@ export default function ChangePinPage() {
       setError('New PIN and confirmation do not match.');
       return;
     }
-    if (!/^\d{4,8}$/.test(newPin)) {
-      setError('PIN must be 4 to 8 digits (6 digits recommended).');
+    if (!isSuperadmin && !/^\d{6}$/.test(newPin)) {
+      setError('PIN must be exactly 6 digits.');
       return;
     }
 
@@ -62,8 +65,8 @@ export default function ChangePinPage() {
           <h1 className="text-xl font-bold text-slate-900">Change Your PIN</h1>
           <p className="mt-1 text-sm text-slate-500">
             {user?.must_change_pin
-              ? 'You must set a personal PIN before using the app.'
-              : 'Update your account PIN.'}
+              ? 'You must set a 6-digit personal PIN before using the app.'
+              : 'Update your 6-digit account PIN.'}
           </p>
         </div>
 
@@ -72,27 +75,23 @@ export default function ChangePinPage() {
             <label className="mb-1 block text-xs font-semibold uppercase text-slate-600">
               Current / Temporary PIN
             </label>
-            <input
-              type="password"
-              inputMode="numeric"
-              required
+            <PinInput
               value={currentPin}
-              onChange={(e) => setCurrentPin(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500"
+              onChange={setCurrentPin}
+              allowNonNumeric={isSuperadmin}
+              placeholder={isSuperadmin ? 'Current password' : '6-digit current PIN'}
             />
           </div>
 
           <div>
             <label className="mb-1 block text-xs font-semibold uppercase text-slate-600">
-              New PIN (6 digits recommended)
+              New PIN (6 digits)
             </label>
-            <input
-              type="password"
-              inputMode="numeric"
-              required
+            <PinInput
               value={newPin}
-              onChange={(e) => setNewPin(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500"
+              onChange={setNewPin}
+              allowNonNumeric={isSuperadmin}
+              placeholder={isSuperadmin ? 'New password (min 8 chars)' : 'Enter 6-digit PIN'}
             />
           </div>
 
@@ -100,13 +99,11 @@ export default function ChangePinPage() {
             <label className="mb-1 block text-xs font-semibold uppercase text-slate-600">
               Confirm New PIN
             </label>
-            <input
-              type="password"
-              inputMode="numeric"
-              required
+            <PinInput
               value={confirmPin}
-              onChange={(e) => setConfirmPin(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500"
+              onChange={setConfirmPin}
+              allowNonNumeric={isSuperadmin}
+              placeholder={isSuperadmin ? 'Confirm password' : 'Re-enter 6-digit PIN'}
             />
           </div>
 

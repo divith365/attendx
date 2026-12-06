@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Lock, Mail, ShieldAlert } from 'lucide-react';
 import { ApiError, apiRequest } from '@/lib/api';
+import { PinInput } from '@/components/PinInput';
 
 export default function SuperadminLoginPage() {
   const router = useRouter();
@@ -65,16 +66,14 @@ export default function SuperadminLoginPage() {
             <label className="mb-1 block text-xs font-semibold uppercase text-slate-400">
               Password
             </label>
-            <div className="relative">
-              <Lock className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-500" />
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-800 py-2.5 pl-9 pr-3 text-sm text-white outline-none focus:border-indigo-500"
-              />
-            </div>
+            <PinInput
+              value={password}
+              onChange={setPassword}
+              allowNonNumeric
+              placeholder="Password"
+              leftIcon={<Lock className="h-4 w-4 text-slate-500" />}
+              inputClassName="w-full rounded-xl border border-slate-700 bg-slate-800 py-2.5 px-3 text-sm text-white outline-none focus:border-indigo-500"
+            />
           </div>
 
           {error && (

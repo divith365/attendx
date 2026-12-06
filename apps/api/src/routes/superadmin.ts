@@ -21,7 +21,7 @@ const createTenantSchema = z.object({
   timezone: z.string().trim().min(1).max(64).default(DEFAULT_TIMEZONE),
   admin_name: z.string().trim().min(2).max(100),
   admin_phone: z.string().trim().min(6).max(20),
-  admin_pin: z.string().regex(/^\d{4,8}$/, 'Temporary admin PIN must be 4-8 digits'),
+  admin_pin: z.string().regex(/^\d{6}$/, 'Temporary admin PIN must be 6 digits'),
 });
 
 const updateTenantSchema = z.object({
@@ -34,11 +34,11 @@ const updateTenantSchema = z.object({
 const createTenantAdminSchema = z.object({
   name: z.string().trim().min(2).max(100),
   phone: z.string().trim().min(6).max(20),
-  pin: z.string().regex(/^\d{4,8}$/, 'Temporary PIN must be 4-8 digits'),
+  pin: z.string().regex(/^\d{6}$/, 'Temporary PIN must be 6 digits'),
 });
 
 const resetPinSchema = z.object({
-  pin: z.string().regex(/^\d{4,8}$/, 'Temporary PIN must be 4-8 digits'),
+  pin: z.string().regex(/^\d{6}$/, 'Temporary PIN must be 6 digits'),
 });
 
 superadminRoutes.get('/tenants', async (c) => {

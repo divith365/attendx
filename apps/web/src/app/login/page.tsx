@@ -7,6 +7,7 @@ import { Building2, KeyRound, Phone, ShieldCheck, UserCheck } from 'lucide-react
 import type { SessionUser } from '@attendance/shared';
 import { ApiError, apiRequest } from '@/lib/api';
 import { ensureDeviceId, requestPersistentStorage } from '@/lib/device-id';
+import { PinInput } from '@/components/PinInput';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -170,20 +171,14 @@ export default function LoginPage() {
 
           <div>
             <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-600">
-              PIN
+              PIN (6 digits)
             </label>
-            <div className="relative">
-              <KeyRound className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
-              <input
-                type="password"
-                inputMode="numeric"
-                required
-                value={pin}
-                onChange={(e) => setPin(e.target.value)}
-                placeholder="6-digit PIN"
-                className="w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-              />
-            </div>
+            <PinInput
+              value={pin}
+              onChange={setPin}
+              placeholder="6-digit PIN"
+              leftIcon={<KeyRound className="h-4 w-4" />}
+            />
           </div>
 
           {error && (

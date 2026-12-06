@@ -15,7 +15,7 @@ const createEmployeeSchema = z.object({
   emp_code: z.string().trim().min(1).max(32),
   name: z.string().trim().min(2).max(100),
   phone: z.string().trim().min(6).max(20),
-  pin: z.string().regex(/^\d{4,8}$/, 'Temporary PIN must be 4-8 digits'),
+  pin: z.string().regex(/^\d{6}$/, 'Temporary PIN must be 6 digits'),
   shift_id: z.string().uuid().nullable().optional(),
   location_ids: z.array(z.string().uuid()).optional().default([]),
 });
@@ -30,7 +30,7 @@ const updateEmployeeSchema = z.object({
 });
 
 const resetPinSchema = z.object({
-  pin: z.string().regex(/^\d{4,8}$/, 'Temporary PIN must be 4-8 digits'),
+  pin: z.string().regex(/^\d{6}$/, 'Temporary PIN must be 6 digits'),
 });
 
 const locationSchema = z.object({

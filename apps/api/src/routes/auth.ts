@@ -13,7 +13,7 @@ const authRoutes = new Hono<AppEnv>();
 const loginSchema = z.object({
   tenant_slug: z.string().trim().min(2).max(64).transform((v) => v.toLowerCase()),
   phone: z.string().trim().min(6).max(20),
-  pin: z.string().min(4).max(12),
+  pin: z.string().regex(/^\d{4,6}$/, 'PIN must be 6 digits'),
   role: z.enum(['employee', 'admin']).optional().default('employee'),
 });
 
@@ -296,8 +296,8 @@ authRoutes.post('/auth/change-pin', requireAuth({ allowMustChangePin: true }), a
     return c.json({ ok: true, user: session });
   }
 
-  if (!/^\d{4,8}$/.test(new_pin)) {
-    return c.json({ error: 'New PIN must be 4 to 8 digits (6 digits recommended)' }, 400);
+  if (!/^\d{6}$/.test(new_pin)) {
+    return c.json({ error: 'New PIN must be exactly 6 digits' }, 400);
   }
   if (current_pin === new_pin) {
     return c.json({ error: 'New PIN must be different from your current PIN' }, 400);
