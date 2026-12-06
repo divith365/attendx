@@ -426,6 +426,38 @@ describe('Multi-tenant SaaS Attendance API', () => {
     });
     expect(delPunchRes.status).toBe(200);
 
+    // 12c2. Admin bulk-deletes multiple punches
+    const bulkM1 = await apiFetch('/api/admin/punches', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        employee_id: emp2Id,
+        type: 'in',
+        effective_time: '2026-12-06T04:10:00.000Z',
+        reason: 'Bulk test 1',
+      }),
+    });
+    const bulkM2 = await apiFetch('/api/admin/punches', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        employee_id: emp2Id,
+        type: 'out',
+        effective_time: '2026-12-06T12:10:00.000Z',
+        reason: 'Bulk test 2',
+      }),
+    });
+    const m1 = (await bulkM1.json()) as { id: string };
+    const m2 = (await bulkM2.json()) as { id: string };
+    const bulkDelRes = await apiFetch('/api/admin/punches/bulk-delete', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ punch_ids: [m1.id, m2.id], reason: 'Cleanup bulk punches' }),
+    });
+    expect(bulkDelRes.status).toBe(200);
+    const bulkDelJson = (await bulkDelRes.json()) as { deleted: number };
+    expect(bulkDelJson.deleted).toBe(2);
+
     // 12d. Bulk deactivate & bulk reactivate employees
     const bulkDeact = await apiFetch('/api/admin/employees/bulk-status', adminAJar, {
       method: 'POST',
@@ -504,5 +536,5 @@ describe('Multi-tenant SaaS Attendance API', () => {
 
     const afterSuspend = await apiFetch('/api/admin/employees', adminAJar);
     expect(afterSuspend.status).toBe(403);
-  });
+  }, 15_000);
 });

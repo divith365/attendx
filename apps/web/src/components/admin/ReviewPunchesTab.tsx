@@ -39,6 +39,8 @@ export function ReviewPunchesTab({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('');
   const [newDeviceOnly, setNewDeviceOnly] = useState(false);
+  const [selectedPunchIds, setSelectedPunchIds] = useState<string[]>([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Manual punch modal
@@ -87,6 +89,7 @@ export function ReviewPunchesTab({
         `/api/admin/punches?${params.toString()}`
       );
       setPunches(res.punches);
+      setSelectedPunchIds([]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load punches');
     }
@@ -170,6 +173,47 @@ export function ReviewPunchesTab({
       await loadPunches();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to delete punch');
+    }
+  };
+
+  const toggleSelectIds = (ids: string[]) => {
+    if (ids.length === 0) return;
+    setSelectedPunchIds((prev) => {
+      const allSelected = ids.every((id) => prev.includes(id));
+      if (allSelected) {
+        return prev.filter((id) => !ids.includes(id));
+      }
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return Array.from(next);
+    });
+  };
+
+  const areAllSelected = (ids: string[]) =>
+    ids.length > 0 && ids.every((id) => selectedPunchIds.includes(id));
+
+  const handleBulkDelete = async () => {
+    if (selectedPunchIds.length === 0) return;
+    const reason = window.prompt(
+      `Permanently delete ${selectedPunchIds.length} selected punch record(s) and their selfies?\nEnter reason (optional):`,
+      'Bulk deleted selected punches'
+    );
+    if (reason === null) return;
+    setError(null);
+    setBulkDeleting(true);
+    try {
+      await apiRequest('/api/admin/punches/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({
+          punch_ids: selectedPunchIds,
+          reason: reason.trim() || `Admin bulk-deleted ${selectedPunchIds.length} punch(es)`,
+        }),
+      });
+      await loadPunches();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to delete selected punches');
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -371,12 +415,52 @@ export function ReviewPunchesTab({
           </button>
         </div>
 
-        {viewMode === 'sessions' ? (
+        {selectedPunchIds.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs">
+            <span className="font-semibold text-red-900">
+              {selectedPunchIds.length} punch record(s) selected
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={handleBulkDelete}
+                className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {bulkDeleting ? 'Deleting...' : 'Delete Selected'}
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setSelectedPunchIds([])}
+                className="rounded-lg border border-red-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
+
+        {viewMode === 'sessions' ? (() => {
+          const allSessionPunchIds = sessions.flatMap((s) =>
+            [s.inPunch?.id, s.outPunch?.id].filter((id): id is string => Boolean(id))
+          );
+          const allExceptionIds = exceptions.map((ex) => ex.id);
+          return (
           <div className="space-y-5">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
                   <tr>
+                    <th className="w-8 px-2.5 py-2.5">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all session punches"
+                        checked={areAllSelected(allSessionPunchIds)}
+                        onChange={() => toggleSelectIds(allSessionPunchIds)}
+                      />
+                    </th>
                     <th className="px-2.5 py-2.5">Employee</th>
                     <th className="px-2.5 py-2.5">Date</th>
                     <th className="px-2.5 py-2.5">In Time</th>
@@ -395,10 +479,21 @@ export function ReviewPunchesTab({
                 <tbody className="divide-y divide-slate-100">
                   {sessions.map((s) => {
                     const anchor = s.inPunch ?? s.outPunch!;
+                    const sessionPunchIds = [s.inPunch?.id, s.outPunch?.id].filter(
+                      (id): id is string => Boolean(id)
+                    );
                     const inNew = s.inPunch ? (s.inPunch.new_device === 1 ? 'Yes' : 'No') : '—';
                     const outNew = s.outPunch ? (s.outPunch.new_device === 1 ? 'Yes' : 'No') : '—';
                     return (
                       <tr key={s.sessionId} className="hover:bg-slate-50">
+                        <td className="px-2.5 py-2.5">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select session for ${anchor.employee_name}`}
+                            checked={areAllSelected(sessionPunchIds)}
+                            onChange={() => toggleSelectIds(sessionPunchIds)}
+                          />
+                        </td>
                         <td className="px-2.5 py-2.5 font-semibold text-slate-900">
                           {anchor.employee_name}
                           <div className="font-mono text-[11px] font-normal text-slate-500">
@@ -482,7 +577,7 @@ export function ReviewPunchesTab({
                   })}
                   {sessions.length === 0 && (
                     <tr>
-                      <td colSpan={13} className="px-4 py-8 text-center text-slate-500">
+                      <td colSpan={14} className="px-4 py-8 text-center text-slate-500">
                         No paired attendance sessions match the current filters.
                       </td>
                     </tr>
@@ -500,6 +595,14 @@ export function ReviewPunchesTab({
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-slate-100 bg-red-50/70 uppercase text-slate-600">
                       <tr>
+                        <th className="w-8 px-2.5 py-2">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all rejected and pending punches"
+                            checked={areAllSelected(allExceptionIds)}
+                            onChange={() => toggleSelectIds(allExceptionIds)}
+                          />
+                        </th>
                         <th className="px-2.5 py-2">Employee</th>
                         <th className="px-2.5 py-2">Date</th>
                         <th className="px-2.5 py-2">Time</th>
@@ -515,6 +618,14 @@ export function ReviewPunchesTab({
                     <tbody className="divide-y divide-slate-100">
                       {exceptions.map((p) => (
                         <tr key={p.id} className="hover:bg-slate-50">
+                          <td className="px-2.5 py-2">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select punch ${p.id}`}
+                              checked={selectedPunchIds.includes(p.id)}
+                              onChange={() => toggleSelectIds([p.id])}
+                            />
+                          </td>
                           <td className="px-2.5 py-2 font-semibold text-slate-900">
                             {p.employee_name}{' '}
                             <span className="font-mono text-[11px] font-normal text-slate-500">
@@ -565,11 +676,22 @@ export function ReviewPunchesTab({
               </div>
             )}
           </div>
-        ) : (
+          );
+        })() : (() => {
+          const allRawIds = punches.map((p) => p.id);
+          return (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
                 <tr>
+                  <th className="w-8 px-2.5 py-2.5">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all punches"
+                      checked={areAllSelected(allRawIds)}
+                      onChange={() => toggleSelectIds(allRawIds)}
+                    />
+                  </th>
                   <th className="px-2.5 py-2.5">Employee</th>
                   <th className="px-2.5 py-2.5">Type</th>
                   <th className="px-2.5 py-2.5">Date</th>
@@ -586,6 +708,14 @@ export function ReviewPunchesTab({
               <tbody className="divide-y divide-slate-100">
                 {punches.map((p) => (
                   <tr key={p.id} className="hover:bg-slate-50">
+                    <td className="px-2.5 py-2.5">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select punch ${p.id}`}
+                        checked={selectedPunchIds.includes(p.id)}
+                        onChange={() => toggleSelectIds([p.id])}
+                      />
+                    </td>
                     <td className="px-2.5 py-2.5 font-semibold text-slate-900">
                       {p.employee_name}
                       <div className="font-mono text-[11px] font-normal text-slate-500">
@@ -657,7 +787,7 @@ export function ReviewPunchesTab({
                 ))}
                 {punches.length === 0 && (
                   <tr>
-                    <td colSpan={11} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={12} className="px-4 py-8 text-center text-slate-500">
                       No punches match the current filters.
                     </td>
                   </tr>
@@ -665,7 +795,8 @@ export function ReviewPunchesTab({
               </tbody>
             </table>
           </div>
-        )}
+          );
+        })()}
       </section>
 
       {showManual && (

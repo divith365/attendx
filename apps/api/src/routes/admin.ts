@@ -1252,6 +1252,67 @@ adminRoutes.delete('/punches/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+const bulkDeletePunchesSchema = z.object({
+  punch_ids: z.array(z.string().uuid()).min(1).max(250),
+  reason: z.string().trim().max(300).optional(),
+});
+
+adminRoutes.post('/punches/bulk-delete', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = bulkDeletePunchesSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid bulk delete payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const uniqueIds = Array.from(new Set(parsed.data.punch_ids));
+  const reason =
+    parsed.data.reason && parsed.data.reason.length > 0
+      ? parsed.data.reason
+      : `Admin bulk-deleted ${uniqueIds.length} punch(es)`;
+
+  const existingRows: Punch[] = [];
+  for (let i = 0; i < uniqueIds.length; i += 80) {
+    const chunk = uniqueIds.slice(i, i + 80);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const res = await c.env.DB.prepare(
+      `SELECT * FROM punches WHERE tenant_id = ? AND id IN (${placeholders})`
+    )
+      .bind(tenantId, ...chunk)
+      .all<Punch>();
+    existingRows.push(...res.results);
+  }
+
+  if (existingRows.length === 0) {
+    return c.json({ ok: true, deleted: 0 });
+  }
+
+  for (const row of existingRows) {
+    if (row.selfie_r2_key) {
+      await c.env.SELFIE_BUCKET.delete(row.selfie_r2_key);
+    }
+  }
+
+  const stmts = existingRows.map((row) =>
+    c.env.DB.prepare('DELETE FROM punches WHERE id = ? AND tenant_id = ?').bind(row.id, tenantId)
+  );
+  for (let i = 0; i < stmts.length; i += 80) {
+    await c.env.DB.batch(stmts.slice(i, i + 80));
+  }
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'admin',
+    actorId: session.sub,
+    action: 'bulk_delete_punches',
+    oldValue: { punch_ids: existingRows.map((r) => r.id), count: existingRows.length },
+    reason,
+  });
+
+  return c.json({ ok: true, deleted: existingRows.length });
+});
+
 // ==================== AUDIT LOG ====================
 
 const PLATFORM_SECURITY_ACTIONS = [
