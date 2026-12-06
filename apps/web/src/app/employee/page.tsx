@@ -52,6 +52,7 @@ interface StatusPayload {
   };
   open_punch: Punch | null;
   daily_completed?: boolean;
+  is_weekly_off_today?: boolean;
   today_punches: Array<Punch & { location_name?: string | null }>;
   shift: Shift | null;
   locations: Location[];
@@ -510,6 +511,12 @@ export default function EmployeePage() {
                     </span>
                   )}
                 </div>
+
+                {statusData.is_weekly_off_today && (
+                  <div className="mt-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
+                    Today is a configured Weekly Off. Punches today are optional and recorded for OT review.
+                  </div>
+                )}
               </div>
             )}
 

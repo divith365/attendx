@@ -2,8 +2,18 @@
 
 import { useState } from 'react';
 import { Plus, Save, Trash2 } from 'lucide-react';
-import type { Shift, TenantSettings } from '@attendance/shared';
+import { parseWeeklyOffDays, type Shift, type TenantSettings } from '@attendance/shared';
 import { ApiError, apiRequest } from '@/lib/api';
+
+const WEEKDAY_OPTIONS = [
+  { value: 0, label: 'Sun' },
+  { value: 1, label: 'Mon' },
+  { value: 2, label: 'Tue' },
+  { value: 3, label: 'Wed' },
+  { value: 4, label: 'Thu' },
+  { value: 5, label: 'Fri' },
+  { value: 6, label: 'Sat' },
+];
 
 export function ShiftsSettingsTab({
   shifts,
@@ -23,6 +33,7 @@ export function ShiftsSettingsTab({
     liveness_required: settings.liveness_required === 1,
     selfie_retention_days: String(settings.selfie_retention_days),
     one_punch_per_day: settings.one_punch_per_day !== 0,
+    weekly_off_days: parseWeeklyOffDays(settings.weekly_off_days),
   });
 
   const [shiftForm, setShiftForm] = useState({
@@ -49,6 +60,7 @@ export function ShiftsSettingsTab({
           liveness_required: rules.liveness_required ? 1 : 0,
           selfie_retention_days: Number(rules.selfie_retention_days),
           one_punch_per_day: rules.one_punch_per_day ? 1 : 0,
+          weekly_off_days: rules.weekly_off_days.join(','),
         }),
       });
       setSavedMsg('Attendance rules updated.');
@@ -183,6 +195,43 @@ export function ShiftsSettingsTab({
             </label>
           </div>
         </div>
+
+        <div className="border-t border-slate-100 pt-3">
+          <label className="mb-1.5 block text-xs font-semibold text-slate-600">
+            Weekly Off Days (Non-Working Days)
+          </label>
+          <div className="flex flex-wrap gap-2">
+            {WEEKDAY_OPTIONS.map((d) => {
+              const active = rules.weekly_off_days.includes(d.value);
+              return (
+                <button
+                  key={d.value}
+                  type="button"
+                  onClick={() =>
+                    setRules((prev) => ({
+                      ...prev,
+                      weekly_off_days: active
+                        ? prev.weekly_off_days.filter((v) => v !== d.value)
+                        : [...prev.weekly_off_days, d.value].sort((a, b) => a - b),
+                    }))
+                  }
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                    active
+                      ? 'border-indigo-600 bg-indigo-600 text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {d.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-1.5 text-[11px] text-slate-500">
+            Employees who don&apos;t punch on weekly off days are not counted as absent. Punches
+            made on weekly off days are allowed and tagged <strong>weekly_off</strong> for OT review.
+          </p>
+        </div>
+
         <div className="flex justify-end">
           <button
             type="submit"

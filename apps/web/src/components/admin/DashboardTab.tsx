@@ -15,10 +15,21 @@ import {
 import { formatMonthLabel, getLocalParts, MONTH_ABBR } from '@attendance/shared';
 import { apiRequest } from '@/lib/api';
 
+type DailyCellStatus =
+  | 'present'
+  | 'late'
+  | 'pending'
+  | 'absent'
+  | 'weekly_off'
+  | 'weekly_off_work'
+  | 'future';
+
 interface DashboardPayload {
   today: string;
   month: string;
   timezone: string;
+  is_weekly_off_today: boolean;
+  weekly_off_days: number[];
   summary: {
     total_employees: number;
     punched_in_today: number;
@@ -26,6 +37,7 @@ interface DashboardPayload {
     punched_out_today: number;
     not_punched_in_today: number;
     absent_today_count: number;
+    weekly_off_today_count: number;
     pending_today_count: number;
     pending_review_total: number;
     late_today: number;
@@ -39,6 +51,7 @@ interface DashboardPayload {
     out_time: string | null;
     currently_in: boolean;
     late: boolean;
+    weekly_off: boolean;
   }>;
   not_in_yet_employees: Array<{
     employee_id: string;
@@ -47,14 +60,16 @@ interface DashboardPayload {
     phone: string;
     shift_name: string | null;
     shift_start: string | null;
-    status_today: 'absent' | 'pending_review' | 'rejected_attempt';
+    status_today: 'absent' | 'weekly_off' | 'pending_review' | 'rejected_attempt';
     last_attempt_reason: string | null;
   }>;
   last_5_days: Array<{
     date: string;
     label: string;
+    is_weekly_off: boolean;
     present_count: number;
     absent_count: number;
+    weekly_off_count: number;
     late_count: number;
     pending_count: number;
   }>;
@@ -62,8 +77,10 @@ interface DashboardPayload {
     day: number;
     date: string;
     is_future: boolean;
+    is_weekly_off: boolean;
     present_count: number;
     absent_count: number;
+    weekly_off_count: number;
     late_count: number;
     pending_count: number;
   }>;
@@ -74,8 +91,9 @@ interface DashboardPayload {
     present_days: number;
     absent_days: number;
     late_days: number;
+    weekly_off_worked_days: number;
     attendance_pct: number;
-    by_day: Record<string, 'present' | 'late' | 'pending' | 'absent' | 'future'>;
+    by_day: Record<string, DailyCellStatus>;
   }>;
 }
 
@@ -142,12 +160,16 @@ export function DashboardTab({
   const max5DayTotal = Math.max(
     1,
     summary.total_employees,
-    ...last_5_days.map((d) => d.present_count + d.absent_count + d.pending_count)
+    ...last_5_days.map(
+      (d) => d.present_count + d.absent_count + d.weekly_off_count + d.pending_count
+    )
   );
   const maxMonthTotal = Math.max(
     1,
     summary.total_employees,
-    ...monthly_daily.map((d) => d.present_count + d.absent_count + d.pending_count)
+    ...monthly_daily.map(
+      (d) => d.present_count + d.absent_count + d.weekly_off_count + d.pending_count
+    )
   );
 
   const inspectedDay =
@@ -158,9 +180,16 @@ export function DashboardTab({
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-bold text-slate-900">
-            Today&apos;s Attendance Overview ({data.today})
-          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-bold text-slate-900">
+              Today&apos;s Attendance Overview ({data.today})
+            </h2>
+            {data.is_weekly_off_today && (
+              <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+                Weekly Off Day (OT Eligible)
+              </span>
+            )}
+          </div>
           <p className="text-xs text-slate-500">
             Live headcount status, 5-day trend, and monthly punch-in view
           </p>
@@ -195,18 +224,36 @@ export function DashboardTab({
           <p className="mt-2 text-2xl font-bold text-emerald-600">{summary.punched_in_today}</p>
           <p className="mt-1 text-[11px] text-slate-500">
             {summary.currently_in} working now &middot; {summary.punched_out_today} punched out
-            {summary.late_today > 0 ? ` · ${summary.late_today} late` : ''}
+            {data.is_weekly_off_today && summary.punched_in_today > 0
+              ? ' · Weekly Off / OT'
+              : summary.late_today > 0
+                ? ` · ${summary.late_today} late`
+                : ''}
           </p>
         </div>
 
         <div className="rounded-2xl bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between">
-            <p className="text-xs font-semibold text-slate-500">Not In Yet / Absent Today</p>
-            <UserX className="h-4 w-4 text-rose-600" />
+            <p className="text-xs font-semibold text-slate-500">
+              {data.is_weekly_off_today ? 'Weekly Off (Not Punched)' : 'Not In Yet / Absent Today'}
+            </p>
+            <UserX
+              className={`h-4 w-4 ${data.is_weekly_off_today ? 'text-indigo-600' : 'text-rose-600'}`}
+            />
           </div>
-          <p className="mt-2 text-2xl font-bold text-rose-600">{summary.not_punched_in_today}</p>
+          <p
+            className={`mt-2 text-2xl font-bold ${
+              data.is_weekly_off_today ? 'text-indigo-600' : 'text-rose-600'
+            }`}
+          >
+            {data.is_weekly_off_today
+              ? summary.weekly_off_today_count
+              : summary.not_punched_in_today}
+          </p>
           <p className="mt-1 text-[11px] text-slate-500">
-            {summary.absent_today_count} not punched
+            {data.is_weekly_off_today
+              ? `${summary.absent_today_count} absent (non-working day)`
+              : `${summary.absent_today_count} not punched`}
             {summary.pending_today_count > 0 ? ` · ${summary.pending_today_count} pending` : ''}
           </p>
         </div>
@@ -234,14 +281,17 @@ export function DashboardTab({
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">Last 5 Days Attendance</h3>
-              <p className="text-xs text-slate-500">Daily punched-in vs absent employees</p>
+              <p className="text-xs text-slate-500">Punched-in vs absent vs weekly off</p>
             </div>
-            <div className="flex items-center gap-3 text-[11px] text-slate-600">
+            <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-600">
               <span className="inline-flex items-center gap-1">
                 <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Present
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="h-2.5 w-2.5 rounded-sm bg-amber-400" /> Pending
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-sm bg-indigo-200" /> W-Off
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="h-2.5 w-2.5 rounded-sm bg-rose-200" /> Absent
@@ -253,7 +303,7 @@ export function DashboardTab({
             {last_5_days.map((d) => {
               const presentPct = Math.round((d.present_count / max5DayTotal) * 100);
               const pendingPct = Math.round((d.pending_count / max5DayTotal) * 100);
-              const absentPct = Math.max(0, 100 - presentPct - pendingPct);
+              const offOrAbsentPct = Math.max(0, 100 - presentPct - pendingPct);
               return (
                 <div key={d.date} className="flex flex-1 flex-col items-center gap-1.5">
                   <span className="text-[11px] font-bold text-slate-800">
@@ -262,12 +312,18 @@ export function DashboardTab({
                   </span>
                   <div
                     className="flex h-32 w-full max-w-[44px] flex-col-reverse overflow-hidden rounded-lg bg-slate-100"
-                    title={`${d.label}: ${d.present_count} present (${d.late_count} late), ${d.pending_count} pending, ${d.absent_count} absent`}
+                    title={
+                      d.is_weekly_off
+                        ? `${d.label} (Weekly Off): ${d.present_count} worked OT, ${d.weekly_off_count} off`
+                        : `${d.label}: ${d.present_count} present (${d.late_count} late), ${d.pending_count} pending, ${d.absent_count} absent`
+                    }
                   >
                     {presentPct > 0 && (
                       <div
                         style={{ height: `${presentPct}%` }}
-                        className="w-full bg-emerald-500 transition-all"
+                        className={`w-full transition-all ${
+                          d.is_weekly_off ? 'bg-indigo-500' : 'bg-emerald-500'
+                        }`}
                       />
                     )}
                     {pendingPct > 0 && (
@@ -276,17 +332,23 @@ export function DashboardTab({
                         className="w-full bg-amber-400 transition-all"
                       />
                     )}
-                    {absentPct > 0 && (
+                    {offOrAbsentPct > 0 && (
                       <div
-                        style={{ height: `${absentPct}%` }}
-                        className="w-full bg-rose-200 transition-all"
+                        style={{ height: `${offOrAbsentPct}%` }}
+                        className={`w-full transition-all ${
+                          d.is_weekly_off ? 'bg-indigo-100' : 'bg-rose-200'
+                        }`}
                       />
                     )}
                   </div>
                   <div className="text-center">
                     <p className="text-[11px] font-semibold text-slate-700">{d.label}</p>
-                    {d.late_count > 0 && (
-                      <p className="text-[10px] text-amber-600">{d.late_count} late</p>
+                    {d.is_weekly_off ? (
+                      <p className="text-[10px] font-medium text-indigo-600">W-Off</p>
+                    ) : (
+                      d.late_count > 0 && (
+                        <p className="text-[10px] text-amber-600">{d.late_count} late</p>
+                      )
                     )}
                   </div>
                 </div>
@@ -295,15 +357,19 @@ export function DashboardTab({
           </div>
         </div>
 
-        {/* Not Punched In / Absent Today */}
+        {/* Not Punched In / Weekly Off / Absent Today */}
         <div className="rounded-2xl bg-white p-5 shadow-sm lg:col-span-7">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Not Punched In / Absent Today ({data.not_in_yet_employees.length})
+                {data.is_weekly_off_today
+                  ? `Not Punched Today — Weekly Off (${data.not_in_yet_employees.length})`
+                  : `Not Punched In / Absent Today (${data.not_in_yet_employees.length})`}
               </h3>
               <p className="text-xs text-slate-500">
-                Active employees with no accepted punch-in today
+                {data.is_weekly_off_today
+                  ? 'Weekly off employees are not marked absent'
+                  : 'Active employees with no accepted punch-in today'}
               </p>
             </div>
           </div>
@@ -337,7 +403,11 @@ export function DashboardTab({
                         {emp.shift_name ? `${emp.shift_name} (${emp.shift_start})` : 'Default'}
                       </td>
                       <td className="px-3 py-2">
-                        {emp.status_today === 'pending_review' ? (
+                        {emp.status_today === 'weekly_off' ? (
+                          <span className="rounded-full bg-indigo-100 px-2 py-0.5 font-semibold text-indigo-700">
+                            Weekly Off
+                          </span>
+                        ) : emp.status_today === 'pending_review' ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
                             <Clock className="h-3 w-3" /> Pending Review
                           </span>
@@ -405,10 +475,16 @@ export function DashboardTab({
                   >
                     {emp.currently_in ? 'In Now' : 'Completed'}
                   </span>
-                  {emp.late && (
-                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                      Late
+                  {emp.weekly_off ? (
+                    <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                      Weekly Off / OT
                     </span>
+                  ) : (
+                    emp.late && (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                        Late
+                      </span>
+                    )
                   )}
                 </div>
               </div>
@@ -427,7 +503,7 @@ export function DashboardTab({
                 Monthly Punch-In View &mdash; {formatMonthLabel(month)}
               </h3>
               <p className="text-xs text-slate-500">
-                Click any day bar to inspect attendance counts; view per-employee daily status below
+                Click any day bar to inspect counts; weekly off days are highlighted without absent penalty
               </p>
             </div>
           </div>
@@ -481,8 +557,10 @@ export function DashboardTab({
                   onClick={() => setSelectedDay(d.day)}
                   title={
                     d.is_future
-                      ? `${d.date} (Upcoming)`
-                      : `${d.date}: ${d.present_count} present (${d.late_count} late), ${d.pending_count} pending, ${d.absent_count} absent`
+                      ? `${d.date}${d.is_weekly_off ? ' (Weekly Off)' : ''} (Upcoming)`
+                      : d.is_weekly_off
+                        ? `${d.date} (Weekly Off): ${d.present_count} OT worked, ${d.weekly_off_count} off`
+                        : `${d.date}: ${d.present_count} present (${d.late_count} late), ${d.pending_count} pending, ${d.absent_count} absent`
                   }
                   className={`group flex flex-1 flex-col items-center gap-1 focus:outline-none ${
                     selectedDay === d.day ? 'opacity-100' : 'opacity-90 hover:opacity-100'
@@ -490,13 +568,23 @@ export function DashboardTab({
                 >
                   <div
                     className={`flex h-24 w-full flex-col-reverse overflow-hidden rounded-t ${
-                      d.is_future ? 'bg-slate-50' : 'bg-rose-100/70'
+                      d.is_future
+                        ? d.is_weekly_off
+                          ? 'bg-indigo-50/70'
+                          : 'bg-slate-50'
+                        : d.is_weekly_off
+                          ? 'bg-indigo-100/70'
+                          : 'bg-rose-100/70'
                     } ${selectedDay === d.day ? 'ring-2 ring-blue-500' : ''}`}
                   >
                     {presentPct > 0 && (
                       <div
                         style={{ height: `${presentPct}%` }}
-                        className="w-full bg-emerald-500 group-hover:bg-emerald-600"
+                        className={`w-full ${
+                          d.is_weekly_off
+                            ? 'bg-indigo-500 group-hover:bg-indigo-600'
+                            : 'bg-emerald-500 group-hover:bg-emerald-600'
+                        }`}
                       />
                     )}
                     {pendingPct > 0 && (
@@ -510,7 +598,9 @@ export function DashboardTab({
                     className={`text-[10px] font-medium ${
                       isToday
                         ? 'rounded bg-blue-600 px-1 font-bold text-white'
-                        : 'text-slate-500'
+                        : d.is_weekly_off
+                          ? 'font-semibold text-indigo-600'
+                          : 'text-slate-500'
                     }`}
                   >
                     {d.day}
@@ -523,9 +613,20 @@ export function DashboardTab({
 
         {inspectedDay && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-700">
-            <span className="font-semibold">Selected Date: {inspectedDay.date}</span>
+            <span className="font-semibold">
+              Selected Date: {inspectedDay.date}
+              {inspectedDay.is_weekly_off ? ' (Weekly Off)' : ''}
+            </span>
             {inspectedDay.is_future ? (
               <span className="text-slate-500">Upcoming date</span>
+            ) : inspectedDay.is_weekly_off ? (
+              <span>
+                Weekly Off Worked (OT):{' '}
+                <strong className="text-indigo-700">{inspectedDay.present_count}</strong> &middot;
+                Weekly Off:{' '}
+                <strong className="text-slate-700">{inspectedDay.weekly_off_count}</strong> &middot;
+                Pending: <strong>{inspectedDay.pending_count}</strong>
+              </span>
             ) : (
               <span>
                 Present: <strong className="text-emerald-700">{inspectedDay.present_count}</strong>{' '}
@@ -547,6 +648,7 @@ export function DashboardTab({
                 <th className="px-2 py-2 text-center font-semibold">Present</th>
                 <th className="px-2 py-2 text-center font-semibold">Absent</th>
                 <th className="px-2 py-2 text-center font-semibold">Late</th>
+                <th className="px-2 py-2 text-center font-semibold">WO OT</th>
                 <th className="px-2 py-2 text-center font-semibold">Rate</th>
                 <th className="px-3 py-2 font-semibold">Daily Strip (1&ndash;{monthly_daily.length})</th>
               </tr>
@@ -567,6 +669,9 @@ export function DashboardTab({
                   <td className="px-2 py-2 text-center font-medium text-amber-700">
                     {emp.late_days}
                   </td>
+                  <td className="px-2 py-2 text-center font-semibold text-indigo-700">
+                    {emp.weekly_off_worked_days}
+                  </td>
                   <td className="px-2 py-2 text-center font-semibold text-slate-800">
                     {emp.attendance_pct}%
                   </td>
@@ -581,13 +686,17 @@ export function DashboardTab({
                               ? 'bg-amber-400'
                               : st === 'pending'
                                 ? 'bg-blue-400'
-                                : st === 'absent'
-                                  ? 'bg-rose-300'
-                                  : 'bg-slate-100';
+                                : st === 'weekly_off_work'
+                                  ? 'bg-indigo-600'
+                                  : st === 'weekly_off'
+                                    ? 'bg-indigo-100'
+                                    : st === 'absent'
+                                      ? 'bg-rose-300'
+                                      : 'bg-slate-100';
                         return (
                           <span
                             key={d.day}
-                            title={`${d.date}: ${st}`}
+                            title={`${d.date}: ${st.replace('_', ' ')}`}
                             className={`h-3.5 flex-1 rounded-[2px] ${cls}`}
                           />
                         );
@@ -598,7 +707,7 @@ export function DashboardTab({
               ))}
               {monthly_employees.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-3 py-6 text-center text-slate-500">
+                  <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
                     No active employees found.
                   </td>
                 </tr>
@@ -616,6 +725,13 @@ export function DashboardTab({
           </span>
           <span className="inline-flex items-center gap-1">
             <span className="h-2.5 w-2.5 rounded-sm bg-blue-400" /> Pending Review
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2.5 w-2.5 rounded-sm bg-indigo-600" /> Weekly Off Worked (OT)
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2.5 w-2.5 rounded-sm bg-indigo-100 border border-indigo-200" />{' '}
+            Weekly Off
           </span>
           <span className="inline-flex items-center gap-1">
             <span className="h-2.5 w-2.5 rounded-sm bg-rose-300" /> Absent / Not Punched

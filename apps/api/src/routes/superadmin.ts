@@ -649,8 +649,8 @@ superadminRoutes.put('/tenants/:id/face-settings', async (c) => {
        selfie_retention_days, one_punch_per_day, lookalike_margin,
        min_face_det_score, min_face_size_px, min_brightness, max_blur,
        audit_sample_pct, rereg_avg_dist_limit, rereg_pending_count_limit,
-       rereg_spread_max, rereg_spread_min, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       rereg_spread_max, rereg_spread_min, weekly_off_days, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        match_threshold = excluded.match_threshold,
        lookalike_margin = excluded.lookalike_margin,
@@ -683,6 +683,7 @@ superadminRoutes.put('/tenants/:id/face-settings', async (c) => {
       d.rereg_pending_count_limit,
       d.rereg_spread_max,
       d.rereg_spread_min,
+      oldSettings.weekly_off_days,
       now
     )
     .run();

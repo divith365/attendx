@@ -11,8 +11,10 @@ import {
   formatTime12Hour,
   getLocalParts,
   haversineDistanceMeters,
+  isWeeklyOffDate,
   localDateTimeToUtcIso,
   pairAttendanceSessions,
+  parseWeeklyOffDays,
   recommendMatchThreshold,
   scoreBucketLabel,
   toCsv,
@@ -209,5 +211,16 @@ describe('csv', () => {
   it('escapes commas and quotes', () => {
     const csv = toCsv(['Name', 'Note'], [['Alice, B.', 'Said "hi"']]);
     expect(csv).toBe('Name,Note\r\n"Alice, B.","Said ""hi"""\r\n');
+  });
+});
+
+describe('weekly-off', () => {
+  it('parses weekday digits and detects weekly off dates accurately', () => {
+    expect(parseWeeklyOffDays('6,0,0,invalid,2')).toEqual([0, 2, 6]);
+    expect(parseWeeklyOffDays('')).toEqual([]);
+    // 2026-12-06 is Sunday (0), 2026-12-07 is Monday (1)
+    expect(isWeeklyOffDate('2026-12-06', '0')).toBe(true);
+    expect(isWeeklyOffDate('2026-12-07', '0')).toBe(false);
+    expect(isWeeklyOffDate('2026-12-07', '0,1')).toBe(true);
   });
 });

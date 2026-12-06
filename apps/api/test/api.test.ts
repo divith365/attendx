@@ -1,5 +1,6 @@
 import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
+import { getLocalDayOfWeek } from '@attendance/shared';
 import { runScheduledMaintenance } from '../src/cron.js';
 
 class CookieJar {
@@ -672,11 +673,11 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(lookalikeJson.punch).toMatchObject({
       status: 'pending',
       reason: 'lookalike_flag',
-      flags: 'lookalike',
       nearest_other_employee_id: empId,
       brightness: 125,
       liveness_ms: 1350,
     });
+    expect(lookalikeJson.punch.flags).toContain('lookalike');
 
     // Run forced rollup -> flags confusable pairs with rereg_flag = 1
     await runScheduledMaintenance(
@@ -800,7 +801,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(detailRes.breakdowns.length).toBeGreaterThanOrEqual(1);
     expect(detailRes.recommendation.status).toBe('not_enough_data');
 
-    // 12h. Tenant Admin Dashboard overview: present vs not-in/absent today, 5-day trend, monthly view
+    // 12h. Tenant Admin Dashboard overview & weekly off non-absent + OT behavior
     const emp3Create = await apiFetch('/api/admin/employees', adminAJar, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -814,22 +815,44 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(emp3Create.status).toBe(201);
     const { id: emp3Id } = (await emp3Create.json()) as { id: string };
 
+    // First verify working day behavior (no weekly off days configured)
+    expect(
+      (
+        await apiFetch('/api/admin/settings', adminAJar, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            match_threshold: 0.5,
+            min_gps_accuracy_m: 50,
+            liveness_required: 1,
+            selfie_retention_days: 90,
+            one_punch_per_day: 0,
+            weekly_off_days: '',
+          }),
+        })
+      ).status
+    ).toBe(200);
+
     const dashRes = await apiFetch('/api/admin/dashboard', adminAJar);
     expect(dashRes.status).toBe(200);
     const dashJson = (await dashRes.json()) as {
+      today: string;
+      is_weekly_off_today: boolean;
       summary: {
         total_employees: number;
         punched_in_today: number;
         not_punched_in_today: number;
         absent_today_count: number;
+        weekly_off_today_count: number;
         pending_today_count: number;
       };
-      already_in_employees: Array<{ employee_id: string }>;
+      already_in_employees: Array<{ employee_id: string; weekly_off: boolean }>;
       not_in_yet_employees: Array<{ employee_id: string; status_today: string }>;
       last_5_days: Array<{ date: string; present_count: number; absent_count: number }>;
       monthly_daily: Array<{ day: number }>;
       monthly_employees: Array<{ employee_id: string; present_days: number; absent_days: number }>;
     };
+    expect(dashJson.is_weekly_off_today).toBe(false);
     expect(dashJson.summary.total_employees).toBe(3);
     expect(dashJson.summary.punched_in_today).toBe(1);
     expect(dashJson.summary.not_punched_in_today).toBe(2);
@@ -845,6 +868,84 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(dashJson.last_5_days.length).toBe(5);
     expect(dashJson.monthly_daily.length).toBeGreaterThanOrEqual(28);
     expect(dashJson.monthly_employees.length).toBe(3);
+
+    // Configure today's weekday as Weekly Off -> EMP003 is NOT marked absent; OT punch is tagged weekly_off
+    const todayWeekday = String(getLocalDayOfWeek(dashJson.today));
+    expect(
+      (
+        await apiFetch('/api/admin/settings', adminAJar, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            match_threshold: 0.5,
+            min_gps_accuracy_m: 50,
+            liveness_required: 1,
+            selfie_retention_days: 90,
+            one_punch_per_day: 0,
+            weekly_off_days: todayWeekday,
+          }),
+        })
+      ).status
+    ).toBe(200);
+
+    const empStatusWeeklyOff = (await (await apiFetch('/api/me/status', empAJar)).json()) as {
+      is_weekly_off_today: boolean;
+    };
+    expect(empStatusWeeklyOff.is_weekly_off_today).toBe(true);
+
+    // EMP001 punches OUT then punches IN on weekly off day -> flagged weekly_off for OT
+    const outWeeklyForm = new FormData();
+    outWeeklyForm.append('type', 'out');
+    outWeeklyForm.append('lat', '19.0761');
+    outWeeklyForm.append('lng', '72.8777');
+    outWeeklyForm.append('accuracy', '10');
+    outWeeklyForm.append('score', '0.08');
+    outWeeklyForm.append('liveness', 'true');
+    outWeeklyForm.append('descriptor', JSON.stringify(makeDescriptor(0.1)));
+    outWeeklyForm.append('selfie', makeFakeJpeg(), 'out-wo.jpg');
+    expect(
+      (
+        await apiFetch('/api/punch', empAJar, {
+          method: 'POST',
+          headers: { 'X-Device-Id': 'dev-uuid-1' },
+          body: outWeeklyForm,
+        })
+      ).status
+    ).toBe(201);
+
+    const inWeeklyForm = new FormData();
+    inWeeklyForm.append('type', 'in');
+    inWeeklyForm.append('lat', '19.0761');
+    inWeeklyForm.append('lng', '72.8777');
+    inWeeklyForm.append('accuracy', '10');
+    inWeeklyForm.append('score', '0.08');
+    inWeeklyForm.append('liveness', 'true');
+    inWeeklyForm.append('descriptor', JSON.stringify(makeDescriptor(0.1)));
+    inWeeklyForm.append('selfie', makeFakeJpeg(), 'in-wo.jpg');
+    const inWeeklyRes = await apiFetch('/api/punch', empAJar, {
+      method: 'POST',
+      headers: { 'X-Device-Id': 'dev-uuid-1' },
+      body: inWeeklyForm,
+    });
+    expect(inWeeklyRes.status).toBe(201);
+    const inWeeklyJson = (await inWeeklyRes.json()) as { punch: { flags: string | null } };
+    expect(inWeeklyJson.punch.flags).toContain('weekly_off');
+
+    const dashOffJson = (await (await apiFetch('/api/admin/dashboard', adminAJar)).json()) as {
+      is_weekly_off_today: boolean;
+      summary: { absent_today_count: number; weekly_off_today_count: number };
+      already_in_employees: Array<{ employee_id: string; weekly_off: boolean }>;
+      not_in_yet_employees: Array<{ employee_id: string; status_today: string }>;
+    };
+    expect(dashOffJson.is_weekly_off_today).toBe(true);
+    expect(dashOffJson.summary.absent_today_count).toBe(0);
+    expect(dashOffJson.summary.weekly_off_today_count).toBe(1);
+    expect(
+      dashOffJson.not_in_yet_employees.find((e) => e.employee_id === emp3Id)?.status_today
+    ).toBe('weekly_off');
+    expect(
+      dashOffJson.already_in_employees.find((e) => e.employee_id === empId)?.weekly_off
+    ).toBe(true);
 
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {

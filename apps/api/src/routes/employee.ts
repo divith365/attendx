@@ -5,6 +5,8 @@ import {
   evaluatePunchInShift,
   evaluatePunchOutShift,
   getLocalParts,
+  isWeeklyOffDate,
+  parseWeeklyOffDays,
   type Location,
   type Punch,
 } from '@attendance/shared';
@@ -133,6 +135,8 @@ employeeRoutes.get('/me/status', async (c) => {
     },
     open_punch: openPunch,
     daily_completed: dailyCompleted,
+    is_weekly_off_today: isWeeklyOffDate(todayLocal, settings.weekly_off_days),
+    weekly_off_days: parseWeeklyOffDays(settings.weekly_off_days),
     today_punches: todayPunches,
     shift,
     locations,
@@ -366,8 +370,12 @@ employeeRoutes.post('/punch', async (c) => {
     status = 'rejected';
     reason = 'outside_fence';
   } else {
-    // Shift rules
-    if (type === 'in') {
+    // Shift rules (weekly off days allow flexible OT timing and are tagged 'weekly_off')
+    const punchLocalDate = getLocalParts(serverTime, session.timezone).dateStr;
+    const isWeeklyOff = isWeeklyOffDate(punchLocalDate, settings.weekly_off_days);
+    if (isWeeklyOff) {
+      flags = appendFlag(flags, 'weekly_off');
+    } else if (type === 'in') {
       const shiftEval = evaluatePunchInShift(serverTime, shift, session.timezone);
       if (!shiftEval.allowed) {
         status = 'rejected';

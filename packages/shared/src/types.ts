@@ -110,6 +110,7 @@ export interface TenantSettings {
   rereg_pending_count_limit: number;
   rereg_spread_max: number;
   rereg_spread_min: number;
+  weekly_off_days: string;
   updated_at: string;
 }
 
@@ -272,4 +273,5 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   rereg_pending_count_limit: 3,
   rereg_spread_max: 0.4,
   rereg_spread_min: 0.1,
+  weekly_off_days: '0',
 };

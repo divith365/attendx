@@ -106,6 +106,31 @@ export function addDaysToDateStr(dateStr: string, days: number): string {
   return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
 }
 
+export function getLocalDayOfWeek(dateStr: string): number {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+export function parseWeeklyOffDays(csv: string | null | undefined): number[] {
+  if (!csv) return [];
+  const unique = new Set<number>();
+  for (const part of String(csv).split(',')) {
+    const trimmed = part.trim();
+    if (!/^[0-6]$/.test(trimmed)) continue;
+    unique.add(Number(trimmed));
+  }
+  return Array.from(unique).sort((a, b) => a - b);
+}
+
+export function isWeeklyOffDate(
+  dateStr: string,
+  weeklyOffCsv: string | null | undefined
+): boolean {
+  const days = parseWeeklyOffDays(weeklyOffCsv);
+  if (days.length === 0) return false;
+  return days.includes(getLocalDayOfWeek(dateStr));
+}
+
 export function formatDisplayDateTime(
   utcIso: string | null | undefined,
   timeZone = DEFAULT_TIMEZONE

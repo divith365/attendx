@@ -7,8 +7,10 @@ import {
   formatMonthLabel,
   formatTime12Hour,
   getLocalParts,
+  isWeeklyOffDate,
   MONTH_ABBR,
   pairAttendanceSessions,
+  parseWeeklyOffDays,
   toCsv,
   type Punch,
 } from '@attendance/shared';
@@ -79,6 +81,7 @@ const settingsSchema = z.object({
   rereg_pending_count_limit: z.number().int().min(1).max(10).optional().default(3),
   rereg_spread_max: z.number().min(0.05).max(1.5).optional().default(0.4),
   rereg_spread_min: z.number().min(0).max(0.5).optional().default(0.1),
+  weekly_off_days: z.string().max(32).optional(),
 });
 
 const manualPunchSchema = z.object({
@@ -969,6 +972,10 @@ adminRoutes.put('/settings', async (c) => {
     rereg_pending_count_limit: pickNum('rereg_pending_count_limit', d.rereg_pending_count_limit),
     rereg_spread_max: pickNum('rereg_spread_max', d.rereg_spread_max),
     rereg_spread_min: pickNum('rereg_spread_min', d.rereg_spread_min),
+    weekly_off_days:
+      rawBody.weekly_off_days !== undefined
+        ? parseWeeklyOffDays(String(rawBody.weekly_off_days)).join(',')
+        : oldSettings.weekly_off_days,
   };
 
   await c.env.DB.prepare(
@@ -977,8 +984,8 @@ adminRoutes.put('/settings', async (c) => {
        selfie_retention_days, one_punch_per_day, lookalike_margin,
        min_face_det_score, min_face_size_px, min_brightness, max_blur,
        audit_sample_pct, rereg_avg_dist_limit, rereg_pending_count_limit,
-       rereg_spread_max, rereg_spread_min, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       rereg_spread_max, rereg_spread_min, weekly_off_days, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        match_threshold = excluded.match_threshold,
        min_gps_accuracy_m = excluded.min_gps_accuracy_m,
@@ -995,6 +1002,7 @@ adminRoutes.put('/settings', async (c) => {
        rereg_pending_count_limit = excluded.rereg_pending_count_limit,
        rereg_spread_max = excluded.rereg_spread_max,
        rereg_spread_min = excluded.rereg_spread_min,
+       weekly_off_days = excluded.weekly_off_days,
        updated_at = excluded.updated_at`
   )
     .bind(
@@ -1014,6 +1022,7 @@ adminRoutes.put('/settings', async (c) => {
       merged.rereg_pending_count_limit,
       merged.rereg_spread_max,
       merged.rereg_spread_min,
+      merged.weekly_off_days,
       now
     )
     .run();
@@ -1759,7 +1768,7 @@ adminRoutes.get('/dashboard', async (c) => {
   const rawMonth = (c.req.query('month') || '').trim();
   const targetMonth = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : today.slice(0, 7);
 
-  const [employeesRes, punchesRes] = await Promise.all([
+  const [employeesRes, punchesRes, settings] = await Promise.all([
     c.env.DB.prepare(
       `SELECT e.id, e.emp_code, e.name, e.phone, s.name as shift_name, s.start_time as shift_start
        FROM employees e
@@ -1784,8 +1793,11 @@ adminRoutes.get('/dashboard', async (c) => {
     )
       .bind(tenantId)
       .all<Pick<Punch, 'id' | 'employee_id' | 'type' | 'effective_time' | 'status' | 'reason' | 'flags'>>(),
+    getTenantSettings(c.env.DB, tenantId),
   ]);
 
+  const weeklyOffDays = parseWeeklyOffDays(settings.weekly_off_days);
+  const isWeeklyOffToday = isWeeklyOffDate(today, settings.weekly_off_days);
   const activeEmployees = employeesRes.results;
   const activeIds = new Set(activeEmployees.map((e) => e.id));
 
@@ -1808,7 +1820,7 @@ adminRoutes.get('/dashboard', async (c) => {
     empMap.set(p.employee_id, list);
   }
 
-  // Today's breakdown: Already In vs Not In Yet / Absent Today
+  // Today's breakdown: Already In vs Not In Yet / Weekly Off / Absent Today
   const todayMap = byDateEmp.get(today) ?? emptyDayMap;
   const alreadyInEmployees: Array<{
     employee_id: string;
@@ -1819,6 +1831,7 @@ adminRoutes.get('/dashboard', async (c) => {
     out_time: string | null;
     currently_in: boolean;
     late: boolean;
+    weekly_off: boolean;
   }> = [];
   const notInYetEmployees: Array<{
     employee_id: string;
@@ -1827,7 +1840,7 @@ adminRoutes.get('/dashboard', async (c) => {
     phone: string;
     shift_name: string | null;
     shift_start: string | null;
-    status_today: 'absent' | 'pending_review' | 'rejected_attempt';
+    status_today: 'absent' | 'weekly_off' | 'pending_review' | 'rejected_attempt';
     last_attempt_reason: string | null;
   }> = [];
 
@@ -1835,6 +1848,7 @@ adminRoutes.get('/dashboard', async (c) => {
   let punchedOutCount = 0;
   let lateTodayCount = 0;
   let pendingTodayCount = 0;
+  let weeklyOffTodayCount = 0;
 
   for (const emp of activeEmployees) {
     const list = todayMap.get(emp.id) ?? [];
@@ -1863,6 +1877,15 @@ adminRoutes.get('/dashboard', async (c) => {
       );
       if (isLate) lateTodayCount++;
 
+      const workedWeeklyOff =
+        isWeeklyOffToday ||
+        acceptedIns.some((p) =>
+          (p.flags ?? '')
+            .split(',')
+            .map((s) => s.trim())
+            .includes('weekly_off')
+        );
+
       alreadyInEmployees.push({
         employee_id: emp.id,
         emp_code: emp.emp_code,
@@ -1875,15 +1898,19 @@ adminRoutes.get('/dashboard', async (c) => {
             : null,
         currently_in: isCurrentlyIn,
         late: isLate,
+        weekly_off: workedWeeklyOff,
       });
     } else {
-      const statusToday: 'absent' | 'pending_review' | 'rejected_attempt' =
+      const statusToday: 'absent' | 'weekly_off' | 'pending_review' | 'rejected_attempt' =
         pendingIns.length > 0
           ? 'pending_review'
           : rejectedIns.length > 0
             ? 'rejected_attempt'
-            : 'absent';
+            : isWeeklyOffToday
+              ? 'weekly_off'
+              : 'absent';
       if (statusToday === 'pending_review') pendingTodayCount++;
+      if (statusToday === 'weekly_off') weeklyOffTodayCount++;
       const lastAttempt =
         pendingIns[pendingIns.length - 1] ?? rejectedIns[rejectedIns.length - 1] ?? null;
 
@@ -1902,6 +1929,7 @@ adminRoutes.get('/dashboard', async (c) => {
 
   const summarizeDay = (dateStr: string) => {
     const empMap = byDateEmp.get(dateStr) ?? emptyDayMap;
+    const isOff = isWeeklyOffDate(dateStr, settings.weekly_off_days);
     let present = 0;
     let late = 0;
     let pending = 0;
@@ -1924,9 +1952,12 @@ adminRoutes.get('/dashboard', async (c) => {
         pending++;
       }
     }
+    const unpunched = Math.max(0, activeEmployees.length - present - pending);
     return {
+      is_weekly_off: isOff,
       present_count: present,
-      absent_count: Math.max(0, activeEmployees.length - present - pending),
+      absent_count: isOff ? 0 : unpunched,
+      weekly_off_count: isOff ? unpunched : 0,
       late_count: late,
       pending_count: pending,
     };
@@ -1937,8 +1968,10 @@ adminRoutes.get('/dashboard', async (c) => {
   const last5Days: Array<{
     date: string;
     label: string;
+    is_weekly_off: boolean;
     present_count: number;
     absent_count: number;
+    weekly_off_count: number;
     late_count: number;
     pending_count: number;
   }> = [];
@@ -1963,8 +1996,10 @@ adminRoutes.get('/dashboard', async (c) => {
     day: number;
     date: string;
     is_future: boolean;
+    is_weekly_off: boolean;
     present_count: number;
     absent_count: number;
+    weekly_off_count: number;
     late_count: number;
     pending_count: number;
   }> = [];
@@ -1972,13 +2007,16 @@ adminRoutes.get('/dashboard', async (c) => {
   for (let day = 1; day <= daysInMonth; day++) {
     const dateStr = `${my}-${String(mm).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     const isFuture = dateStr > today;
+    const isOff = isWeeklyOffDate(dateStr, settings.weekly_off_days);
     if (isFuture) {
       monthlyDaily.push({
         day,
         date: dateStr,
         is_future: true,
+        is_weekly_off: isOff,
         present_count: 0,
         absent_count: 0,
+        weekly_off_count: 0,
         late_count: 0,
         pending_count: 0,
       });
@@ -1992,12 +2030,16 @@ adminRoutes.get('/dashboard', async (c) => {
     }
   }
 
-  const elapsedDates = monthlyDaily.filter((d) => !d.is_future).map((d) => d.date);
+  const workingElapsedCount = monthlyDaily.filter((d) => !d.is_future && !d.is_weekly_off).length;
   const monthlyEmployees = activeEmployees.map((emp) => {
     let presentDays = 0;
     let lateDays = 0;
     let absentDays = 0;
-    const byDay: Record<string, 'present' | 'late' | 'pending' | 'absent' | 'future'> = {};
+    let weeklyOffWorkedDays = 0;
+    const byDay: Record<
+      string,
+      'present' | 'late' | 'pending' | 'absent' | 'weekly_off' | 'weekly_off_work' | 'future'
+    > = {};
 
     for (const d of monthlyDaily) {
       if (d.is_future) {
@@ -2014,7 +2056,10 @@ adminRoutes.get('/dashboard', async (c) => {
             .map((s) => s.trim())
             .includes('late')
         );
-        if (isLate) {
+        if (d.is_weekly_off) {
+          weeklyOffWorkedDays++;
+          byDay[String(d.day)] = 'weekly_off_work';
+        } else if (isLate) {
           lateDays++;
           byDay[String(d.day)] = 'late';
         } else {
@@ -2022,6 +2067,8 @@ adminRoutes.get('/dashboard', async (c) => {
         }
       } else if (list.some((p) => p.type === 'in' && p.status === 'pending')) {
         byDay[String(d.day)] = 'pending';
+      } else if (d.is_weekly_off) {
+        byDay[String(d.day)] = 'weekly_off';
       } else {
         absentDays++;
         byDay[String(d.day)] = 'absent';
@@ -2029,7 +2076,11 @@ adminRoutes.get('/dashboard', async (c) => {
     }
 
     const attendancePct =
-      elapsedDates.length > 0 ? Math.round((presentDays / elapsedDates.length) * 100) : 0;
+      workingElapsedCount > 0
+        ? Math.min(100, Math.round((presentDays / workingElapsedCount) * 100))
+        : presentDays > 0
+          ? 100
+          : 0;
 
     return {
       employee_id: emp.id,
@@ -2038,6 +2089,7 @@ adminRoutes.get('/dashboard', async (c) => {
       present_days: presentDays,
       absent_days: absentDays,
       late_days: lateDays,
+      weekly_off_worked_days: weeklyOffWorkedDays,
       attendance_pct: attendancePct,
       by_day: byDay,
     };
@@ -2047,13 +2099,18 @@ adminRoutes.get('/dashboard', async (c) => {
     today,
     month: targetMonth,
     timezone: tz,
+    is_weekly_off_today: isWeeklyOffToday,
+    weekly_off_days: weeklyOffDays,
     summary: {
       total_employees: activeEmployees.length,
       punched_in_today: alreadyInEmployees.length,
       currently_in: currentlyInCount,
       punched_out_today: punchedOutCount,
       not_punched_in_today: notInYetEmployees.length,
-      absent_today_count: notInYetEmployees.filter((e) => e.status_today !== 'pending_review').length,
+      absent_today_count: notInYetEmployees.filter(
+        (e) => e.status_today === 'absent' || e.status_today === 'rejected_attempt'
+      ).length,
+      weekly_off_today_count: weeklyOffTodayCount,
       pending_today_count: pendingTodayCount,
       pending_review_total: pendingReviewTotal,
       late_today: lateTodayCount,
