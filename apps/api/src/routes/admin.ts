@@ -1,6 +1,16 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { formatMonthLabel, getLocalParts, toCsv, type Punch } from '@attendance/shared';
+import {
+  formatDateDDMMYYYY,
+  formatDateTimeDDMMYYYY12Hr,
+  formatDurationMs,
+  formatMonthLabel,
+  formatTime12Hour,
+  getLocalParts,
+  pairAttendanceSessions,
+  toCsv,
+  type Punch,
+} from '@attendance/shared';
 import type { AppEnv } from '../types.js';
 import { hashSecret, signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
@@ -1331,6 +1341,7 @@ adminRoutes.get('/reports', async (c) => {
       pending_count: number;
       rejected_count: number;
       manual_count: number;
+      total_duration_ms: number;
     }
   >();
 
@@ -1347,6 +1358,7 @@ adminRoutes.get('/reports', async (c) => {
       pending_count: 0,
       rejected_count: 0,
       manual_count: 0,
+      total_duration_ms: 0,
     });
   }
 
@@ -1374,6 +1386,20 @@ adminRoutes.get('/reports', async (c) => {
     if (flags.includes('manual') || p.source === 'admin') entry.manual_count++;
   }
 
+  const empMap = new Map(employeesRes.results.map((e) => [e.id, e]));
+  const { sessions: pairedSessions, exceptions: rawExceptions } = pairAttendanceSessions(
+    filteredPunches,
+    session.timezone,
+    'asc'
+  );
+
+  for (const s of pairedSessions) {
+    if (s.durationMs !== null) {
+      const entry = summaryMap.get(s.employeeId);
+      if (entry) entry.total_duration_ms += s.durationMs;
+    }
+  }
+
   const summary = Array.from(summaryMap.values()).map((s) => ({
     employee_id: s.employee_id,
     emp_code: s.emp_code,
@@ -1381,6 +1407,7 @@ adminRoutes.get('/reports', async (c) => {
     present_days: s.present_days.size,
     in_count: s.in_count,
     out_count: s.out_count,
+    total_duration: s.total_duration_ms > 0 ? formatDurationMs(s.total_duration_ms) : '0h 00m',
     late_count: s.late_count,
     missed_out_count: s.missed_out_count,
     pending_count: s.pending_count,
@@ -1388,10 +1415,58 @@ adminRoutes.get('/reports', async (c) => {
     manual_count: s.manual_count,
   }));
 
-  const empMap = new Map(employeesRes.results.map((e) => [e.id, e]));
+  const formatNewDev = (p: (typeof filteredPunches)[number] | null) =>
+    p ? (p.new_device === 1 ? 'Yes' : 'No') : '—';
+
+  const sessions = pairedSessions.map((s) => {
+    const emp = empMap.get(s.employeeId);
+    return {
+      session_id: s.sessionId,
+      emp_code: emp?.emp_code ?? '',
+      employee_name: emp?.name ?? '',
+      date: s.dateStr,
+      in_time: s.inTimeLabel,
+      out_time: s.outTimeLabel,
+      duration: s.durationLabel,
+      duration_minutes: s.durationMs !== null ? Math.round(s.durationMs / 60_000) : null,
+      status: s.outPunch && s.inPunch ? 'completed' : 'open',
+      in_location: s.inPunch?.location_name ?? '—',
+      out_location: s.outPunch?.location_name ?? '—',
+      in_distance_m: s.inPunch?.distance_m ?? null,
+      out_distance_m: s.outPunch?.distance_m ?? null,
+      in_match_score: s.inPunch?.match_score ?? null,
+      out_match_score: s.outPunch?.match_score ?? null,
+      in_new_device: formatNewDev(s.inPunch),
+      out_new_device: formatNewDev(s.outPunch),
+      manual_entry: s.isManual ? 'Yes' : 'No',
+      flags: s.flags.join(', '),
+    };
+  });
+
+  const exceptions = rawExceptions.map((p) => {
+    const emp = empMap.get(p.employee_id);
+    const isManual =
+      p.source === 'admin' || (p.flags ?? '').split(',').includes('manual') ? 'Yes' : 'No';
+    return {
+      id: p.id,
+      emp_code: emp?.emp_code ?? '',
+      employee_name: emp?.name ?? '',
+      date: formatDateDDMMYYYY(p.effective_time, session.timezone),
+      time: formatTime12Hour(p.effective_time, session.timezone),
+      type: p.type,
+      status: p.status,
+      reason: p.reason ?? '',
+      location_name: p.location_name ?? '—',
+      distance_m: p.distance_m ?? null,
+      match_score: p.match_score ?? null,
+      new_device: p.new_device === 1 ? 'Yes' : 'No',
+      manual_entry: isManual,
+      flags: p.flags ?? '',
+    };
+  });
+
   const detailedPunches = filteredPunches.map((p) => {
     const emp = empMap.get(p.employee_id);
-    const local = getLocalParts(p.effective_time, session.timezone);
     const isManual =
       p.source === 'admin' || (p.flags ?? '').split(',').includes('manual') ? 'Yes' : 'No';
     return {
@@ -1399,8 +1474,10 @@ adminRoutes.get('/reports', async (c) => {
       emp_code: emp?.emp_code ?? '',
       employee_name: emp?.name ?? '',
       type: p.type,
-      effective_local: `${local.dateStr} ${local.timeStr}`,
-      server_time: p.server_time,
+      date: formatDateDDMMYYYY(p.effective_time, session.timezone),
+      time: formatTime12Hour(p.effective_time, session.timezone),
+      effective_local: formatDateTimeDDMMYYYY12Hr(p.effective_time, session.timezone),
+      server_time: formatDateTimeDDMMYYYY12Hr(p.server_time, session.timezone),
       status: p.status,
       source: p.source,
       manual_entry: isManual,
@@ -1416,39 +1493,68 @@ adminRoutes.get('/reports', async (c) => {
   const periodLabel = date || formatMonthLabel(targetMonth);
 
   if (format === 'csv') {
+    const csvRows = [
+      ...sessions.map((s) => [
+        s.emp_code,
+        s.employee_name,
+        s.date,
+        s.in_time,
+        s.out_time,
+        s.duration,
+        s.status,
+        s.in_location,
+        s.out_location,
+        s.in_distance_m ?? '',
+        s.out_distance_m ?? '',
+        s.in_match_score ?? '',
+        s.out_match_score ?? '',
+        s.in_new_device,
+        s.out_new_device,
+        s.manual_entry,
+        s.flags,
+      ]),
+      ...exceptions.map((ex) => [
+        ex.emp_code,
+        ex.employee_name,
+        ex.date,
+        ex.type === 'in' ? ex.time : '—',
+        ex.type === 'out' ? ex.time : '—',
+        '—',
+        ex.status,
+        ex.type === 'in' ? ex.location_name : '—',
+        ex.type === 'out' ? ex.location_name : '—',
+        ex.type === 'in' ? (ex.distance_m ?? '') : '',
+        ex.type === 'out' ? (ex.distance_m ?? '') : '',
+        ex.type === 'in' ? (ex.match_score ?? '') : '',
+        ex.type === 'out' ? (ex.match_score ?? '') : '',
+        ex.type === 'in' ? ex.new_device : '—',
+        ex.type === 'out' ? ex.new_device : '—',
+        ex.manual_entry,
+        [ex.flags, ex.reason].filter(Boolean).join(' · '),
+      ]),
+    ];
+
     const csv = toCsv(
       [
         'Employee Code',
         'Employee Name',
-        'Type',
-        'Effective Time (Local)',
-        'Server Time (UTC)',
+        'Date (DD-MM-YYYY)',
+        'In Time',
+        'Out Time',
+        'Duration',
         'Status',
-        'Source',
+        'In Location',
+        'Out Location',
+        'In Distance (m)',
+        'Out Distance (m)',
+        'In Match Score',
+        'Out Match Score',
+        'In New Device',
+        'Out New Device',
         'Manual Entry',
-        'Flags',
-        'Location',
-        'Distance (m)',
-        'Match Score',
-        'New Device',
-        'Reason',
+        'Flags / Reason',
       ],
-      detailedPunches.map((p) => [
-        p.emp_code,
-        p.employee_name,
-        p.type,
-        p.effective_local,
-        p.server_time,
-        p.status,
-        p.source,
-        p.manual_entry,
-        p.flags,
-        p.location_name,
-        p.distance_m ?? '',
-        p.match_score ?? '',
-        p.new_device,
-        p.reason,
-      ])
+      csvRows
     );
 
     return new Response(csv, {
@@ -1464,6 +1570,8 @@ adminRoutes.get('/reports', async (c) => {
     period_label: periodLabel,
     timezone: session.timezone,
     summary,
+    sessions,
+    exceptions,
     punches: detailedPunches,
     shared_devices: sharedDevicesRes.results,
   });

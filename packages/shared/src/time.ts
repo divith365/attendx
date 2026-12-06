@@ -135,6 +135,50 @@ export function formatDisplayTime(
   }).format(new Date(utcIso));
 }
 
+export function formatIsoDateToDDMMYYYY(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-');
+  if (!y || !m || !d) return dateStr;
+  return `${d}-${m}-${y}`;
+}
+
+export function formatDateDDMMYYYY(
+  utcIso: string | null | undefined,
+  timeZone = DEFAULT_TIMEZONE
+): string {
+  if (!utcIso) return '—';
+  const parts = getLocalParts(utcIso, timeZone);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(parts.day)}-${pad(parts.month)}-${parts.year}`;
+}
+
+export function formatTime12Hour(
+  utcIso: string | null | undefined,
+  timeZone = DEFAULT_TIMEZONE
+): string {
+  if (!utcIso) return '—';
+  const parts = getLocalParts(utcIso, timeZone);
+  const period = parts.hour >= 12 ? 'PM' : 'AM';
+  const hour12 = parts.hour % 12 === 0 ? 12 : parts.hour % 12;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(hour12)}:${pad(parts.minute)} ${period}`;
+}
+
+export function formatDateTimeDDMMYYYY12Hr(
+  utcIso: string | null | undefined,
+  timeZone = DEFAULT_TIMEZONE
+): string {
+  if (!utcIso) return '—';
+  return `${formatDateDDMMYYYY(utcIso, timeZone)} ${formatTime12Hour(utcIso, timeZone)}`;
+}
+
+export function formatDurationMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '—';
+  const totalMinutes = Math.round(ms / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+}
+
 export interface ShiftBounds {
   shiftStartUtcMs: number;
   shiftEndUtcMs: number;

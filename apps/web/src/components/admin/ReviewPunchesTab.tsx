@@ -3,9 +3,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Clock, Image as ImageIcon, Plus, Smartphone, Trash2, X } from 'lucide-react';
 import {
-  formatDisplayDateTime,
+  formatDateDDMMYYYY,
+  formatDateTimeDDMMYYYY12Hr,
+  formatTime12Hour,
   getLocalParts,
   localDateTimeToUtcIso,
+  pairAttendanceSessions,
   type Employee,
   type Location,
   type Punch,
@@ -32,6 +35,7 @@ export function ReviewPunchesTab({
   onClearPreselect?: () => void;
 }) {
   const [punches, setPunches] = useState<AdminPunch[]>([]);
+  const [viewMode, setViewMode] = useState<'sessions' | 'raw'>('sessions');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('');
   const [newDeviceOnly, setNewDeviceOnly] = useState(false);
@@ -150,7 +154,7 @@ export function ReviewPunchesTab({
 
   const handleDeletePunch = async (punch: AdminPunch) => {
     const reason = window.prompt(
-      `Delete ${punch.type.toUpperCase()} punch for ${punch.employee_name} (${formatDisplayDateTime(
+      `Delete ${punch.type.toUpperCase()} punch for ${punch.employee_name} (${formatDateTimeDDMMYYYY12Hr(
         punch.effective_time,
         timezone
       )})?\nEnter reason (optional):`,
@@ -169,7 +173,44 @@ export function ReviewPunchesTab({
     }
   };
 
+  const openEditModal = (punch: AdminPunch) => {
+    const parts = getLocalParts(punch.effective_time, timezone);
+    setEditingPunch(punch);
+    setEditDate(parts.dateStr);
+    setEditTime(parts.timeStr);
+    setEditReason('');
+  };
+
+  const renderPunchActions = (p: AdminPunch, labelPrefix = '') => (
+    <div className="inline-flex items-center gap-1">
+      {p.selfie_url && (
+        <button
+          onClick={() => setViewingPhotoPunch(p)}
+          className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-200"
+          title={`View ${labelPrefix}selfie vs registered photo`}
+        >
+          <ImageIcon className="h-3 w-3" /> {labelPrefix ? `${labelPrefix}Selfie` : 'Selfie'}
+        </button>
+      )}
+      <button
+        onClick={() => openEditModal(p)}
+        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+        title={`Edit ${labelPrefix}time`}
+      >
+        <Clock className="h-3 w-3" /> {labelPrefix ? `${labelPrefix}Edit` : 'Edit Time'}
+      </button>
+      <button
+        onClick={() => handleDeletePunch(p)}
+        className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-1.5 py-0.5 text-[10px] font-medium text-red-700 hover:bg-red-100"
+        title={`Delete ${labelPrefix}punch`}
+      >
+        <Trash2 className="h-3 w-3" /> {labelPrefix ? `${labelPrefix}Del` : 'Delete'}
+      </button>
+    </div>
+  );
+
   const pendingQueue = punches.filter((p) => p.status === 'pending');
+  const { sessions, exceptions } = pairAttendanceSessions(punches, timezone, 'desc');
 
   return (
     <div className="space-y-6">
@@ -197,7 +238,7 @@ export function ReviewPunchesTab({
                       <span className="font-mono text-xs text-slate-500">({p.emp_code})</span>
                     </p>
                     <p className="text-xs text-slate-500">
-                      {p.type.toUpperCase()} &middot; {formatDisplayDateTime(p.effective_time, timezone)}
+                      {p.type.toUpperCase()} &middot; {formatDateTimeDDMMYYYY12Hr(p.effective_time, timezone)}
                     </p>
                     <p className="mt-1 text-xs text-slate-600">
                       Score: <strong>{p.match_score ?? '—'}</strong> &middot; Dist:{' '}
@@ -263,9 +304,33 @@ export function ReviewPunchesTab({
         </section>
       )}
 
-      <section className="rounded-2xl bg-white p-4 shadow-sm">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <section className="space-y-4 rounded-2xl bg-white p-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setViewMode('sessions')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  viewMode === 'sessions'
+                    ? 'bg-white text-blue-600 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Sessions View
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('raw')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  viewMode === 'raw'
+                    ? 'bg-white text-blue-600 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                All Raw Punches
+              </button>
+            </div>
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
@@ -306,125 +371,301 @@ export function ReviewPunchesTab({
           </button>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
-              <tr>
-                <th className="px-3 py-2.5">Employee</th>
-                <th className="px-3 py-2.5">Type</th>
-                <th className="px-3 py-2.5">Effective Time</th>
-                <th className="px-3 py-2.5">Status / Reason</th>
-                <th className="px-3 py-2.5">Location / Score</th>
-                <th className="px-3 py-2.5">Badges</th>
-                <th className="px-3 py-2.5 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {punches.map((p) => (
-                <tr key={p.id} className="hover:bg-slate-50">
-                  <td className="px-3 py-2.5 font-semibold text-slate-900">
-                    {p.employee_name}
-                    <div className="font-mono text-[11px] font-normal text-slate-500">
-                      {p.emp_code}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2.5 font-bold uppercase">{p.type}</td>
-                  <td className="px-3 py-2.5">
-                    <div>{formatDisplayDateTime(p.effective_time, timezone)}</div>
-                    {p.effective_time !== p.server_time && (
-                      <div className="text-[11px] text-slate-400">
-                        Server: {formatDisplayDateTime(p.server_time, timezone)}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <span
-                      className={`inline-block rounded-full px-2 py-0.5 font-semibold capitalize ${
-                        p.status === 'accepted'
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : p.status === 'pending'
-                            ? 'bg-amber-50 text-amber-700'
-                            : 'bg-red-50 text-red-700'
-                      }`}
-                    >
-                      {p.status}
-                    </span>
-                    {p.reason && <div className="mt-0.5 text-slate-500">{p.reason}</div>}
-                  </td>
-                  <td className="px-3 py-2.5 text-slate-600">
-                    <div>{p.location_name || '—'}</div>
-                    <div className="text-[11px] text-slate-400">
-                      {p.distance_m !== null ? `${p.distance_m}m` : '—'} &middot; score{' '}
-                      {p.match_score ?? '—'}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <div className="flex flex-wrap gap-1">
-                      {p.new_device === 1 && (
-                        <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-700">
-                          New device
-                        </span>
-                      )}
-                      {p.source === 'admin' && (
-                        <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
-                          Admin
-                        </span>
-                      )}
-                      {p.flags &&
-                        p.flags.split(',').map((f) => (
+        {viewMode === 'sessions' ? (
+          <div className="space-y-5">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
+                  <tr>
+                    <th className="px-2.5 py-2.5">Employee</th>
+                    <th className="px-2.5 py-2.5">Date</th>
+                    <th className="px-2.5 py-2.5">In Time</th>
+                    <th className="px-2.5 py-2.5">Out Time</th>
+                    <th className="px-2.5 py-2.5">Duration</th>
+                    <th className="px-2.5 py-2.5">In / Out Location</th>
+                    <th className="px-2.5 py-2.5">In Dist</th>
+                    <th className="px-2.5 py-2.5">Out Dist</th>
+                    <th className="px-2.5 py-2.5">In Score</th>
+                    <th className="px-2.5 py-2.5">Out Score</th>
+                    <th className="px-2.5 py-2.5">New Device</th>
+                    <th className="px-2.5 py-2.5">Flags</th>
+                    <th className="px-2.5 py-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sessions.map((s) => {
+                    const anchor = s.inPunch ?? s.outPunch!;
+                    const inNew = s.inPunch ? (s.inPunch.new_device === 1 ? 'Yes' : 'No') : '—';
+                    const outNew = s.outPunch ? (s.outPunch.new_device === 1 ? 'Yes' : 'No') : '—';
+                    return (
+                      <tr key={s.sessionId} className="hover:bg-slate-50">
+                        <td className="px-2.5 py-2.5 font-semibold text-slate-900">
+                          {anchor.employee_name}
+                          <div className="font-mono text-[11px] font-normal text-slate-500">
+                            {anchor.emp_code}
+                          </div>
+                        </td>
+                        <td className="px-2.5 py-2.5 whitespace-nowrap font-medium text-slate-700">
+                          {s.dateStr}
+                        </td>
+                        <td className="px-2.5 py-2.5 whitespace-nowrap font-semibold text-emerald-700">
+                          {s.inTimeLabel}
+                        </td>
+                        <td className="px-2.5 py-2.5 whitespace-nowrap font-semibold text-blue-700">
+                          {s.outTimeLabel}
+                        </td>
+                        <td className="px-2.5 py-2.5 whitespace-nowrap font-bold text-slate-900">
+                          {s.durationLabel}
+                        </td>
+                        <td className="px-2.5 py-2.5 text-slate-600">
+                          <div>In: {s.inPunch?.location_name || '—'}</div>
+                          <div className="text-[11px] text-slate-400">
+                            Out: {s.outPunch?.location_name || '—'}
+                          </div>
+                        </td>
+                        <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
+                          {s.inPunch?.distance_m !== null && s.inPunch?.distance_m !== undefined
+                            ? `${s.inPunch.distance_m}m`
+                            : '—'}
+                        </td>
+                        <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
+                          {s.outPunch?.distance_m !== null && s.outPunch?.distance_m !== undefined
+                            ? `${s.outPunch.distance_m}m`
+                            : '—'}
+                        </td>
+                        <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
+                          {s.inPunch?.match_score ?? '—'}
+                        </td>
+                        <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
+                          {s.outPunch?.match_score ?? '—'}
+                        </td>
+                        <td className="px-2.5 py-2.5 whitespace-nowrap">
                           <span
-                            key={f}
-                            className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700"
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              inNew === 'Yes' || outNew === 'Yes'
+                                ? 'bg-purple-100 text-purple-700'
+                                : 'bg-slate-100 text-slate-500'
+                            }`}
                           >
-                            {f}
+                            {inNew} / {outNew}
                           </span>
-                        ))}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2.5 text-right">
-                    <div className="inline-flex items-center gap-1.5">
-                      {p.selfie_url && (
-                        <button
-                          onClick={() => setViewingPhotoPunch(p)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-200"
-                          title="View punch selfie vs registered photo"
-                        >
-                          <ImageIcon className="h-3 w-3" /> Selfie
-                        </button>
-                      )}
-                      <button
-                        onClick={() => {
-                          const parts = getLocalParts(p.effective_time, timezone);
-                          setEditingPunch(p);
-                          setEditDate(parts.dateStr);
-                          setEditTime(parts.timeStr);
-                          setEditReason('');
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                      >
-                        <Clock className="h-3 w-3" /> Edit Time
-                      </button>
-                      <button
-                        onClick={() => handleDeletePunch(p)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100"
-                        title="Delete punch"
-                      >
-                        <Trash2 className="h-3 w-3" /> Delete
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {punches.length === 0 && (
+                        </td>
+                        <td className="px-2.5 py-2.5">
+                          <div className="flex flex-wrap gap-1">
+                            {s.flags.map((f) => (
+                              <span
+                                key={f}
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  f === 'admin'
+                                    ? 'bg-blue-100 text-blue-700'
+                                    : f === 'late'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : f === 'missed_out'
+                                        ? 'bg-red-100 text-red-700'
+                                        : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {f}
+                              </span>
+                            ))}
+                            {s.flags.length === 0 && <span className="text-slate-400">—</span>}
+                          </div>
+                        </td>
+                        <td className="px-2.5 py-2.5 text-right">
+                          <div className="flex flex-col items-end gap-1">
+                            {s.inPunch && renderPunchActions(s.inPunch, 'IN ')}
+                            {s.outPunch && renderPunchActions(s.outPunch, 'OUT ')}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {sessions.length === 0 && (
+                    <tr>
+                      <td colSpan={13} className="px-4 py-8 text-center text-slate-500">
+                        No paired attendance sessions match the current filters.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {exceptions.length > 0 && (
+              <div className="border-t border-slate-100 pt-4">
+                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-red-700">
+                  Rejected &amp; Pending Attempts ({exceptions.length})
+                </h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-100 bg-red-50/70 uppercase text-slate-600">
+                      <tr>
+                        <th className="px-2.5 py-2">Employee</th>
+                        <th className="px-2.5 py-2">Date</th>
+                        <th className="px-2.5 py-2">Time</th>
+                        <th className="px-2.5 py-2">Type</th>
+                        <th className="px-2.5 py-2">Status / Reason</th>
+                        <th className="px-2.5 py-2">Location</th>
+                        <th className="px-2.5 py-2">Dist</th>
+                        <th className="px-2.5 py-2">Score</th>
+                        <th className="px-2.5 py-2">New Device</th>
+                        <th className="px-2.5 py-2 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {exceptions.map((p) => (
+                        <tr key={p.id} className="hover:bg-slate-50">
+                          <td className="px-2.5 py-2 font-semibold text-slate-900">
+                            {p.employee_name}{' '}
+                            <span className="font-mono text-[11px] font-normal text-slate-500">
+                              ({p.emp_code})
+                            </span>
+                          </td>
+                          <td className="px-2.5 py-2 whitespace-nowrap">
+                            {formatDateDDMMYYYY(p.effective_time, timezone)}
+                          </td>
+                          <td className="px-2.5 py-2 whitespace-nowrap font-medium">
+                            {formatTime12Hour(p.effective_time, timezone)}
+                          </td>
+                          <td className="px-2.5 py-2 font-bold uppercase">{p.type}</td>
+                          <td className="px-2.5 py-2">
+                            <span
+                              className={`inline-block rounded-full px-2 py-0.5 font-semibold capitalize ${
+                                p.status === 'pending'
+                                  ? 'bg-amber-50 text-amber-700'
+                                  : 'bg-red-50 text-red-700'
+                              }`}
+                            >
+                              {p.status}
+                            </span>
+                            {p.reason && <div className="mt-0.5 text-slate-500">{p.reason}</div>}
+                          </td>
+                          <td className="px-2.5 py-2 text-slate-600">{p.location_name || '—'}</td>
+                          <td className="px-2.5 py-2 whitespace-nowrap text-slate-600">
+                            {p.distance_m !== null ? `${p.distance_m}m` : '—'}
+                          </td>
+                          <td className="px-2.5 py-2 whitespace-nowrap text-slate-600">
+                            {p.match_score ?? '—'}
+                          </td>
+                          <td className="px-2.5 py-2 whitespace-nowrap">
+                            {p.new_device === 1 ? (
+                              <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-700">
+                                Yes
+                              </span>
+                            ) : (
+                              'No'
+                            )}
+                          </td>
+                          <td className="px-2.5 py-2 text-right">{renderPunchActions(p)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                    No punches match the current filters.
-                  </td>
+                  <th className="px-2.5 py-2.5">Employee</th>
+                  <th className="px-2.5 py-2.5">Type</th>
+                  <th className="px-2.5 py-2.5">Date</th>
+                  <th className="px-2.5 py-2.5">Time</th>
+                  <th className="px-2.5 py-2.5">Status / Reason</th>
+                  <th className="px-2.5 py-2.5">Location</th>
+                  <th className="px-2.5 py-2.5">Dist</th>
+                  <th className="px-2.5 py-2.5">Score</th>
+                  <th className="px-2.5 py-2.5">New Device</th>
+                  <th className="px-2.5 py-2.5">Flags</th>
+                  <th className="px-2.5 py-2.5 text-right">Actions</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {punches.map((p) => (
+                  <tr key={p.id} className="hover:bg-slate-50">
+                    <td className="px-2.5 py-2.5 font-semibold text-slate-900">
+                      {p.employee_name}
+                      <div className="font-mono text-[11px] font-normal text-slate-500">
+                        {p.emp_code}
+                      </div>
+                    </td>
+                    <td className="px-2.5 py-2.5 font-bold uppercase">{p.type}</td>
+                    <td className="px-2.5 py-2.5 whitespace-nowrap">
+                      {formatDateDDMMYYYY(p.effective_time, timezone)}
+                    </td>
+                    <td className="px-2.5 py-2.5 whitespace-nowrap">
+                      <div>{formatTime12Hour(p.effective_time, timezone)}</div>
+                      {p.effective_time !== p.server_time && (
+                        <div className="text-[11px] text-slate-400">
+                          Server: {formatDateTimeDDMMYYYY12Hr(p.server_time, timezone)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-2.5 py-2.5">
+                      <span
+                        className={`inline-block rounded-full px-2 py-0.5 font-semibold capitalize ${
+                          p.status === 'accepted'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : p.status === 'pending'
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-red-50 text-red-700'
+                        }`}
+                      >
+                        {p.status}
+                      </span>
+                      {p.reason && <div className="mt-0.5 text-slate-500">{p.reason}</div>}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-slate-600">{p.location_name || '—'}</td>
+                    <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
+                      {p.distance_m !== null ? `${p.distance_m}m` : '—'}
+                    </td>
+                    <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
+                      {p.match_score ?? '—'}
+                    </td>
+                    <td className="px-2.5 py-2.5 whitespace-nowrap">
+                      {p.new_device === 1 ? (
+                        <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-700">
+                          Yes
+                        </span>
+                      ) : (
+                        'No'
+                      )}
+                    </td>
+                    <td className="px-2.5 py-2.5">
+                      <div className="flex flex-wrap gap-1">
+                        {p.source === 'admin' && (
+                          <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                            Admin
+                          </span>
+                        )}
+                        {p.flags &&
+                          p.flags.split(',').map((f) => (
+                            <span
+                              key={f}
+                              className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700"
+                            >
+                              {f}
+                            </span>
+                          ))}
+                      </div>
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right">{renderPunchActions(p)}</td>
+                  </tr>
+                ))}
+                {punches.length === 0 && (
+                  <tr>
+                    <td colSpan={11} className="px-4 py-8 text-center text-slate-500">
+                      No punches match the current filters.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {showManual && (
@@ -521,7 +762,7 @@ export function ReviewPunchesTab({
               Edit Effective Time &middot; {editingPunch.employee_name}
             </h3>
             <p className="text-xs text-slate-500">
-              Original server time ({formatDisplayDateTime(editingPunch.server_time, timezone)}) is
+              Original server time ({formatDateTimeDDMMYYYY12Hr(editingPunch.server_time, timezone)}) is
               preserved in audit history.
             </p>
             <div className="grid grid-cols-2 gap-2">
@@ -576,7 +817,7 @@ export function ReviewPunchesTab({
                 </h3>
                 <p className="text-xs text-slate-500">
                   {viewingPhotoPunch.type.toUpperCase()} &middot;{' '}
-                  {formatDisplayDateTime(viewingPhotoPunch.effective_time, timezone)} &middot;{' '}
+                  {formatDateTimeDDMMYYYY12Hr(viewingPhotoPunch.effective_time, timezone)} &middot;{' '}
                   {viewingPhotoPunch.location_name || '—'}
                 </p>
               </div>

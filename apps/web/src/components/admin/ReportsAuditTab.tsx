@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Download, FileSpreadsheet, FileText, Smartphone, Trash2 } from 'lucide-react';
 import {
-  formatDisplayDateTime,
+  formatDateTimeDDMMYYYY12Hr,
   formatMonthLabel,
   getLocalParts,
   MONTH_ABBR,
@@ -19,6 +19,7 @@ interface ReportRow {
   present_days: number;
   in_count: number;
   out_count: number;
+  total_duration: string;
   late_count: number;
   missed_out_count: number;
   pending_count: number;
@@ -26,22 +27,43 @@ interface ReportRow {
   manual_count: number;
 }
 
-interface ReportPunchRow {
+interface ReportSessionRow {
+  session_id: string;
+  emp_code: string;
+  employee_name: string;
+  date: string;
+  in_time: string;
+  out_time: string;
+  duration: string;
+  duration_minutes: number | null;
+  status: string;
+  in_location: string;
+  out_location: string;
+  in_distance_m: number | null;
+  out_distance_m: number | null;
+  in_match_score: number | null;
+  out_match_score: number | null;
+  in_new_device: string;
+  out_new_device: string;
+  manual_entry: string;
+  flags: string;
+}
+
+interface ReportExceptionRow {
   id: string;
   emp_code: string;
   employee_name: string;
+  date: string;
+  time: string;
   type: string;
-  effective_local: string;
-  server_time: string;
   status: string;
-  source: string;
-  manual_entry: string;
-  flags: string;
+  reason: string;
   location_name: string;
   distance_m: number | null;
   match_score: number | null;
   new_device: string;
-  reason: string;
+  manual_entry: string;
+  flags: string;
 }
 
 interface SharedDeviceRow {
@@ -61,7 +83,8 @@ export function ReportsAuditTab({
     getLocalParts(new Date().toISOString(), timezone).dateStr.slice(0, 7)
   );
   const [summary, setSummary] = useState<ReportRow[]>([]);
-  const [punches, setPunches] = useState<ReportPunchRow[]>([]);
+  const [sessions, setSessions] = useState<ReportSessionRow[]>([]);
+  const [exceptions, setExceptions] = useState<ReportExceptionRow[]>([]);
   const [sharedDevices, setSharedDevices] = useState<SharedDeviceRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<
     Array<AuditLog & { employee_name?: string; emp_code?: string }>
@@ -78,7 +101,8 @@ export function ReportsAuditTab({
     const [repRes, audRes] = await Promise.all([
       apiRequest<{
         summary: ReportRow[];
-        punches: ReportPunchRow[];
+        sessions: ReportSessionRow[];
+        exceptions: ReportExceptionRow[];
         shared_devices: SharedDeviceRow[];
       }>(`/api/admin/reports?month=${encodeURIComponent(month)}`),
       apiRequest<{ logs: Array<AuditLog & { employee_name?: string; emp_code?: string }> }>(
@@ -86,7 +110,8 @@ export function ReportsAuditTab({
       ),
     ]);
     setSummary(repRes.summary);
-    setPunches(repRes.punches || []);
+    setSessions(repRes.sessions || []);
+    setExceptions(repRes.exceptions || []);
     setSharedDevices(repRes.shared_devices);
     setAuditLogs(audRes.logs);
   }, [month]);
@@ -123,6 +148,7 @@ export function ReportsAuditTab({
         'Employee Name': r.name,
         Period: periodLabel,
         'Present Days': r.present_days,
+        'Total Duration': r.total_duration,
         'In Count': r.in_count,
         'Out Count': r.out_count,
         Late: r.late_count,
@@ -138,27 +164,53 @@ export function ReportsAuditTab({
       );
       XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
 
-      const punchSheetData = punches.map((p) => ({
-        'Emp Code': p.emp_code,
-        'Employee Name': p.employee_name,
-        Type: p.type.toUpperCase(),
-        'Effective Time': p.effective_local,
-        Status: p.status,
-        Source: p.source,
-        'Manual Entry': p.manual_entry,
-        Flags: p.flags,
-        Location: p.location_name,
-        'Distance (m)': p.distance_m ?? '',
-        'Match Score': p.match_score ?? '',
-        'New Device': p.new_device,
-        Reason: p.reason,
+      const sessionSheetData = sessions.map((s) => ({
+        'Emp Code': s.emp_code,
+        'Employee Name': s.employee_name,
+        Date: s.date,
+        'In Time': s.in_time,
+        'Out Time': s.out_time,
+        Duration: s.duration,
+        Status: s.status,
+        'In Location': s.in_location,
+        'Out Location': s.out_location,
+        'In Dist (m)': s.in_distance_m ?? '',
+        'Out Dist (m)': s.out_distance_m ?? '',
+        'In Match Score': s.in_match_score ?? '',
+        'Out Match Score': s.out_match_score ?? '',
+        'In New Device': s.in_new_device,
+        'Out New Device': s.out_new_device,
+        'Manual Entry': s.manual_entry,
+        Flags: s.flags,
       }));
-      const wsPunches = XLSX.utils.json_to_sheet(
-        punchSheetData.length > 0
-          ? punchSheetData
-          : [{ Info: `No punches recorded for ${periodLabel}` }]
+      const wsSessions = XLSX.utils.json_to_sheet(
+        sessionSheetData.length > 0
+          ? sessionSheetData
+          : [{ Info: `No punch sessions recorded for ${periodLabel}` }]
       );
-      XLSX.utils.book_append_sheet(wb, wsPunches, 'Punch Details');
+      XLSX.utils.book_append_sheet(wb, wsSessions, 'Punch Sessions');
+
+      const exceptionSheetData = exceptions.map((ex) => ({
+        'Emp Code': ex.emp_code,
+        'Employee Name': ex.employee_name,
+        Date: ex.date,
+        Time: ex.time,
+        Type: ex.type.toUpperCase(),
+        Status: ex.status,
+        Reason: ex.reason,
+        Location: ex.location_name,
+        'Distance (m)': ex.distance_m ?? '',
+        'Match Score': ex.match_score ?? '',
+        'New Device': ex.new_device,
+        'Manual Entry': ex.manual_entry,
+        Flags: ex.flags,
+      }));
+      const wsExceptions = XLSX.utils.json_to_sheet(
+        exceptionSheetData.length > 0
+          ? exceptionSheetData
+          : [{ Info: `No pending or rejected punches for ${periodLabel}` }]
+      );
+      XLSX.utils.book_append_sheet(wb, wsExceptions, 'Rejected & Pending');
 
       XLSX.writeFile(wb, `attendance-${periodLabel}.xlsx`);
     } finally {
@@ -178,7 +230,14 @@ export function ReportsAuditTab({
       doc.setFontSize(14);
       doc.text(`${tenantName} — Attendance Report (${periodLabel})`, 40, 40);
       doc.setFontSize(9);
-      doc.text(`Timezone: ${timezone} | Generated: ${formatDisplayDateTime(new Date().toISOString(), timezone)}`, 40, 56);
+      doc.text(
+        `Timezone: ${timezone} | Generated: ${formatDateTimeDDMMYYYY12Hr(
+          new Date().toISOString(),
+          timezone
+        )}`,
+        40,
+        56
+      );
 
       autoTable(doc, {
         startY: 70,
@@ -186,7 +245,8 @@ export function ReportsAuditTab({
         head: [[
           'Code',
           'Employee',
-          'Present Days',
+          'Days',
+          'Total Duration',
           'In / Out',
           'Late',
           'Missed Out',
@@ -198,6 +258,7 @@ export function ReportsAuditTab({
           r.emp_code,
           r.name,
           String(r.present_days),
+          r.total_duration,
           `${r.in_count} / ${r.out_count}`,
           String(r.late_count),
           String(r.missed_out_count),
@@ -209,37 +270,84 @@ export function ReportsAuditTab({
         headStyles: { fillColor: [37, 99, 235] },
       });
 
-      const finalY =
+      const getFinalY = () =>
         (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 140;
 
-      if (punches.length > 0) {
+      if (sessions.length > 0) {
+        const y = getFinalY();
         doc.setFontSize(11);
-        doc.text(`Detailed Punches (${periodLabel})`, 40, finalY + 24);
+        doc.text(`Punch Sessions (${periodLabel})`, 40, y + 24);
         autoTable(doc, {
-          startY: finalY + 32,
+          startY: y + 32,
           margin: { bottom: 52 },
           head: [[
             'Code',
             'Employee',
-            'Type',
+            'Date',
+            'In Time',
+            'Out Time',
+            'Duration',
+            'In Loc / Out Loc',
+            'Dist (In/Out)',
+            'Score (In/Out)',
+            'New Dev',
+            'Flags',
+          ]],
+          body: sessions.map((s) => [
+            s.emp_code,
+            s.employee_name,
+            s.date,
+            s.in_time,
+            s.out_time,
+            s.duration,
+            `${s.in_location} / ${s.out_location}`,
+            `${s.in_distance_m !== null ? `${s.in_distance_m}m` : '—'} / ${
+              s.out_distance_m !== null ? `${s.out_distance_m}m` : '—'
+            }`,
+            `${s.in_match_score ?? '—'} / ${s.out_match_score ?? '—'}`,
+            `${s.in_new_device} / ${s.out_new_device}`,
+            s.flags || '—',
+          ]),
+          styles: { fontSize: 7 },
+          headStyles: { fillColor: [15, 23, 42] },
+        });
+      }
+
+      if (exceptions.length > 0) {
+        const y = getFinalY();
+        doc.setFontSize(11);
+        doc.text(`Rejected & Pending Punches (${periodLabel})`, 40, y + 24);
+        autoTable(doc, {
+          startY: y + 32,
+          margin: { bottom: 52 },
+          head: [[
+            'Code',
+            'Employee',
+            'Date',
             'Time',
+            'Type',
             'Status',
             'Location',
-            'Manual',
-            'Flags / Reason',
+            'Dist (m)',
+            'Score',
+            'New Dev',
+            'Reason / Flags',
           ]],
-          body: punches.map((p) => [
-            p.emp_code,
-            p.employee_name,
-            p.type.toUpperCase(),
-            p.effective_local,
-            p.status,
-            p.location_name || '—',
-            p.manual_entry,
-            [p.flags, p.reason].filter(Boolean).join(' · ') || '—',
+          body: exceptions.map((ex) => [
+            ex.emp_code,
+            ex.employee_name,
+            ex.date,
+            ex.time,
+            ex.type.toUpperCase(),
+            ex.status,
+            ex.location_name || '—',
+            ex.distance_m !== null ? `${ex.distance_m}m` : '—',
+            ex.match_score !== null ? String(ex.match_score) : '—',
+            ex.new_device,
+            [ex.reason, ex.flags].filter(Boolean).join(' · ') || '—',
           ]),
-          styles: { fontSize: 7.5 },
-          headStyles: { fillColor: [15, 23, 42] },
+          styles: { fontSize: 7 },
+          headStyles: { fillColor: [185, 28, 28] },
         });
       }
 
@@ -330,10 +438,12 @@ export function ReportsAuditTab({
               <tr>
                 <th className="px-3 py-2.5">Employee</th>
                 <th className="px-3 py-2.5">Present Days</th>
+                <th className="px-3 py-2.5">Total Duration</th>
                 <th className="px-3 py-2.5">In / Out</th>
                 <th className="px-3 py-2.5">Late</th>
                 <th className="px-3 py-2.5">Missed Out</th>
                 <th className="px-3 py-2.5">Pending</th>
+                <th className="px-3 py-2.5">Rejected</th>
                 <th className="px-3 py-2.5">Manual</th>
               </tr>
             </thead>
@@ -347,18 +457,20 @@ export function ReportsAuditTab({
                     </span>
                   </td>
                   <td className="px-3 py-2.5 font-bold">{r.present_days}</td>
+                  <td className="px-3 py-2.5 font-semibold text-slate-800">{r.total_duration}</td>
                   <td className="px-3 py-2.5">
                     {r.in_count} / {r.out_count}
                   </td>
                   <td className="px-3 py-2.5 text-amber-700">{r.late_count}</td>
                   <td className="px-3 py-2.5 text-red-700">{r.missed_out_count}</td>
                   <td className="px-3 py-2.5">{r.pending_count}</td>
+                  <td className="px-3 py-2.5 text-red-600">{r.rejected_count}</td>
                   <td className="px-3 py-2.5 text-blue-700">{r.manual_count}</td>
                 </tr>
               ))}
               {summary.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
+                  <td colSpan={9} className="px-3 py-6 text-center text-slate-500">
                     No attendance records for {periodLabel}.
                   </td>
                 </tr>
@@ -423,7 +535,7 @@ export function ReportsAuditTab({
               {auditLogs.map((log) => (
                 <tr key={log.id}>
                   <td className="px-3 py-2 whitespace-nowrap text-slate-600">
-                    {formatDisplayDateTime(log.created_at, timezone)}
+                    {formatDateTimeDDMMYYYY12Hr(log.created_at, timezone)}
                   </td>
                   <td className="px-3 py-2">{log.actor_type}</td>
                   <td className="px-3 py-2 font-mono">{log.action}</td>

@@ -3,10 +3,15 @@ import {
   checkGeofence,
   evaluatePunchInShift,
   evaluatePunchOutShift,
+  formatDateDDMMYYYY,
+  formatDateTimeDDMMYYYY12Hr,
+  formatDurationMs,
   formatMonthLabel,
+  formatTime12Hour,
   getLocalParts,
   haversineDistanceMeters,
   localDateTimeToUtcIso,
+  pairAttendanceSessions,
   toCsv,
   type Location,
   type Shift,
@@ -104,9 +109,68 @@ describe('time & shift', () => {
     const validOut = localDateTimeToUtcIso('2026-12-06', '18:35', 'Asia/Kolkata');
     expect(evaluatePunchOutShift(validOut, openIn, dayShift, 'Asia/Kolkata').allowed).toBe(true);
   });
+
   it('formats YYYY-MM as MMM-YYYY', () => {
     expect(formatMonthLabel('2026-01')).toBe('JAN-2026');
     expect(formatMonthLabel('2026-12')).toBe('DEC-2026');
+  });
+
+  it('formats dates as DD-MM-YYYY and times in 12-hour format', () => {
+    const morning = localDateTimeToUtcIso('2026-12-06', '09:30', 'Asia/Kolkata');
+    const afternoon = localDateTimeToUtcIso('2026-12-06', '18:45', 'Asia/Kolkata');
+    expect(formatDateDDMMYYYY(morning, 'Asia/Kolkata')).toBe('06-12-2026');
+    expect(formatTime12Hour(morning, 'Asia/Kolkata')).toBe('09:30 AM');
+    expect(formatTime12Hour(afternoon, 'Asia/Kolkata')).toBe('06:45 PM');
+    expect(formatDateTimeDDMMYYYY12Hr(afternoon, 'Asia/Kolkata')).toBe('06-12-2026 06:45 PM');
+    expect(formatDurationMs((9 * 60 + 15) * 60_000)).toBe('9h 15m');
+  });
+});
+
+describe('sessions', () => {
+  it('pairs accepted IN/OUT into sessions with duration and separates rejected/pending', () => {
+    const inIso = localDateTimeToUtcIso('2026-12-06', '09:30', 'Asia/Kolkata');
+    const rejectedIso = localDateTimeToUtcIso('2026-12-06', '13:00', 'Asia/Kolkata');
+    const outIso = localDateTimeToUtcIso('2026-12-06', '18:45', 'Asia/Kolkata');
+    const { sessions, exceptions } = pairAttendanceSessions(
+      [
+        {
+          id: 'p1',
+          employee_id: 'e1',
+          type: 'in',
+          effective_time: inIso,
+          status: 'accepted',
+          source: 'employee',
+          flags: 'late',
+        },
+        {
+          id: 'p2',
+          employee_id: 'e1',
+          type: 'out',
+          effective_time: rejectedIso,
+          status: 'rejected',
+          source: 'employee',
+          flags: null,
+        },
+        {
+          id: 'p3',
+          employee_id: 'e1',
+          type: 'out',
+          effective_time: outIso,
+          status: 'accepted',
+          source: 'employee',
+          flags: null,
+        },
+      ],
+      'Asia/Kolkata'
+    );
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].dateStr).toBe('06-12-2026');
+    expect(sessions[0].inTimeLabel).toBe('09:30 AM');
+    expect(sessions[0].outTimeLabel).toBe('06:45 PM');
+    expect(sessions[0].durationLabel).toBe('9h 15m');
+    expect(sessions[0].flags).toContain('late');
+    expect(exceptions).toHaveLength(1);
+    expect(exceptions[0].id).toBe('p2');
   });
 });
 
