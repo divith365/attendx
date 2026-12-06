@@ -14,13 +14,24 @@ import { runAllTenantsFaceRollup } from './lib/face-rollup.js';
 export async function runScheduledMaintenance(
   env: Bindings,
   now: Date = new Date(),
-  options: { forceRollup?: boolean } = {}
-): Promise<{ flagged: number; autoClosed: number; selfiesPurged: number; rollupTenants: number }> {
+  options: { forceRollup?: boolean; forceCleanup?: boolean } = {}
+): Promise<{
+  flagged: number;
+  autoClosed: number;
+  selfiesPurged: number;
+  punchesPurged: number;
+  auditLogsPurged: number;
+  rateLimitsPurged: number;
+  rollupTenants: number;
+}> {
   const nowIso = now.toISOString();
   const nowMs = now.getTime();
   let flagged = 0;
   let autoClosed = 0;
   let selfiesPurged = 0;
+  let punchesPurged = 0;
+  let auditLogsPurged = 0;
+  let rateLimitsPurged = 0;
   let rollupTenants = 0;
 
   const tenants = await env.DB.prepare(
@@ -118,7 +129,7 @@ export async function runScheduledMaintenance(
       }
     }
 
-    // 2. Selfie retention cleanup
+    // 2. Selfie retention cleanup (R2 objects older than selfie_retention_days)
     const settings = await env.DB.prepare(
       'SELECT selfie_retention_days FROM settings WHERE tenant_id = ?'
     )
@@ -142,12 +153,91 @@ export async function runScheduledMaintenance(
         .run();
       selfiesPurged++;
     }
+
+    // 3. Punch history & rejected-attempt DB cleanup (nightly at 18:00 UTC or when forced)
+    if (options.forceCleanup || options.forceRollup || now.getUTCHours() === 18) {
+      // Purge rejected attempts older than selfie_retention_days (default 90d)
+      const rejDel = await env.DB.prepare(
+        `DELETE FROM punches
+         WHERE id IN (
+           SELECT id FROM punches
+           WHERE tenant_id = ? AND status = 'rejected' AND selfie_r2_key IS NULL AND created_at < ?
+           LIMIT 500
+         )`
+      )
+        .bind(tenant.id, cutoffIso)
+        .run();
+      punchesPurged += rejDel.meta?.changes ?? 0;
+
+      // Purge accepted/pending punch history older than 365 days (rolling 1-year retention)
+      const historyCutoffIso = new Date(nowMs - 365 * 86_400_000).toISOString();
+      const oldPunches = await env.DB.prepare(
+        `SELECT id, selfie_r2_key FROM punches
+         WHERE tenant_id = ? AND effective_time < ?
+         LIMIT 500`
+      )
+        .bind(tenant.id, historyCutoffIso)
+        .all<{ id: string; selfie_r2_key: string | null }>();
+
+      for (const row of oldPunches.results) {
+        if (row.selfie_r2_key) {
+          await env.SELFIE_BUCKET.delete(row.selfie_r2_key).catch(() => {});
+          selfiesPurged++;
+        }
+      }
+      if (oldPunches.results.length > 0) {
+        const histDel = await env.DB.prepare(
+          `DELETE FROM punches
+           WHERE id IN (
+             SELECT id FROM punches
+             WHERE tenant_id = ? AND effective_time < ?
+             LIMIT 500
+           )`
+        )
+          .bind(tenant.id, historyCutoffIso)
+          .run();
+        punchesPurged += histDel.meta?.changes ?? 0;
+      }
+    }
   }
 
-  if (options.forceRollup || now.getUTCHours() === 18) {
-    const rollup = await runAllTenantsFaceRollup(env.DB, now);
-    rollupTenants = rollup.tenantsProcessed;
+  // 4. Nightly DB maintenance: face rollups + audit_log (90d), daily stats (180d), rate_limits (24h)
+  if (options.forceRollup || options.forceCleanup || now.getUTCHours() === 18) {
+    if (options.forceRollup || now.getUTCHours() === 18) {
+      const rollup = await runAllTenantsFaceRollup(env.DB, now);
+      rollupTenants = rollup.tenantsProcessed;
+    }
+
+    const auditCutoffIso = new Date(nowMs - 90 * 86_400_000).toISOString();
+    const auditDel = await env.DB.prepare(
+      `DELETE FROM audit_log
+       WHERE id IN (
+         SELECT id FROM audit_log WHERE created_at < ? LIMIT 1000
+       )`
+    )
+      .bind(auditCutoffIso)
+      .run();
+    auditLogsPurged = auditDel.meta?.changes ?? 0;
+
+    const statsCutoffDay = new Date(nowMs - 180 * 86_400_000).toISOString().slice(0, 10);
+    await env.DB.prepare('DELETE FROM face_stats_daily WHERE day < ?')
+      .bind(statsCutoffDay)
+      .run();
+
+    const rateLimitCutoffSec = Math.floor(nowMs / 1000) - 86_400;
+    const rlDel = await env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?')
+      .bind(rateLimitCutoffSec)
+      .run();
+    rateLimitsPurged = rlDel.meta?.changes ?? 0;
   }
 
-  return { flagged, autoClosed, selfiesPurged, rollupTenants };
+  return {
+    flagged,
+    autoClosed,
+    selfiesPurged,
+    punchesPurged,
+    auditLogsPurged,
+    rateLimitsPurged,
+    rollupTenants,
+  };
 }

@@ -972,6 +972,37 @@ describe('Multi-tenant SaaS Attendance API', () => {
       dashOffJson.already_in_employees.find((e) => e.employee_id === empId)?.weekly_off
     ).toBe(true);
 
+    // 12i. Automated DB cleanup: rejected punches (>90d), history (>365d), audit logs (>90d), stale rate limits
+    const typedEnv = env as unknown as Parameters<typeof runScheduledMaintenance>[0] & {
+      DB: D1Database;
+    };
+    const oldRejId = crypto.randomUUID();
+    const oldHistId = crypto.randomUUID();
+    const oldAuditId = crypto.randomUUID();
+    const daysAgoIso = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    await typedEnv.DB.batch([
+      typedEnv.DB.prepare(
+        `INSERT INTO punches (id, tenant_id, employee_id, type, server_time, effective_time, status, source, created_at)
+         VALUES (?, ?, ?, 'in', ?, ?, 'rejected', 'self', ?)`
+      ).bind(oldRejId, tAData.tenant.id, empId, daysAgoIso(120), daysAgoIso(120), daysAgoIso(120)),
+      typedEnv.DB.prepare(
+        `INSERT INTO punches (id, tenant_id, employee_id, type, server_time, effective_time, status, source, created_at)
+         VALUES (?, ?, ?, 'in', ?, ?, 'accepted', 'self', ?)`
+      ).bind(oldHistId, tAData.tenant.id, empId, daysAgoIso(400), daysAgoIso(400), daysAgoIso(400)),
+      typedEnv.DB.prepare(
+        `INSERT INTO audit_log (id, tenant_id, actor_type, actor_id, action, created_at)
+         VALUES (?, ?, 'system', 'test', 'old_event', ?)`
+      ).bind(oldAuditId, tAData.tenant.id, daysAgoIso(100)),
+      typedEnv.DB.prepare(
+        `INSERT INTO rate_limits (key, count, window_start) VALUES ('stale:ip', 3, ?)`
+      ).bind(Math.floor(Date.now() / 1000) - 90_000),
+    ]);
+
+    const cleanupRes = await runScheduledMaintenance(typedEnv, new Date(), { forceCleanup: true });
+    expect(cleanupRes.punchesPurged).toBeGreaterThanOrEqual(2);
+    expect(cleanupRes.auditLogsPurged).toBeGreaterThanOrEqual(1);
+    expect(cleanupRes.rateLimitsPurged).toBeGreaterThanOrEqual(1);
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',

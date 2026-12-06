@@ -130,7 +130,7 @@ export default function EmployeePage() {
     return () => stopCamera();
   }, [user, loadData, stopCamera]);
 
-  // Pre-warm face models & continuously acquire GPS in background when permitted so punches are instant
+  // Pre-warm face models & single-shot GPS warmup (no continuous watchPosition battery drain)
   useEffect(() => {
     if (!statusData) return;
     getFaceApi().catch(() => {});
@@ -139,28 +139,24 @@ export default function EmployeePage() {
     }
 
     let active = true;
-    let watchId: number | null = null;
     let geoPermStatus: PermissionStatus | null = null;
 
-    const startGpsWatch = () => {
-      if (!active || watchId !== null || typeof navigator === 'undefined' || !navigator.geolocation) {
+    const triggerOneShotWarmup = () => {
+      if (
+        !active ||
+        typeof navigator === 'undefined' ||
+        !navigator.geolocation ||
+        document.visibilityState !== 'visible'
+      ) {
         return;
       }
-      watchId = navigator.geolocation.watchPosition(
+      navigator.geolocation.getCurrentPosition(
         (pos) => {
           cachedGpsRef.current = { pos, at: Date.now() };
         },
         () => {},
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 10000 }
+        { enableHighAccuracy: true, timeout: 6000, maximumAge: 5000 }
       );
-    };
-
-    const handlePermChange = () => {
-      if (!geoPermStatus) return;
-      setPermState((prev) => ({ ...prev, geo: geoPermStatus!.state }));
-      if (geoPermStatus.state === 'granted') {
-        startGpsWatch();
-      }
     };
 
     if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
@@ -175,19 +171,20 @@ export default function EmployeePage() {
 
         if (geoRes.status === 'fulfilled') {
           geoPermStatus = geoRes.value;
-          geoPermStatus.onchange = handlePermChange;
+          geoPermStatus.onchange = () => {
+            if (!geoPermStatus) return;
+            setPermState((prev) => ({ ...prev, geo: geoPermStatus!.state }));
+            if (geoPermStatus.state === 'granted') triggerOneShotWarmup();
+          };
         }
         if (geoState === 'granted') {
-          startGpsWatch();
+          triggerOneShotWarmup();
         }
       });
     }
 
     return () => {
       active = false;
-      if (watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
-        navigator.geolocation.clearWatch(watchId);
-      }
       if (geoPermStatus) {
         geoPermStatus.onchange = null;
       }
@@ -207,29 +204,31 @@ export default function EmployeePage() {
       );
     });
 
-  const getFreshCachedGps = (minAccuracyM: number): GeolocationPosition | null => {
+  // Strict freshness (<10s) and tight accuracy (<=25m) so cached warmup is never stale
+  const getVeryFreshWarmGps = (minAccuracyM: number): GeolocationPosition | null => {
     const cached = cachedGpsRef.current;
-    if (cached && Date.now() - cached.at < 45_000 && cached.pos.coords.accuracy <= minAccuracyM) {
+    const strictMaxM = Math.min(minAccuracyM, 25);
+    if (cached && Date.now() - cached.at < 10_000 && cached.pos.coords.accuracy <= strictMaxM) {
       return cached.pos;
     }
     return null;
   };
 
-  const getFastAccurateGps = async (minAccuracyM: number): Promise<GeolocationPosition> => {
-    const ready = getFreshCachedGps(minAccuracyM);
+  const getLiveAccurateGps = async (minAccuracyM: number): Promise<GeolocationPosition> => {
+    const ready = getVeryFreshWarmGps(minAccuracyM);
     if (ready) return ready;
 
     const pos = await requestGps({
       enableHighAccuracy: true,
       timeout: 8000,
-      maximumAge: 15000,
+      maximumAge: 3000,
     });
     if (pos.coords.accuracy <= minAccuracyM) {
       cachedGpsRef.current = { pos, at: Date.now() };
       return pos;
     }
 
-    // One fresh high-accuracy retry if cached OS fix wasn't tight enough
+    // One fresh maximumAge=0 retry if initial OS fix wasn't tight enough
     const fresh = await requestGps({
       enableHighAccuracy: true,
       timeout: 10000,
@@ -239,6 +238,22 @@ export default function EmployeePage() {
     return fresh;
   };
 
+  const validateCoords = async (minAccuracyM: number) => {
+    const pos = await getLiveAccurateGps(minAccuracyM);
+    setPermState((prev) => ({ ...prev, geo: 'granted' }));
+    const coords = {
+      lat: pos.coords.latitude,
+      lng: pos.coords.longitude,
+      accuracy: Math.round(pos.coords.accuracy),
+    };
+    if (coords.accuracy > minAccuracyM) {
+      throw new Error(
+        `GPS accuracy is ${coords.accuracy}m (required <= ${minAccuracyM}m). Move outdoors or near a window and retry.`
+      );
+    }
+    return coords;
+  };
+
   const startPunchFlow = async (type: PunchType) => {
     if (!statusData) return;
     cancelFlowRef.current = false;
@@ -246,40 +261,35 @@ export default function EmployeePage() {
     setResultPunch(null);
     setPunchType(type);
 
-    const hasReadyGps = Boolean(getFreshCachedGps(statusData.settings.min_gps_accuracy_m));
-    if (!hasReadyGps) {
-      setStep('gps');
-    }
+    const bothGranted = permState.geo === 'granted' && permState.cam === 'granted';
+    let coords: { lat: number; lng: number; accuracy: number } | null = null;
+    let parallelGpsPromise: Promise<{ lat: number; lng: number; accuracy: number }> | null = null;
 
-    let coords: { lat: number; lng: number; accuracy: number };
-    try {
-      const pos = await getFastAccurateGps(statusData.settings.min_gps_accuracy_m);
-      setPermState((prev) => ({ ...prev, geo: 'granted' }));
-      coords = {
-        lat: pos.coords.latitude,
-        lng: pos.coords.longitude,
-        accuracy: Math.round(pos.coords.accuracy),
-      };
-      if (coords.accuracy > statusData.settings.min_gps_accuracy_m) {
+    if (bothGranted) {
+      // Run live GPS in parallel while opening camera & verifying face (0ms wait, live fix, zero idle battery drain)
+      parallelGpsPromise = validateCoords(statusData.settings.min_gps_accuracy_m);
+      parallelGpsPromise.catch(() => {});
+      setStep('models');
+    } else {
+      // Sequential when browser prompts may still appear so OS dialogs don't collide
+      setStep('gps');
+      try {
+        coords = await validateCoords(statusData.settings.min_gps_accuracy_m);
+      } catch (err) {
         setStep('idle');
-        setError(
-          `GPS accuracy is ${coords.accuracy}m (required <= ${statusData.settings.min_gps_accuracy_m}m). Move outdoors or near a window and retry.`
-        );
+        setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
         return;
       }
-    } catch (err) {
-      setStep('idle');
-      setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
-      return;
+      setStep('models');
     }
 
-    setStep('models');
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
         audio: false,
       });
+      setPermState((prev) => ({ ...prev, cam: 'granted' }));
       streamRef.current = stream;
     } catch {
       setStep('idle');
@@ -407,6 +417,20 @@ export default function EmployeePage() {
     }
 
     stopCamera();
+    if (!coords && parallelGpsPromise) {
+      try {
+        coords = await parallelGpsPromise;
+      } catch (err) {
+        setStep('idle');
+        setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
+        return;
+      }
+    }
+    if (!coords) {
+      setStep('idle');
+      setError('Unable to capture GPS location');
+      return;
+    }
     setStep('submitting');
 
     try {
@@ -731,15 +755,15 @@ export default function EmployeePage() {
 
                 {(step === 'liveness' || step === 'matching' || step === 'submitting') && (
                   <div className="space-y-3">
-                    <div className="relative overflow-hidden rounded-2xl bg-black">
+                    <div className="relative mx-auto w-full max-w-[300px] overflow-hidden rounded-2xl bg-black">
                       <video
                         ref={videoRef}
                         playsInline
                         muted
-                        className="aspect-[3/4] w-full scale-x-[-1] object-cover"
+                        className="h-60 w-full scale-x-[-1] object-cover"
                       />
                       <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                        <div className="h-56 w-44 rounded-full border-2 border-dashed border-sky-400/80" />
+                        <div className="h-44 w-36 rounded-full border-2 border-dashed border-sky-400/80" />
                       </div>
                     </div>
 
