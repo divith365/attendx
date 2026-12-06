@@ -13,6 +13,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  checkGeofence,
   formatDisplayDateTime,
   formatDisplayTime,
   pairAttendanceSessions,
@@ -91,6 +92,12 @@ export default function EmployeePage() {
   const streamRef = useRef<MediaStream | null>(null);
   const cancelFlowRef = useRef(false);
   const cachedGpsRef = useRef<{ pos: GeolocationPosition; at: number } | null>(null);
+  const [gpsPreview, setGpsPreview] = useState<{
+    lat: number;
+    lng: number;
+    accuracy: number;
+  } | null>(null);
+  const [gpsRefreshing, setGpsRefreshing] = useState(false);
   const [permState, setPermState] = useState<{ geo: string; cam: string }>({
     geo: 'unknown',
     cam: 'unknown',
@@ -130,6 +137,15 @@ export default function EmployeePage() {
     return () => stopCamera();
   }, [user, loadData, stopCamera]);
 
+  const recordGpsFix = useCallback((pos: GeolocationPosition) => {
+    cachedGpsRef.current = { pos, at: Date.now() };
+    setGpsPreview({
+      lat: pos.coords.latitude,
+      lng: pos.coords.longitude,
+      accuracy: Math.round(pos.coords.accuracy),
+    });
+  }, []);
+
   // Pre-warm face models & single-shot GPS warmup (no continuous watchPosition battery drain)
   useEffect(() => {
     if (!statusData) return;
@@ -152,7 +168,7 @@ export default function EmployeePage() {
       }
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          cachedGpsRef.current = { pos, at: Date.now() };
+          if (active) recordGpsFix(pos);
         },
         () => {},
         { enableHighAccuracy: true, timeout: 6000, maximumAge: 5000 }
@@ -189,7 +205,7 @@ export default function EmployeePage() {
         geoPermStatus.onchange = null;
       }
     };
-  }, [statusData]);
+  }, [statusData, recordGpsFix]);
 
   const requestGps = (opts: PositionOptions): Promise<GeolocationPosition> =>
     new Promise((resolve, reject) => {
@@ -224,7 +240,7 @@ export default function EmployeePage() {
       maximumAge: 3000,
     });
     if (pos.coords.accuracy <= minAccuracyM) {
-      cachedGpsRef.current = { pos, at: Date.now() };
+      recordGpsFix(pos);
       return pos;
     }
 
@@ -234,8 +250,27 @@ export default function EmployeePage() {
       timeout: 10000,
       maximumAge: 0,
     });
-    cachedGpsRef.current = { pos: fresh, at: Date.now() };
+    recordGpsFix(fresh);
     return fresh;
+  };
+
+  const refreshGpsPreview = async () => {
+    if (gpsRefreshing) return;
+    setGpsRefreshing(true);
+    setError(null);
+    try {
+      const pos = await requestGps({
+        enableHighAccuracy: true,
+        timeout: 8000,
+        maximumAge: 0,
+      });
+      recordGpsFix(pos);
+      setPermState((prev) => ({ ...prev, geo: 'granted' }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to fetch GPS location.');
+    } finally {
+      setGpsRefreshing(false);
+    }
   };
 
   const validateCoords = async (minAccuracyM: number) => {
@@ -478,6 +513,10 @@ export default function EmployeePage() {
 
   const tz = user.timezone || 'Asia/Kolkata';
   const openPunch = statusData?.open_punch;
+  const fenceStatus =
+    statusData && statusData.locations.length > 0 && gpsPreview
+      ? checkGeofence(gpsPreview.lat, gpsPreview.lng, statusData.locations)
+      : null;
 
   return (
     <div className="mx-auto flex min-h-screen max-w-lg flex-col bg-slate-50 pb-20">
@@ -559,12 +598,72 @@ export default function EmployeePage() {
                   </div>
                 )}
 
-                {statusData.locations.length === 0 && (
+                {statusData.locations.length === 0 ? (
                   <div className="mt-2 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
                     <MapPin className="h-4 w-4 shrink-0 text-amber-600" />
                     <span>No work site assigned yet. Contact your admin.</span>
                   </div>
-                )}
+                ) : fenceStatus?.location ? (
+                  (() => {
+                    const distM = Math.round(fenceStatus.distance_m ?? 0);
+                    const radiusM = fenceStatus.location.radius_m;
+                    const overM = Math.max(1, distM - radiusM);
+                    const poorAccuracy =
+                      gpsPreview !== null &&
+                      gpsPreview.accuracy > statusData.settings.min_gps_accuracy_m;
+                    return (
+                      <div
+                        className={`mt-2 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium ${
+                          fenceStatus.inside
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            : 'border-amber-200 bg-amber-50 text-amber-900'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <MapPin
+                            className={`h-4 w-4 shrink-0 ${
+                              fenceStatus.inside ? 'text-emerald-600' : 'text-amber-600'
+                            }`}
+                          />
+                          <span className="truncate">
+                            {fenceStatus.inside
+                              ? `In fence (${fenceStatus.location.name}) · ${distM}m / ${radiusM}m`
+                              : `Outside fence (${fenceStatus.location.name}) · ~${overM}m past ${radiusM}m`}
+                            {poorAccuracy ? ` (GPS ±${gpsPreview!.accuracy}m)` : ''}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={refreshGpsPreview}
+                          disabled={gpsRefreshing}
+                          title="Re-check GPS distance"
+                          className="shrink-0 rounded-lg border border-current/20 bg-white/70 p-1 text-current hover:bg-white disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${gpsRefreshing ? 'animate-spin' : ''}`}
+                          />
+                        </button>
+                      </div>
+                    );
+                  })()
+                ) : permState.geo !== 'denied' ? (
+                  <button
+                    type="button"
+                    onClick={refreshGpsPreview}
+                    disabled={gpsRefreshing}
+                    className="mt-2 flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                  >
+                    <span className="flex items-center gap-2">
+                      <MapPin className="h-4 w-4 shrink-0 text-slate-500" />
+                      {gpsRefreshing
+                        ? 'Checking distance to work site…'
+                        : 'Check distance to work site'}
+                    </span>
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 text-slate-500 ${gpsRefreshing ? 'animate-spin' : ''}`}
+                    />
+                  </button>
+                ) : null}
 
                 {(permState.geo === 'prompt' ||
                   permState.cam === 'prompt' ||

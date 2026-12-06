@@ -169,8 +169,8 @@ export async function runScheduledMaintenance(
         .run();
       punchesPurged += rejDel.meta?.changes ?? 0;
 
-      // Purge accepted/pending punch history older than 365 days (rolling 1-year retention)
-      const historyCutoffIso = new Date(nowMs - 365 * 86_400_000).toISOString();
+      // Purge accepted/pending punch history older than 90 days (3 months rolling retention)
+      const historyCutoffIso = new Date(nowMs - 90 * 86_400_000).toISOString();
       const oldPunches = await env.DB.prepare(
         `SELECT id, selfie_r2_key FROM punches
          WHERE tenant_id = ? AND effective_time < ?

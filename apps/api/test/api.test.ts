@@ -972,7 +972,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
       dashOffJson.already_in_employees.find((e) => e.employee_id === empId)?.weekly_off
     ).toBe(true);
 
-    // 12i. Automated DB cleanup: rejected punches (>90d), history (>365d), audit logs (>90d), stale rate limits
+    // 12i. Automated DB cleanup: rejected punches (>90d), history (>90d / 3 months), audit logs (>90d), stale rate limits
     const typedEnv = env as unknown as Parameters<typeof runScheduledMaintenance>[0] & {
       DB: D1Database;
     };
@@ -988,7 +988,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
       typedEnv.DB.prepare(
         `INSERT INTO punches (id, tenant_id, employee_id, type, server_time, effective_time, status, source, created_at)
          VALUES (?, ?, ?, 'in', ?, ?, 'accepted', 'self', ?)`
-      ).bind(oldHistId, tAData.tenant.id, empId, daysAgoIso(400), daysAgoIso(400), daysAgoIso(400)),
+      ).bind(oldHistId, tAData.tenant.id, empId, daysAgoIso(100), daysAgoIso(100), daysAgoIso(100)),
       typedEnv.DB.prepare(
         `INSERT INTO audit_log (id, tenant_id, actor_type, actor_id, action, created_at)
          VALUES (?, ?, 'system', 'test', 'old_event', ?)`
