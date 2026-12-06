@@ -800,6 +800,52 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(detailRes.breakdowns.length).toBeGreaterThanOrEqual(1);
     expect(detailRes.recommendation.status).toBe('not_enough_data');
 
+    // 12h. Tenant Admin Dashboard overview: present vs not-in/absent today, 5-day trend, monthly view
+    const emp3Create = await apiFetch('/api/admin/employees', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emp_code: 'EMP003',
+        name: 'Absent Employee',
+        phone: '9876543212',
+        pin: '111222',
+      }),
+    });
+    expect(emp3Create.status).toBe(201);
+    const { id: emp3Id } = (await emp3Create.json()) as { id: string };
+
+    const dashRes = await apiFetch('/api/admin/dashboard', adminAJar);
+    expect(dashRes.status).toBe(200);
+    const dashJson = (await dashRes.json()) as {
+      summary: {
+        total_employees: number;
+        punched_in_today: number;
+        not_punched_in_today: number;
+        absent_today_count: number;
+        pending_today_count: number;
+      };
+      already_in_employees: Array<{ employee_id: string }>;
+      not_in_yet_employees: Array<{ employee_id: string; status_today: string }>;
+      last_5_days: Array<{ date: string; present_count: number; absent_count: number }>;
+      monthly_daily: Array<{ day: number }>;
+      monthly_employees: Array<{ employee_id: string; present_days: number; absent_days: number }>;
+    };
+    expect(dashJson.summary.total_employees).toBe(3);
+    expect(dashJson.summary.punched_in_today).toBe(1);
+    expect(dashJson.summary.not_punched_in_today).toBe(2);
+    expect(dashJson.summary.absent_today_count).toBe(1);
+    expect(dashJson.summary.pending_today_count).toBe(1);
+    expect(dashJson.already_in_employees.some((e) => e.employee_id === empId)).toBe(true);
+    expect(
+      dashJson.not_in_yet_employees.find((e) => e.employee_id === emp3Id)?.status_today
+    ).toBe('absent');
+    expect(
+      dashJson.not_in_yet_employees.find((e) => e.employee_id === emp2Id)?.status_today
+    ).toBe('pending_review');
+    expect(dashJson.last_5_days.length).toBe(5);
+    expect(dashJson.monthly_daily.length).toBeGreaterThanOrEqual(28);
+    expect(dashJson.monthly_employees.length).toBe(3);
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',

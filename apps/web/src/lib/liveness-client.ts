@@ -119,19 +119,19 @@ export function evaluateLivenessFrame(
 
   let passed = false;
   if (challenge === 'blink') {
-    if (ear < 0.21) {
+    if (ear < 0.23) {
       tracker.sawBlinkDip = true;
-    } else if (tracker.sawBlinkDip && ear >= 0.24) {
+    } else if (tracker.sawBlinkDip && ear >= 0.245) {
       passed = true;
     }
   } else if (challenge === 'turn_left') {
-    // Front camera video is mirrored in UI; accept clear shift in yawRatio toward either side based on raw camera coordinates
-    if (yawRatio > 0.64 || yawRatio < 0.36) {
-      // Specifically check user turning left in camera view (nose moves toward right side of raw frame -> yawRatio > 0.63)
-      if (yawRatio > 0.63) passed = true;
+    if (yawRatio > 0.6) {
+      passed = true;
     }
   } else if (challenge === 'turn_right') {
-    if (yawRatio < 0.37) passed = true;
+    if (yawRatio < 0.4) {
+      passed = true;
+    }
   }
 
   return {

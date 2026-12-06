@@ -88,6 +88,11 @@ export default function EmployeePage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const cancelFlowRef = useRef(false);
+  const cachedGpsRef = useRef<{ pos: GeolocationPosition; at: number } | null>(null);
+  const [permState, setPermState] = useState<{ geo: string; cam: string }>({
+    geo: 'unknown',
+    cam: 'unknown',
+  });
 
   const stopCamera = useCallback(() => {
     cancelFlowRef.current = true;
@@ -123,20 +128,74 @@ export default function EmployeePage() {
     return () => stopCamera();
   }, [user, loadData, stopCamera]);
 
-  const getHighAccuracyGps = (): Promise<GeolocationPosition> =>
+  // Pre-warm face models & silently warm GPS when already granted so punches feel instant
+  useEffect(() => {
+    if (!statusData) return;
+    getFaceApi().catch(() => {});
+    if (statusData.settings.liveness_required !== 0) {
+      getFaceLandmarker().catch(() => {});
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      Promise.allSettled([
+        navigator.permissions.query({ name: 'geolocation' as PermissionName }),
+        navigator.permissions.query({ name: 'camera' as PermissionName }),
+      ]).then(([geoRes, camRes]) => {
+        const geoState = geoRes.status === 'fulfilled' ? geoRes.value.state : 'unknown';
+        const camState = camRes.status === 'fulfilled' ? camRes.value.state : 'unknown';
+        setPermState({ geo: geoState, cam: camState });
+
+        if (geoState === 'granted' && navigator.geolocation) {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              cachedGpsRef.current = { pos, at: Date.now() };
+            },
+            () => {},
+            { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
+          );
+        }
+      });
+    }
+  }, [statusData]);
+
+  const requestGps = (opts: PositionOptions): Promise<GeolocationPosition> =>
     new Promise((resolve, reject) => {
       if (!navigator.geolocation) {
         reject(new Error('GPS geolocation is not supported on this browser.'));
         return;
       }
-      navigator.geolocation.getCurrentPosition(resolve, (err) => {
-        reject(new Error(err.message || 'Location permission denied or unavailable.'));
-      }, {
-        enableHighAccuracy: true,
-        timeout: 15000,
-        maximumAge: 0,
-      });
+      navigator.geolocation.getCurrentPosition(
+        resolve,
+        (err) => reject(new Error(err.message || 'Location permission denied or unavailable.')),
+        opts
+      );
     });
+
+  const getFastAccurateGps = async (minAccuracyM: number): Promise<GeolocationPosition> => {
+    const cached = cachedGpsRef.current;
+    if (cached && Date.now() - cached.at < 25_000 && cached.pos.coords.accuracy <= minAccuracyM) {
+      return cached.pos;
+    }
+
+    const pos = await requestGps({
+      enableHighAccuracy: true,
+      timeout: 8000,
+      maximumAge: 15000,
+    });
+    if (pos.coords.accuracy <= minAccuracyM) {
+      cachedGpsRef.current = { pos, at: Date.now() };
+      return pos;
+    }
+
+    // One fresh high-accuracy retry if cached OS fix wasn't tight enough
+    const fresh = await requestGps({
+      enableHighAccuracy: true,
+      timeout: 10000,
+      maximumAge: 0,
+    });
+    cachedGpsRef.current = { pos: fresh, at: Date.now() };
+    return fresh;
+  };
 
   const startPunchFlow = async (type: PunchType) => {
     if (!statusData) return;
@@ -148,7 +207,8 @@ export default function EmployeePage() {
 
     let coords: { lat: number; lng: number; accuracy: number };
     try {
-      const pos = await getHighAccuracyGps();
+      const pos = await getFastAccurateGps(statusData.settings.min_gps_accuracy_m);
+      setPermState((prev) => ({ ...prev, geo: 'granted' }));
       coords = {
         lat: pos.coords.latitude,
         lng: pos.coords.longitude,
@@ -233,7 +293,7 @@ export default function EmployeePage() {
                 break;
               }
             }
-            await new Promise((r) => setTimeout(r, 80));
+            await new Promise((r) => setTimeout(r, 40));
           }
         }
       } catch {
@@ -428,6 +488,27 @@ export default function EmployeePage() {
                       ? statusData.locations.map((l) => `${l.name} (${l.radius_m}m)`).join(', ')
                       : 'None assigned (ask Admin)'}
                   </span>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
+                  <span>
+                    Mode:{' '}
+                    <strong className="text-slate-700">
+                      {statusData.settings.liveness_required === 0
+                        ? 'Fast Punch (Instant Face Match)'
+                        : 'Full Liveness Check'}
+                    </strong>
+                  </span>
+                  {(permState.geo === 'prompt' || permState.cam === 'prompt') && (
+                    <span className="text-blue-600">
+                      Choose &ldquo;Allow while visiting site&rdquo; on prompts
+                    </span>
+                  )}
+                  {(permState.geo === 'denied' || permState.cam === 'denied') && (
+                    <span className="font-semibold text-red-600">
+                      Enable Location/Camera in browser site settings
+                    </span>
+                  )}
                 </div>
               </div>
             )}

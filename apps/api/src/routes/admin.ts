@@ -7,6 +7,7 @@ import {
   formatMonthLabel,
   formatTime12Hour,
   getLocalParts,
+  MONTH_ABBR,
   pairAttendanceSessions,
   toCsv,
   type Punch,
@@ -1747,6 +1748,321 @@ adminRoutes.get('/reports', async (c) => {
     exceptions,
     punches: detailedPunches,
     shared_devices: sharedDevicesRes.results,
+  });
+});
+
+adminRoutes.get('/dashboard', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const tz = session.timezone;
+  const today = getLocalParts(new Date().toISOString(), tz).dateStr;
+  const rawMonth = (c.req.query('month') || '').trim();
+  const targetMonth = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : today.slice(0, 7);
+
+  const [employeesRes, punchesRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT e.id, e.emp_code, e.name, e.phone, s.name as shift_name, s.start_time as shift_start
+       FROM employees e
+       LEFT JOIN shifts s ON s.id = e.shift_id AND s.tenant_id = e.tenant_id
+       WHERE e.tenant_id = ? AND e.active = 1
+       ORDER BY e.emp_code ASC`
+    )
+      .bind(tenantId)
+      .all<{
+        id: string;
+        emp_code: string;
+        name: string;
+        phone: string;
+        shift_name: string | null;
+        shift_start: string | null;
+      }>(),
+    c.env.DB.prepare(
+      `SELECT id, employee_id, type, effective_time, status, reason, flags
+       FROM punches
+       WHERE tenant_id = ?
+       ORDER BY effective_time ASC`
+    )
+      .bind(tenantId)
+      .all<Pick<Punch, 'id' | 'employee_id' | 'type' | 'effective_time' | 'status' | 'reason' | 'flags'>>(),
+  ]);
+
+  const activeEmployees = employeesRes.results;
+  const activeIds = new Set(activeEmployees.map((e) => e.id));
+
+  type DashPunchRow = (typeof punchesRes.results)[number];
+  const emptyDayMap = new Map<string, DashPunchRow[]>();
+  const byDateEmp = new Map<string, Map<string, DashPunchRow[]>>();
+  let pendingReviewTotal = 0;
+
+  for (const p of punchesRes.results) {
+    if (p.status === 'pending') pendingReviewTotal++;
+    if (!activeIds.has(p.employee_id)) continue;
+    const localDate = getLocalParts(p.effective_time, tz).dateStr;
+    let empMap = byDateEmp.get(localDate);
+    if (!empMap) {
+      empMap = new Map<string, DashPunchRow[]>();
+      byDateEmp.set(localDate, empMap);
+    }
+    const list = empMap.get(p.employee_id) ?? [];
+    list.push(p);
+    empMap.set(p.employee_id, list);
+  }
+
+  // Today's breakdown: Already In vs Not In Yet / Absent Today
+  const todayMap = byDateEmp.get(today) ?? emptyDayMap;
+  const alreadyInEmployees: Array<{
+    employee_id: string;
+    emp_code: string;
+    name: string;
+    shift_name: string | null;
+    in_time: string;
+    out_time: string | null;
+    currently_in: boolean;
+    late: boolean;
+  }> = [];
+  const notInYetEmployees: Array<{
+    employee_id: string;
+    emp_code: string;
+    name: string;
+    phone: string;
+    shift_name: string | null;
+    shift_start: string | null;
+    status_today: 'absent' | 'pending_review' | 'rejected_attempt';
+    last_attempt_reason: string | null;
+  }> = [];
+
+  let currentlyInCount = 0;
+  let punchedOutCount = 0;
+  let lateTodayCount = 0;
+  let pendingTodayCount = 0;
+
+  for (const emp of activeEmployees) {
+    const list = todayMap.get(emp.id) ?? [];
+    const acceptedIns = list.filter((p) => p.type === 'in' && p.status === 'accepted');
+    const acceptedOuts = list.filter((p) => p.type === 'out' && p.status === 'accepted');
+    const pendingIns = list.filter((p) => p.type === 'in' && p.status === 'pending');
+    const rejectedIns = list.filter((p) => p.type === 'in' && p.status === 'rejected');
+
+    if (acceptedIns.length > 0) {
+      const nonRejected = list.filter((p) => p.status !== 'rejected');
+      const latest = nonRejected[nonRejected.length - 1];
+      const latestFlags = (latest?.flags ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const isCurrentlyIn =
+        latest?.type === 'in' && !latestFlags.includes('missed_out');
+      if (isCurrentlyIn) currentlyInCount++;
+      else punchedOutCount++;
+
+      const isLate = acceptedIns.some((p) =>
+        (p.flags ?? '')
+          .split(',')
+          .map((s) => s.trim())
+          .includes('late')
+      );
+      if (isLate) lateTodayCount++;
+
+      alreadyInEmployees.push({
+        employee_id: emp.id,
+        emp_code: emp.emp_code,
+        name: emp.name,
+        shift_name: emp.shift_name,
+        in_time: formatTime12Hour(acceptedIns[0].effective_time, tz),
+        out_time:
+          acceptedOuts.length > 0
+            ? formatTime12Hour(acceptedOuts[acceptedOuts.length - 1].effective_time, tz)
+            : null,
+        currently_in: isCurrentlyIn,
+        late: isLate,
+      });
+    } else {
+      const statusToday: 'absent' | 'pending_review' | 'rejected_attempt' =
+        pendingIns.length > 0
+          ? 'pending_review'
+          : rejectedIns.length > 0
+            ? 'rejected_attempt'
+            : 'absent';
+      if (statusToday === 'pending_review') pendingTodayCount++;
+      const lastAttempt =
+        pendingIns[pendingIns.length - 1] ?? rejectedIns[rejectedIns.length - 1] ?? null;
+
+      notInYetEmployees.push({
+        employee_id: emp.id,
+        emp_code: emp.emp_code,
+        name: emp.name,
+        phone: emp.phone,
+        shift_name: emp.shift_name,
+        shift_start: emp.shift_start,
+        status_today: statusToday,
+        last_attempt_reason: lastAttempt?.reason ?? null,
+      });
+    }
+  }
+
+  const summarizeDay = (dateStr: string) => {
+    const empMap = byDateEmp.get(dateStr) ?? emptyDayMap;
+    let present = 0;
+    let late = 0;
+    let pending = 0;
+    for (const emp of activeEmployees) {
+      const list = empMap.get(emp.id) ?? [];
+      const accIn = list.filter((p) => p.type === 'in' && p.status === 'accepted');
+      if (accIn.length > 0) {
+        present++;
+        if (
+          accIn.some((p) =>
+            (p.flags ?? '')
+              .split(',')
+              .map((s) => s.trim())
+              .includes('late')
+          )
+        ) {
+          late++;
+        }
+      } else if (list.some((p) => p.type === 'in' && p.status === 'pending')) {
+        pending++;
+      }
+    }
+    return {
+      present_count: present,
+      absent_count: Math.max(0, activeEmployees.length - present - pending),
+      late_count: late,
+      pending_count: pending,
+    };
+  };
+
+  // Last 5 days trend (ending today)
+  const [ty, tm, td] = today.split('-').map(Number);
+  const last5Days: Array<{
+    date: string;
+    label: string;
+    present_count: number;
+    absent_count: number;
+    late_count: number;
+    pending_count: number;
+  }> = [];
+  for (let offset = 4; offset >= 0; offset--) {
+    const dt = new Date(Date.UTC(ty, tm - 1, td - offset));
+    const yStr = String(dt.getUTCFullYear());
+    const mNum = dt.getUTCMonth();
+    const dNum = dt.getUTCDate();
+    const dateStr = `${yStr}-${String(mNum + 1).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+    const label = `${String(dNum).padStart(2, '0')} ${MONTH_ABBR[mNum]}`;
+    last5Days.push({
+      date: dateStr,
+      label,
+      ...summarizeDay(dateStr),
+    });
+  }
+
+  // Monthly view
+  const [my, mm] = targetMonth.split('-').map(Number);
+  const daysInMonth = new Date(Date.UTC(my, mm, 0)).getUTCDate();
+  const monthlyDaily: Array<{
+    day: number;
+    date: string;
+    is_future: boolean;
+    present_count: number;
+    absent_count: number;
+    late_count: number;
+    pending_count: number;
+  }> = [];
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dateStr = `${my}-${String(mm).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const isFuture = dateStr > today;
+    if (isFuture) {
+      monthlyDaily.push({
+        day,
+        date: dateStr,
+        is_future: true,
+        present_count: 0,
+        absent_count: 0,
+        late_count: 0,
+        pending_count: 0,
+      });
+    } else {
+      monthlyDaily.push({
+        day,
+        date: dateStr,
+        is_future: false,
+        ...summarizeDay(dateStr),
+      });
+    }
+  }
+
+  const elapsedDates = monthlyDaily.filter((d) => !d.is_future).map((d) => d.date);
+  const monthlyEmployees = activeEmployees.map((emp) => {
+    let presentDays = 0;
+    let lateDays = 0;
+    let absentDays = 0;
+    const byDay: Record<string, 'present' | 'late' | 'pending' | 'absent' | 'future'> = {};
+
+    for (const d of monthlyDaily) {
+      if (d.is_future) {
+        byDay[String(d.day)] = 'future';
+        continue;
+      }
+      const list = byDateEmp.get(d.date)?.get(emp.id) ?? [];
+      const accIn = list.filter((p) => p.type === 'in' && p.status === 'accepted');
+      if (accIn.length > 0) {
+        presentDays++;
+        const isLate = accIn.some((p) =>
+          (p.flags ?? '')
+            .split(',')
+            .map((s) => s.trim())
+            .includes('late')
+        );
+        if (isLate) {
+          lateDays++;
+          byDay[String(d.day)] = 'late';
+        } else {
+          byDay[String(d.day)] = 'present';
+        }
+      } else if (list.some((p) => p.type === 'in' && p.status === 'pending')) {
+        byDay[String(d.day)] = 'pending';
+      } else {
+        absentDays++;
+        byDay[String(d.day)] = 'absent';
+      }
+    }
+
+    const attendancePct =
+      elapsedDates.length > 0 ? Math.round((presentDays / elapsedDates.length) * 100) : 0;
+
+    return {
+      employee_id: emp.id,
+      emp_code: emp.emp_code,
+      name: emp.name,
+      present_days: presentDays,
+      absent_days: absentDays,
+      late_days: lateDays,
+      attendance_pct: attendancePct,
+      by_day: byDay,
+    };
+  });
+
+  return c.json({
+    today,
+    month: targetMonth,
+    timezone: tz,
+    summary: {
+      total_employees: activeEmployees.length,
+      punched_in_today: alreadyInEmployees.length,
+      currently_in: currentlyInCount,
+      punched_out_today: punchedOutCount,
+      not_punched_in_today: notInYetEmployees.length,
+      absent_today_count: notInYetEmployees.filter((e) => e.status_today !== 'pending_review').length,
+      pending_today_count: pendingTodayCount,
+      pending_review_total: pendingReviewTotal,
+      late_today: lateTodayCount,
+    },
+    already_in_employees: alreadyInEmployees,
+    not_in_yet_employees: notInYetEmployees,
+    last_5_days: last5Days,
+    monthly_daily: monthlyDaily,
+    monthly_employees: monthlyEmployees,
   });
 });
 

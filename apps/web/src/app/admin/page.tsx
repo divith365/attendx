@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ClipboardCheck,
   FileBarChart,
+  LayoutDashboard,
   LogOut,
   MapPin,
   Settings,
@@ -20,17 +21,18 @@ import {
 import { apiRequest } from '@/lib/api';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { useAuthSession } from '@/components/useAuthSession';
+import { DashboardTab } from '@/components/admin/DashboardTab';
 import { ReviewPunchesTab } from '@/components/admin/ReviewPunchesTab';
 import { EmployeesTab } from '@/components/admin/EmployeesTab';
 import { LocationsTab } from '@/components/admin/LocationsTab';
 import { ShiftsSettingsTab } from '@/components/admin/ShiftsSettingsTab';
 import { ReportsAuditTab } from '@/components/admin/ReportsAuditTab';
 
-type AdminTab = 'punches' | 'employees' | 'locations' | 'rules' | 'reports';
+type AdminTab = 'dashboard' | 'punches' | 'employees' | 'locations' | 'rules' | 'reports';
 
 export default function AdminDashboardPage() {
   const { user, loading, logout } = useAuthSession('admin');
-  const [tab, setTab] = useState<AdminTab>('punches');
+  const [tab, setTab] = useState<AdminTab>('dashboard');
   const [preselectManualEmpId, setPreselectManualEmpId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<
     Array<Employee & { shift_name?: string | null; rereg_flag?: number; rereg_reason?: string | null }>
@@ -75,6 +77,7 @@ export default function AdminDashboardPage() {
   }
 
   const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+    { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: 'punches', label: 'Punches & Review', icon: <ClipboardCheck className="h-4 w-4" /> },
     { id: 'employees', label: 'Employees', icon: <Users className="h-4 w-4" /> },
     { id: 'locations', label: 'Locations', icon: <MapPin className="h-4 w-4" /> },
@@ -127,6 +130,16 @@ export default function AdminDashboardPage() {
           ))}
         </nav>
 
+        {tab === 'dashboard' && (
+          <DashboardTab
+            timezone={user.timezone}
+            onOpenPunches={() => setTab('punches')}
+            onManualPunch={(empId) => {
+              setPreselectManualEmpId(empId);
+              setTab('punches');
+            }}
+          />
+        )}
         {tab === 'punches' && (
           <ReviewPunchesTab
             employees={employees}

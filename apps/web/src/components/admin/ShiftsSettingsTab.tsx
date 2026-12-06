@@ -153,15 +153,26 @@ export function ShiftsSettingsTab({
               className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
             />
           </div>
-          <div className="flex flex-col justify-end gap-2 pb-1">
-            <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
-              <input
-                type="checkbox"
-                checked={rules.liveness_required}
-                onChange={(e) => setRules({ ...rules, liveness_required: e.target.checked })}
-              />
-              Require Liveness Check
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-600">
+              Liveness Check Mode
             </label>
+            <select
+              value={rules.liveness_required ? 'full' : 'fast'}
+              onChange={(e) =>
+                setRules({ ...rules, liveness_required: e.target.value === 'full' })
+              }
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+            >
+              <option value="full">Full Liveness (Blink / Head Turn)</option>
+              <option value="fast">Fast Punch (Skip Liveness &mdash; Faster IN/OUT)</option>
+            </select>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Fast Punch skips the blink/head-turn check for quickest clock-in/out while keeping
+              GPS, selfie &amp; face match active.
+            </p>
+          </div>
+          <div className="flex flex-col justify-end gap-2 pb-1">
             <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
               <input
                 type="checkbox"
