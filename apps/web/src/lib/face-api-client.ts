@@ -198,8 +198,11 @@ export async function checkLiveRegistrationQuality(
   video: HTMLVideoElement
 ): Promise<FrameQualityReport> {
   const faceapi = await getFaceApi();
-  const w = video.videoWidth || 640;
-  const h = video.videoHeight || 480;
+  const vw = video.videoWidth || 640;
+  const vh = video.videoHeight || 480;
+  const scale = vw > 640 ? 640 / vw : 1;
+  const w = Math.round(vw * scale);
+  const h = Math.round(vh * scale);
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;

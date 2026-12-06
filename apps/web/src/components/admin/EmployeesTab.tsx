@@ -7,6 +7,7 @@ import {
   KeyRound,
   Pencil,
   Plus,
+  RefreshCw,
   Smartphone,
   Trash2,
   UserCheck,
@@ -81,6 +82,7 @@ export function EmployeesTab({
   const [loadingExistingFaces, setLoadingExistingFaces] = useState(false);
   const [liveQuality, setLiveQuality] = useState<FrameQualityReport | null>(null);
   const [captureWarning, setCaptureWarning] = useState<string | null>(null);
+  const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
   const [captured, setCaptured] = useState<CapturedFace[]>([]);
   const [consent, setConsent] = useState(false);
   const [capturing, setCapturing] = useState(false);
@@ -175,6 +177,51 @@ export function EmployeesTab({
     }
   };
 
+  const startRegistrationCamera = async (facing: 'environment' | 'user') => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+
+    await getFaceApi();
+    let stream: MediaStream;
+    let activeFacing: 'environment' | 'user' = facing;
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: facing },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+    } catch {
+      // Fallback to front/default camera on devices without a rear camera
+      activeFacing = 'user';
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+    }
+
+    const trackFacing = stream.getVideoTracks()[0]?.getSettings?.().facingMode;
+    if (trackFacing === 'user' || trackFacing === 'environment') {
+      activeFacing = trackFacing;
+    }
+
+    streamRef.current = stream;
+    setCameraFacing(activeFacing);
+    setLiveQuality(null);
+
+    setTimeout(() => {
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        videoRef.current.play().catch(() => {});
+      }
+    }, 100);
+  };
+
   const openFaceModal = async (emp: Employee) => {
     setError(null);
     setCaptureWarning(null);
@@ -185,6 +232,11 @@ export function EmployeesTab({
     setExistingFaces([]);
     setLoadingExistingFaces(true);
 
+    const isTouchDevice =
+      typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
+    const initialFacing: 'environment' | 'user' = isTouchDevice ? 'environment' : 'user';
+    setCameraFacing(initialFacing);
+
     apiRequest<{ faces: Array<{ id: string; photo_url: string; created_at: string }> }>(
       `/api/admin/employees/${emp.id}`
     )
@@ -193,21 +245,23 @@ export function EmployeesTab({
       .finally(() => setLoadingExistingFaces(false));
 
     try {
-      await getFaceApi();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
-      streamRef.current = stream;
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
-      }, 100);
+      await startRegistrationCamera(initialFacing);
     } catch (err) {
       setCaptureWarning(
         err instanceof Error ? err.message : 'Unable to start camera/face models'
+      );
+    }
+  };
+
+  const handleSwitchCamera = async () => {
+    const nextFacing: 'environment' | 'user' =
+      cameraFacing === 'environment' ? 'user' : 'environment';
+    setCaptureWarning(null);
+    try {
+      await startRegistrationCamera(nextFacing);
+    } catch (err) {
+      setCaptureWarning(
+        err instanceof Error ? err.message : 'Unable to switch camera'
       );
     }
   };
@@ -259,9 +313,12 @@ export function EmployeesTab({
     setCapturing(true);
     try {
       const video = videoRef.current;
+      const vw = video.videoWidth || 640;
+      const vh = video.videoHeight || 480;
+      const scale = vw > 800 ? 800 / vw : 1;
       const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth || 640;
-      canvas.height = video.videoHeight || 480;
+      canvas.width = Math.round(vw * scale);
+      canvas.height = Math.round(vh * scale);
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('Canvas unavailable');
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -1024,8 +1081,19 @@ export function EmployeesTab({
                 ref={videoRef}
                 playsInline
                 muted
-                className="aspect-[4/3] w-full scale-x-[-1] object-cover"
+                className={`aspect-[4/3] w-full object-cover ${
+                  cameraFacing === 'user' ? 'scale-x-[-1]' : ''
+                }`}
               />
+              <button
+                type="button"
+                onClick={handleSwitchCamera}
+                className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-black/85"
+                title="Switch between Back and Front camera"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {cameraFacing === 'environment' ? 'Back Cam' : 'Front Cam'}
+              </button>
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <div
                   className={`h-44 w-36 rounded-full border-2 border-dashed ${
