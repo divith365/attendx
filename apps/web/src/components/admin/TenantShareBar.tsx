@@ -67,6 +67,7 @@ export function TenantShareBar({
 
   const cleanSlug = (tenantSlug ?? '').trim().toLowerCase();
   const companyUrl = cleanSlug ? `${origin}/${cleanSlug}` : '';
+  const qrInstallUrl = companyUrl ? `${companyUrl}?install=1` : '';
   const appLabel = formatTenantAppName(tenantName, tenantShortName);
 
   const whatsappMessage = companyUrl
@@ -95,13 +96,13 @@ export function TenantShareBar({
   };
 
   useEffect(() => {
-    if (!qrOpen || !companyUrl || !canvasRef.current) return;
+    if (!qrOpen || !qrInstallUrl || !canvasRef.current) return;
     let cancelled = false;
     const canvas = canvasRef.current;
     const size = 320;
 
     const renderQrWithCenterBadge = async () => {
-      await QRCode.toCanvas(canvas, companyUrl, {
+      await QRCode.toCanvas(canvas, qrInstallUrl, {
         width: size,
         margin: 2,
         errorCorrectionLevel: 'H',
@@ -185,7 +186,7 @@ export function TenantShareBar({
     return () => {
       cancelled = true;
     };
-  }, [qrOpen, companyUrl, tenantLogoUrl, tenantName, cleanSlug]);
+  }, [qrOpen, qrInstallUrl, tenantLogoUrl, tenantName, cleanSlug]);
 
   const handlePrintPoster = () => {
     if (!qrPngUrl) return;
@@ -224,7 +225,7 @@ export function TenantShareBar({
     <p class="sub">${safeApp}</p>
     <img src="${qrPngUrl}" alt="Company QR Code" />
     <p class="url">${safeUrl}</p>
-    <p class="hint">Scan with your phone camera to login with your mobile number, register your face photo &amp; install the attendance app.</p>
+    <p class="hint">Scan with your phone camera to install the ${safeApp} app, then login with your mobile number &amp; register your face photo.</p>
   </div>
   <script>window.onload = function() { window.print(); };</script>
 </body>

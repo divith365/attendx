@@ -3,7 +3,17 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Building2, KeyRound, Phone, ShieldCheck, UserCheck } from 'lucide-react';
+import {
+  Building2,
+  CheckCircle2,
+  Download,
+  KeyRound,
+  Phone,
+  Share,
+  ShieldCheck,
+  Smartphone,
+  UserCheck,
+} from 'lucide-react';
 import type { SessionUser } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
 import { ensureDeviceId, requestPersistentStorage } from '@/lib/device-id';
@@ -11,6 +21,13 @@ import { InstallAppBanner } from '@/components/InstallAppBanner';
 import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { syncTenantPwaHead } from '@/lib/pwa-branding';
+import {
+  detectDevicePlatform,
+  getDeferredInstallPrompt,
+  isStandalonePwa,
+  subscribeInstallState,
+  triggerNativeInstall,
+} from '@/lib/pwa-install';
 
 interface ResolvedTenant {
   slug?: string;
@@ -33,6 +50,15 @@ export default function LoginPage() {
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [installMode, setInstallMode] = useState(false);
+  const [hasNativePrompt, setHasNativePrompt] = useState(false);
+  const [installedNotice, setInstalledNotice] = useState(false);
+  const [installFallbackHint, setInstallFallbackHint] = useState(false);
+  const [installingApp, setInstallingApp] = useState(false);
+  const [platform, setPlatform] = useState<{ isIos: boolean; isMobile: boolean }>({
+    isIos: false,
+    isMobile: false,
+  });
   const submittingRef = useRef(false);
   const pinInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -40,6 +66,7 @@ export default function LoginPage() {
     const params = new URLSearchParams(window.location.search);
     const qTenant = (params.get('tenant') || '').trim().toLowerCase();
     const qRole = params.get('role');
+    const qInstall = params.get('install') === '1';
     if (qRole === 'admin') {
       setRole('admin');
     }
@@ -53,6 +80,20 @@ export default function LoginPage() {
       setTenantSlug(initial);
       resolveTenant(initial);
     }
+
+    setPlatform(detectDevicePlatform());
+    const syncInstall = () => {
+      const standalone = isStandalonePwa();
+      setHasNativePrompt(Boolean(getDeferredInstallPrompt()));
+      if (standalone) {
+        setInstallMode(false);
+      }
+    };
+    syncInstall();
+    if (qInstall && !isStandalonePwa()) {
+      setInstallMode(true);
+    }
+    return subscribeInstallState(syncInstall);
   }, []);
 
   useEffect(() => {
@@ -151,6 +192,25 @@ export default function LoginPage() {
     await performLogin(pin);
   };
 
+  const handleInstallAppClick = async () => {
+    if (!hasNativePrompt) {
+      setInstallFallbackHint(true);
+      return;
+    }
+    setInstallingApp(true);
+    try {
+      const outcome = await triggerNativeInstall();
+      if (outcome === 'accepted') {
+        setInstalledNotice(true);
+        setInstallMode(false);
+      } else if (outcome === 'unavailable') {
+        setInstallFallbackHint(true);
+      }
+    } finally {
+      setInstallingApp(false);
+    }
+  };
+
   const hideSlugInput = hasSlugFromUrl && (resolvingTenant || Boolean(resolvedTenant));
   const displayOrgTitle = resolvedTenant
     ? resolvedTenant.status === 'active'
@@ -161,7 +221,98 @@ export default function LoginPage() {
   const tenantIconUrl = resolvedTenant?.logo_url
     ? resolveFileUrl(resolvedTenant.logo_url)
     : null;
+  const appDisplayName = resolvedTenant?.app_name?.trim() || 'AttendX';
   const isAdminRole = role === 'admin';
+
+  if (installMode) {
+    return (
+      <div className="flex min-h-screen flex-col bg-gradient-to-br from-sky-50 via-blue-50 to-indigo-100">
+        <div className="flex flex-1 flex-col items-center justify-center px-4 py-10">
+          <div className="w-full max-w-md rounded-2xl border-2 border-blue-200 bg-white p-6 text-center shadow-xl sm:p-8">
+            {tenantIconUrl ? (
+              <img
+                src={tenantIconUrl}
+                alt={resolvedTenant?.name || 'Organization logo'}
+                className="mx-auto mb-3 h-16 w-16 rounded-2xl border border-slate-200 bg-white object-contain p-1.5 shadow-sm"
+              />
+            ) : (
+              <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-sm">
+                <Smartphone className="h-7 w-7" />
+              </div>
+            )}
+
+            <h1 className="text-xl font-bold text-slate-900">
+              {resolvedTenant ? displayOrgTitle : 'AttendX'}
+            </h1>
+            <p className="mt-1 text-xs font-semibold text-blue-700">{appDisplayName}</p>
+            <p className="mt-3 text-sm text-slate-600">
+              Install the attendance app on your phone to login with your mobile number and mark
+              daily attendance.
+            </p>
+
+            {platform.isIos && !hasNativePrompt ? (
+              <div className="mt-5 rounded-xl border border-blue-100 bg-blue-50/70 p-4 text-left text-xs text-slate-700">
+                <p className="font-bold text-slate-900">Install on iPhone / iPad (Safari):</p>
+                <ol className="mt-2 space-y-1.5">
+                  <li className="flex items-center gap-2">
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[11px] font-bold text-white">
+                      1
+                    </span>
+                    <span>
+                      Tap the <Share className="mx-0.5 inline h-3.5 w-3.5 text-blue-600" />{' '}
+                      <strong>Share</strong> icon in Safari
+                    </span>
+                  </li>
+                  <li className="flex items-center gap-2">
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[11px] font-bold text-white">
+                      2
+                    </span>
+                    <span>
+                      Tap <strong>Add to Home Screen</strong>
+                    </span>
+                  </li>
+                </ol>
+              </div>
+            ) : (
+              <div className="mt-5 space-y-3">
+                <button
+                  type="button"
+                  onClick={handleInstallAppClick}
+                  disabled={installingApp}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white shadow-md transition hover:bg-blue-700 disabled:opacity-60"
+                >
+                  <Download className="h-4 w-4" />
+                  {installingApp ? 'Opening Install...' : `Install ${appDisplayName}`}
+                </button>
+                {installFallbackHint && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-left text-xs text-amber-900">
+                    If the install popup did not open, make sure this page is open in{' '}
+                    <strong>Chrome</strong> (not an in-app scanner), then tap{' '}
+                    <strong>&vellip;</strong> &rarr; <strong>Install app</strong>. If already
+                    installed, open it from your Home Screen or continue below.
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="mt-6 border-t border-slate-100 pt-4">
+              <button
+                type="button"
+                onClick={() => setInstallMode(false)}
+                className="text-xs font-semibold text-slate-600 hover:text-blue-700"
+              >
+                Continue to Login in Browser &rarr;
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-5">
+            <TrustWorkLogoButton align="center" />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -172,6 +323,12 @@ export default function LoginPage() {
       }`}
     >
       <div className="flex flex-1 flex-col items-center justify-center px-4 py-10">
+      {installedNotice && (
+        <div className="mb-4 flex w-full max-w-md items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-900 shadow-sm">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+          <span>App installed! Open it anytime from your Home Screen or sign in below.</span>
+        </div>
+      )}
       <InstallAppBanner
         className="mb-4 w-full max-w-md"
         appName={resolvedTenant?.app_name}

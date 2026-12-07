@@ -37,7 +37,7 @@ export const onRequest = async (context: {
   if (TENANT_SLUG_RE.test(slug)) {
     const url = new URL(context.request.url);
     url.pathname = '/login';
-    url.search = `?tenant=${encodeURIComponent(slug)}`;
+    url.searchParams.set('tenant', slug);
     return Response.redirect(url.toString(), 302);
   }
 
