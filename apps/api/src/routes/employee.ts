@@ -12,6 +12,7 @@ import {
 } from '@attendance/shared';
 import type { AppEnv } from '../types.js';
 import { signFileUrl } from '../lib/crypto.js';
+import { writeAuditLog } from '../lib/audit.js';
 import {
   appendFlag,
   findOpenPunchIn,
@@ -21,6 +22,68 @@ import {
   hasCompletedDailyAttendanceFromRows,
 } from '../lib/punch-helpers.js';
 import { requireAuth } from '../middleware/auth.js';
+
+function buildPunchAuditSummary(params: {
+  employeeName: string;
+  type: 'in' | 'out';
+  status: 'accepted' | 'pending' | 'rejected';
+  reason: string | null;
+  score: number | null;
+  threshold: number;
+  distanceM: number | null;
+  locationName: string | null;
+  accuracy: number;
+  minGpsAccuracyM: number;
+  newDevice: number;
+}): { action: string; summary: string } {
+  const dir = params.type.toUpperCase();
+  const scoreTxt = params.score !== null ? params.score.toFixed(2) : 'N/A';
+  const threshTxt = params.threshold.toFixed(2);
+  const distTxt = params.distanceM !== null ? `${Math.round(params.distanceM)}m` : null;
+
+  if (params.status === 'accepted') {
+    const parts = [`score ${scoreTxt}`];
+    if (distTxt && params.locationName) parts.push(`${distTxt} from ${params.locationName}`);
+    if (params.newDevice === 1) parts.push('new device');
+    return {
+      action: 'punch_accepted',
+      summary: `${params.employeeName} punched ${dir} (${parts.join(', ')})`,
+    };
+  }
+
+  const action = params.status === 'pending' ? 'punch_pending' : 'punch_rejected';
+  let summary: string;
+  switch (params.reason) {
+    case 'outside_fence':
+      summary = `${params.employeeName} tried punch ${dir} from outside fence${
+        distTxt && params.locationName ? ` (${distTxt} from ${params.locationName})` : ''
+      }`;
+      break;
+    case 'poor_gps_accuracy':
+      summary = `${params.employeeName} tried punch ${dir} with poor GPS accuracy (${Math.round(params.accuracy)}m > ${params.minGpsAccuracyM}m)`;
+      break;
+    case 'no_assigned_location':
+      summary = `${params.employeeName} tried punch ${dir} without an assigned work site`;
+      break;
+    case 'liveness_failed':
+      summary = `${params.employeeName} failed liveness check on punch ${dir}`;
+      break;
+    case 'face_mismatch':
+      summary = `${params.employeeName} tried punch ${dir} without proper face match (score ${scoreTxt} > ${threshTxt})`;
+      break;
+    case 'no_registered_faces':
+      summary = `${params.employeeName} tried punch ${dir} with no registered face photos`;
+      break;
+    case 'lookalike_flag':
+      summary = `${params.employeeName} flagged for look-alike check on punch ${dir} (score ${scoreTxt})`;
+      break;
+    default:
+      summary = `${params.employeeName} tried punch ${dir} (${params.reason || params.status})`;
+      break;
+  }
+
+  return { action, summary };
+}
 
 const employeeRoutes = new Hono<AppEnv>();
 
@@ -570,6 +633,42 @@ employeeRoutes.post('/punch', async (c) => {
       serverTime
     )
     .run();
+
+  const punchAudit = buildPunchAuditSummary({
+    employeeName: session.name,
+    type,
+    status,
+    reason,
+    score: effectiveScore,
+    threshold: settings.match_threshold,
+    distanceM: geofence.distance_m,
+    locationName: geofence.location?.name ?? null,
+    accuracy,
+    minGpsAccuracyM: settings.min_gps_accuracy_m,
+    newDevice,
+  });
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'employee',
+    actorId: session.sub,
+    employeeId: session.sub,
+    punchId,
+    action: punchAudit.action,
+    newValue: {
+      type,
+      status,
+      reason,
+      score: effectiveScore,
+      threshold: settings.match_threshold,
+      distance_m: geofence.distance_m !== null ? Math.round(geofence.distance_m) : null,
+      accuracy: Math.round(accuracy),
+      location: geofence.location?.name ?? null,
+      new_device: newDevice === 1,
+      flags,
+    },
+    reason: punchAudit.summary,
+  });
 
   const savedPunch = await c.env.DB.prepare(
     `SELECT p.*, l.name as location_name

@@ -9,3 +9,74 @@ body {
   color: #0f172a;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
+
+@keyframes faceBlink {
+  0%, 35%, 55%, 100% {
+    transform: scaleY(1);
+  }
+  42%, 48% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes faceTurnLeft {
+  0%, 15%, 100% {
+    transform: translateX(0);
+  }
+  45%, 75% {
+    transform: translateX(-4.5px);
+  }
+}
+
+@keyframes faceTurnRight {
+  0%, 15%, 100% {
+    transform: translateX(0);
+  }
+  45%, 75% {
+    transform: translateX(4.5px);
+  }
+}
+
+@keyframes faceArrowLeft {
+  0%, 100% {
+    opacity: 0.35;
+    transform: translateX(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateX(-2px);
+  }
+}
+
+@keyframes faceArrowRight {
+  0%, 100% {
+    opacity: 0.35;
+    transform: translateX(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateX(2px);
+  }
+}
+
+.animate-face-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: faceBlink 1.8s ease-in-out infinite;
+}
+
+.animate-face-turn-left {
+  animation: faceTurnLeft 2s ease-in-out infinite;
+}
+
+.animate-face-turn-right {
+  animation: faceTurnRight 2s ease-in-out infinite;
+}
+
+.animate-face-arrow-left {
+  animation: faceArrowLeft 1.4s ease-in-out infinite;
+}
+
+.animate-face-arrow-right {
+  animation: faceArrowRight 1.4s ease-in-out infinite;
+}

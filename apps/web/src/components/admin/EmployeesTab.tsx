@@ -21,6 +21,7 @@ import {
   type Shift,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
+import { FaceGuideAvatar, type FaceGuidePose } from '@/components/FaceGuideAvatar';
 import { PinInput } from '@/components/PinInput';
 import {
   checkLiveRegistrationQuality,
@@ -29,10 +30,38 @@ import {
   type FrameQualityReport,
 } from '@/lib/face-api-client';
 
+const REGISTRATION_POSE_STEPS: Array<{ pose: FaceGuidePose; label: string }> = [
+  { pose: 'straight', label: 'Photo 1/5: Look straight at the camera' },
+  { pose: 'turn_left', label: 'Photo 2/5: Turn slightly left (~10°)' },
+  { pose: 'turn_right', label: 'Photo 3/5: Turn slightly right (~10°)' },
+  { pose: 'straight', label: 'Photo 4/5: Look straight (natural expression)' },
+  { pose: 'turn_left', label: 'Photo 5/5: Slight angle or alternate lighting' },
+];
+
 interface CapturedFace {
   blob: Blob;
   previewUrl: string;
   descriptor: number[];
+}
+
+type EmployeeOnboardingFilter =
+  | 'all'
+  | 'waiting_login'
+  | 'pin_set'
+  | 'needs_faces'
+  | 'inactive';
+
+function matchesOnboardingFilter(
+  emp: Employee & { rereg_flag?: number },
+  filter: EmployeeOnboardingFilter
+): boolean {
+  if (filter === 'waiting_login') return emp.active === 1 && emp.must_change_pin === 1;
+  if (filter === 'pin_set') return emp.active === 1 && emp.must_change_pin === 0;
+  if (filter === 'needs_faces') {
+    return emp.active === 1 && ((emp.face_count || 0) < 3 || emp.rereg_flag === 1);
+  }
+  if (filter === 'inactive') return emp.active === 0;
+  return true;
 }
 
 export function EmployeesTab({
@@ -54,6 +83,7 @@ export function EmployeesTab({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [onboardingFilter, setOnboardingFilter] = useState<EmployeeOnboardingFilter>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkWorking, setBulkWorking] = useState(false);
   const [form, setForm] = useState({
@@ -101,6 +131,13 @@ export function EmployeesTab({
   // Devices modal
   const [deviceEmp, setDeviceEmp] = useState<Employee | null>(null);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
+
+  // Type DELETE confirmation modal for employee deactivation/face-deletion
+  const [deleteTarget, setDeleteTarget] = useState<
+    { mode: 'single'; emp: Employee } | { mode: 'bulk'; ids: string[] } | null
+  >(null);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletingTarget, setDeletingTarget] = useState(false);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -410,12 +447,36 @@ export function EmployeesTab({
     }
   };
 
-  const handleDeactivate = async (emp: Employee) => {
-    if (!window.confirm(`Deactivate ${emp.name} and permanently delete their face photos?`)) {
-      return;
+  const handleDeactivate = (emp: Employee) => {
+    setError(null);
+    setDeleteConfirmText('');
+    setDeleteTarget({ mode: 'single', emp });
+  };
+
+  const confirmDeleteEmployees = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteTarget || deleteConfirmText.trim() !== 'DELETE') return;
+    setDeletingTarget(true);
+    setError(null);
+    try {
+      if (deleteTarget.mode === 'single') {
+        await apiRequest(`/api/admin/employees/${deleteTarget.emp.id}`, { method: 'DELETE' });
+        setSelectedIds((prev) => prev.filter((id) => id !== deleteTarget.emp.id));
+      } else {
+        await apiRequest('/api/admin/employees/bulk-status', {
+          method: 'POST',
+          body: JSON.stringify({ employee_ids: deleteTarget.ids, active: 0 }),
+        });
+        setSelectedIds([]);
+      }
+      setDeleteTarget(null);
+      setDeleteConfirmText('');
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to deactivate employee(s)');
+    } finally {
+      setDeletingTarget(false);
     }
-    await apiRequest(`/api/admin/employees/${emp.id}`, { method: 'DELETE' });
-    await onReload();
   };
 
   const handleActivate = async (emp: Employee) => {
@@ -437,25 +498,35 @@ export function EmployeesTab({
     );
   };
 
+  const filteredEmployees = employees.filter((e) =>
+    matchesOnboardingFilter(e, onboardingFilter)
+  );
+  const onboardingCounts = {
+    all: employees.length,
+    waiting_login: employees.filter((e) => matchesOnboardingFilter(e, 'waiting_login')).length,
+    pin_set: employees.filter((e) => matchesOnboardingFilter(e, 'pin_set')).length,
+    needs_faces: employees.filter((e) => matchesOnboardingFilter(e, 'needs_faces')).length,
+    inactive: employees.filter((e) => matchesOnboardingFilter(e, 'inactive')).length,
+  };
+
   const allSelected =
-    employees.length > 0 && employees.every((e) => selectedIds.includes(e.id));
+    filteredEmployees.length > 0 &&
+    filteredEmployees.every((e) => selectedIds.includes(e.id));
 
   const toggleSelectAll = () => {
     if (allSelected) {
       setSelectedIds([]);
     } else {
-      setSelectedIds(employees.map((e) => e.id));
+      setSelectedIds(filteredEmployees.map((e) => e.id));
     }
   };
 
   const handleBulkStatus = async (active: 0 | 1) => {
     if (selectedIds.length === 0) return;
-    if (
-      active === 0 &&
-      !window.confirm(
-        `Deactivate ${selectedIds.length} selected employee(s) and permanently delete their face photos?`
-      )
-    ) {
+    if (active === 0) {
+      setError(null);
+      setDeleteConfirmText('');
+      setDeleteTarget({ mode: 'bulk', ids: [...selectedIds] });
       return;
     }
     setBulkWorking(true);
@@ -482,6 +553,20 @@ export function EmployeesTab({
     setDevices(res.devices);
   };
 
+  const filterOptions: Array<{
+    key: EmployeeOnboardingFilter;
+    label: string;
+    count: number;
+  }> = [
+    { key: 'all', label: 'All', count: onboardingCounts.all },
+    { key: 'waiting_login', label: 'Waiting Login', count: onboardingCounts.waiting_login },
+    { key: 'pin_set', label: 'Logged In (PIN Set)', count: onboardingCounts.pin_set },
+    { key: 'needs_faces', label: 'Needs Faces / Re-reg', count: onboardingCounts.needs_faces },
+    ...(onboardingCounts.inactive > 0
+      ? [{ key: 'inactive' as const, label: 'Inactive', count: onboardingCounts.inactive }]
+      : []),
+  ];
+
   return (
     <div className="space-y-4">
       {error && (
@@ -492,14 +577,14 @@ export function EmployeesTab({
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          {employees.length > 0 && (
+          {filteredEmployees.length > 0 && (
             <label className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700">
               <input
                 type="checkbox"
                 checked={allSelected}
                 onChange={toggleSelectAll}
               />
-              Select All ({employees.length})
+              Select All ({filteredEmployees.length})
             </label>
           )}
           {selectedIds.length > 0 && (
@@ -541,6 +626,31 @@ export function EmployeesTab({
           <Plus className="h-4 w-4" /> Register Employee
         </button>
       </div>
+
+      {employees.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {filterOptions.map((opt) => {
+            const active = onboardingFilter === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => {
+                  setOnboardingFilter(opt.key);
+                  setSelectedIds([]);
+                }}
+                className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                  active
+                    ? 'bg-slate-900 text-white'
+                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {opt.label} ({opt.count})
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {showAdd && (
         <form onSubmit={handleCreate} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
@@ -656,7 +766,7 @@ export function EmployeesTab({
 
       {/* Mobile card list (all action buttons immediately visible without horizontal scrolling) */}
       <div className="space-y-3 md:hidden">
-        {employees.map((emp) => {
+        {filteredEmployees.map((emp) => {
           const assignedNames = (emp.location_ids || [])
             .map((id) => locations.find((l) => l.id === id)?.name)
             .filter(Boolean);
@@ -683,15 +793,28 @@ export function EmployeesTab({
                     </p>
                   </div>
                 </label>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                    emp.active === 1
-                      ? 'bg-emerald-50 text-emerald-700'
-                      : 'bg-slate-100 text-slate-500'
-                  }`}
-                >
-                  {emp.active === 1 ? 'Active' : 'Inactive'}
-                </span>
+                <div className="flex flex-col items-end gap-1">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                      emp.active === 1
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    {emp.active === 1 ? 'Active' : 'Inactive'}
+                  </span>
+                  {emp.active === 1 && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        emp.must_change_pin === 1
+                          ? 'bg-amber-50 text-amber-700'
+                          : 'bg-sky-50 text-sky-700'
+                      }`}
+                    >
+                      {emp.must_change_pin === 1 ? 'Waiting Login' : 'PIN Set'}
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -795,9 +918,11 @@ export function EmployeesTab({
             </div>
           );
         })}
-        {employees.length === 0 && (
+        {filteredEmployees.length === 0 && (
           <div className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500">
-            No employees registered yet.
+            {employees.length === 0
+              ? 'No employees registered yet.'
+              : 'No employees match this filter.'}
           </div>
         )}
       </div>
@@ -821,7 +946,7 @@ export function EmployeesTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {employees.map((emp) => {
+              {filteredEmployees.map((emp) => {
                 const assignedNames = (emp.location_ids || [])
                   .map((id) => locations.find((l) => l.id === id)?.name)
                   .filter(Boolean);
@@ -885,7 +1010,18 @@ export function EmployeesTab({
                   </td>
                   <td className="px-4 py-3">
                     {emp.active === 1 ? (
-                      <span className="text-emerald-700 font-semibold">Active</span>
+                      <div className="flex flex-col items-start gap-1">
+                        <span className="font-semibold text-emerald-700">Active</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            emp.must_change_pin === 1
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-sky-50 text-sky-700'
+                          }`}
+                        >
+                          {emp.must_change_pin === 1 ? 'Waiting Login' : 'PIN Set'}
+                        </span>
+                      </div>
                     ) : (
                       <span className="text-slate-400">Inactive</span>
                     )}
@@ -944,10 +1080,12 @@ export function EmployeesTab({
                 </tr>
                 );
               })}
-              {employees.length === 0 && (
+              {filteredEmployees.length === 0 && (
                 <tr>
                   <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
-                    No employees registered yet.
+                    {employees.length === 0
+                      ? 'No employees registered yet.'
+                      : 'No employees match this filter.'}
                   </td>
                 </tr>
               )}
@@ -1152,16 +1290,12 @@ export function EmployeesTab({
                 />
               </div>
               {captured.length < 5 && (
-                <div className="pointer-events-none absolute bottom-2 left-2 right-2 rounded-lg bg-black/65 px-2.5 py-1 text-center text-[11px] font-semibold text-white">
-                  {
-                    [
-                      'Photo 1/5: Look straight at the camera',
-                      'Photo 2/5: Turn slightly left',
-                      'Photo 3/5: Turn slightly right',
-                      'Photo 4/5: Look straight (natural expression)',
-                      'Photo 5/5: Slight angle or alternate lighting',
-                    ][captured.length]
-                  }
+                <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex items-center justify-center gap-2.5 rounded-lg bg-black/70 px-3 py-1.5 text-[11px] font-semibold text-white">
+                  <FaceGuideAvatar
+                    pose={REGISTRATION_POSE_STEPS[captured.length].pose}
+                    size={34}
+                  />
+                  <span>{REGISTRATION_POSE_STEPS[captured.length].label}</span>
                 </div>
               )}
             </div>
@@ -1339,6 +1473,69 @@ export function EmployeesTab({
                 className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 {resettingPin ? 'Saving...' : 'Reset PIN'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <form
+            onSubmit={confirmDeleteEmployees}
+            className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-red-700">
+                {deleteTarget.mode === 'single'
+                  ? `Deactivate ${deleteTarget.emp.name}`
+                  : `Deactivate ${deleteTarget.ids.length} Employee(s)`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteConfirmText('');
+                }}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+              >
+                Close
+              </button>
+            </div>
+            <p className="text-xs text-slate-600">
+              {deleteTarget.mode === 'single'
+                ? `This will deactivate ${deleteTarget.emp.name} (${deleteTarget.emp.emp_code}) and permanently delete their registered face photos.`
+                : `This will deactivate ${deleteTarget.ids.length} selected employee(s) and permanently delete their registered face photos.`}
+            </p>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Type <span className="font-mono font-bold text-red-600">DELETE</span> to confirm
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value.toUpperCase())}
+                placeholder="DELETE"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm uppercase outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteConfirmText('');
+                }}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={deletingTarget || deleteConfirmText.trim() !== 'DELETE'}
+                className="rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {deletingTarget ? 'Deactivating...' : 'Confirm Deactivate'}
               </button>
             </div>
           </form>

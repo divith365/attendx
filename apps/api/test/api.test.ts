@@ -1090,6 +1090,54 @@ describe('Multi-tenant SaaS Attendance API', () => {
     });
     expect(saEmpBlocked.status).toBe(403);
 
+    // Public tenant resolve includes logo_url property
+    const resolveRes = await apiFetch('/api/tenants/resolve?slug=acme', new CookieJar());
+    expect(resolveRes.status).toBe(200);
+    const resolveJson = (await resolveRes.json()) as {
+      tenant: { name: string; slug: string; logo_url: string | null };
+    };
+    expect(resolveJson.tenant.name).toBe('Acme Corp');
+    expect(resolveJson.tenant.slug).toBe('acme');
+    expect(resolveJson.tenant).toHaveProperty('logo_url');
+
+    // 12k. Employee login/logout & punch attempt audit logs + employee_id & category filtering
+    const logoutAuditTestJar = new CookieJar();
+    const logoutTestLogin = await apiFetch('/api/auth/login', logoutAuditTestJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tenant_slug: 'acme',
+        phone: '9876543210',
+        pin: '555666',
+        role: 'employee',
+      }),
+    });
+    expect(logoutTestLogin.status).toBe(200);
+    await apiFetch('/api/auth/logout', logoutAuditTestJar, { method: 'POST' });
+
+    const empAuditRes = await apiFetch(
+      `/api/admin/audit?employee_id=${empId}&limit=50`,
+      adminAJar
+    );
+    expect(empAuditRes.status).toBe(200);
+    const empAuditJson = (await empAuditRes.json()) as {
+      logs: Array<{ action: string; employee_id: string | null; reason: string | null }>;
+    };
+    expect(empAuditJson.logs.every((l) => l.employee_id === empId)).toBe(true);
+    expect(empAuditJson.logs.some((l) => l.action === 'employee_login_success')).toBe(true);
+    expect(empAuditJson.logs.some((l) => l.action === 'employee_logout')).toBe(true);
+    expect(empAuditJson.logs.some((l) => l.action === 'punch_accepted')).toBe(true);
+
+    const alertAuditRes = await apiFetch(
+      `/api/admin/audit?employee_id=${emp2Id}&category=alerts`,
+      adminAJar
+    );
+    expect(alertAuditRes.status).toBe(200);
+    const alertAuditJson = (await alertAuditRes.json()) as {
+      logs: Array<{ action: string; reason: string | null }>;
+    };
+    expect(alertAuditJson.logs.some((l) => l.action === 'punch_pending')).toBe(true);
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',

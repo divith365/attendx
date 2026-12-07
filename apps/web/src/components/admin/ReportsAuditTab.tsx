@@ -1,13 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Download, FileSpreadsheet, FileText, Smartphone, Trash2 } from 'lucide-react';
+import { Download, FileSpreadsheet, FileText, RefreshCw, Smartphone, Trash2 } from 'lucide-react';
 import {
   formatDateTimeDDMMYYYY12Hr,
   formatMonthLabel,
   getLocalParts,
   MONTH_ABBR,
   type AuditLog,
+  type Employee,
 } from '@attendance/shared';
 import { apiRequest, getApiBase, resolveFileUrl } from '@/lib/api';
 import {
@@ -77,13 +78,60 @@ interface SharedDeviceRow {
   employees: string;
 }
 
+interface TenantAuditRow extends AuditLog {
+  employee_name?: string | null;
+  emp_code?: string | null;
+  actor_name?: string | null;
+}
+
+function parseAuditMeta(log: TenantAuditRow): string[] {
+  const tags: string[] = [];
+  if (!log.new_value) return tags;
+  try {
+    const val = JSON.parse(log.new_value) as Record<string, unknown>;
+    if (typeof val.score === 'number') {
+      tags.push(`Score ${val.score.toFixed(2)}`);
+    }
+    if (typeof val.distance_m === 'number') {
+      tags.push(`${val.distance_m}m`);
+    }
+    if (val.new_device === true) {
+      tags.push('New device');
+    }
+    if (typeof val.ip === 'string' && val.ip !== 'unknown') {
+      tags.push(`IP ${val.ip}`);
+    }
+  } catch {
+    // ignore non-JSON metadata
+  }
+  return tags;
+}
+
+function auditBadgeClass(action: string): string {
+  if (action === 'punch_rejected' || action === 'employee_login_failed') {
+    return 'bg-red-100 text-red-700';
+  }
+  if (action === 'punch_pending') {
+    return 'bg-amber-100 text-amber-800';
+  }
+  if (action === 'punch_accepted' || action === 'employee_login_success') {
+    return 'bg-emerald-100 text-emerald-700';
+  }
+  if (action === 'employee_logout' || action === 'change_pin') {
+    return 'bg-blue-50 text-blue-700';
+  }
+  return 'bg-slate-100 text-slate-700';
+}
+
 export function ReportsAuditTab({
+  employees = [],
   timezone,
   tenantName,
   tenantAddress,
   tenantGst,
   tenantLogoUrl,
 }: {
+  employees?: Employee[];
   timezone: string;
   tenantName: string;
   tenantAddress?: string | null;
@@ -97,9 +145,9 @@ export function ReportsAuditTab({
   const [sessions, setSessions] = useState<ReportSessionRow[]>([]);
   const [exceptions, setExceptions] = useState<ReportExceptionRow[]>([]);
   const [sharedDevices, setSharedDevices] = useState<SharedDeviceRow[]>([]);
-  const [auditLogs, setAuditLogs] = useState<
-    Array<AuditLog & { employee_name?: string; emp_code?: string }>
-  >([]);
+  const [auditLogs, setAuditLogs] = useState<TenantAuditRow[]>([]);
+  const [auditEmpFilter, setAuditEmpFilter] = useState<string>('all');
+  const [auditCategoryFilter, setAuditCategoryFilter] = useState<string>('all');
   const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
   const [clearingAudit, setClearingAudit] = useState(false);
 
@@ -109,32 +157,41 @@ export function ReportsAuditTab({
   const periodLabel = formatMonthLabel(month);
 
   const loadReports = useCallback(async () => {
-    const [repRes, audRes] = await Promise.all([
-      apiRequest<{
-        summary: ReportRow[];
-        sessions: ReportSessionRow[];
-        exceptions: ReportExceptionRow[];
-        shared_devices: SharedDeviceRow[];
-      }>(`/api/admin/reports?month=${encodeURIComponent(month)}`),
-      apiRequest<{ logs: Array<AuditLog & { employee_name?: string; emp_code?: string }> }>(
-        '/api/admin/audit'
-      ),
-    ]);
+    const repRes = await apiRequest<{
+      summary: ReportRow[];
+      sessions: ReportSessionRow[];
+      exceptions: ReportExceptionRow[];
+      shared_devices: SharedDeviceRow[];
+    }>(`/api/admin/reports?month=${encodeURIComponent(month)}`);
     setSummary(repRes.summary);
     setSessions(repRes.sessions || []);
     setExceptions(repRes.exceptions || []);
     setSharedDevices(repRes.shared_devices);
-    setAuditLogs(audRes.logs);
   }, [month]);
+
+  const loadAuditLogs = useCallback(async () => {
+    const params = new URLSearchParams();
+    if (auditEmpFilter !== 'all') params.set('employee_id', auditEmpFilter);
+    if (auditCategoryFilter !== 'all') params.set('category', auditCategoryFilter);
+    const qs = params.toString();
+    const audRes = await apiRequest<{ logs: TenantAuditRow[] }>(
+      `/api/admin/audit${qs ? `?${qs}` : ''}`
+    );
+    setAuditLogs(audRes.logs);
+  }, [auditEmpFilter, auditCategoryFilter]);
 
   useEffect(() => {
     loadReports().catch(() => {});
   }, [loadReports]);
 
+  useEffect(() => {
+    loadAuditLogs().catch(() => {});
+  }, [loadAuditLogs]);
+
   const handleClearAudit = async () => {
     if (
       !window.confirm(
-        'Clear all Admin & System Audit Log entries for your organization? This cannot be undone.'
+        'Clear all Admin & Security Audit Log entries for your organization? This cannot be undone.'
       )
     ) {
       return;
@@ -521,48 +578,122 @@ export function ReportsAuditTab({
       </section>
 
       <section className="rounded-2xl bg-white p-5 shadow-sm">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-slate-900">Admin &amp; System Audit Log</h3>
-          <button
-            type="button"
-            disabled={auditLogs.length === 0 || clearingAudit}
-            onClick={handleClearAudit}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
-            title="Clear all audit logs"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            {clearingAudit ? 'Clearing...' : 'Clear All'}
-          </button>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Activity &amp; Security Audit Log
+            </h3>
+            <p className="text-xs text-slate-500">
+              Employee logins, logouts, punch attempts, fence/face alerts, and admin changes
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter audit logs by employee"
+              value={auditEmpFilter}
+              onChange={(e) => setAuditEmpFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
+            >
+              <option value="all">All Employees</option>
+              {employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.name} ({emp.emp_code})
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter audit logs by event type"
+              value={auditCategoryFilter}
+              onChange={(e) => setAuditCategoryFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
+            >
+              <option value="all">All Events</option>
+              <option value="alerts">Alerts &amp; Failed Attempts</option>
+              <option value="punches">Punch Activity</option>
+              <option value="auth">Login / Logout / PIN</option>
+              <option value="admin">Admin Changes</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => loadAuditLogs()}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh
+            </button>
+            <button
+              type="button"
+              disabled={auditLogs.length === 0 || clearingAudit}
+              onClick={handleClearAudit}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+              title="Clear all audit logs"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {clearingAudit ? 'Clearing...' : 'Clear All'}
+            </button>
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
               <tr>
                 <th className="px-3 py-2">Time</th>
-                <th className="px-3 py-2">Actor</th>
-                <th className="px-3 py-2">Action</th>
-                <th className="px-3 py-2">Employee</th>
-                <th className="px-3 py-2">Reason</th>
+                <th className="px-3 py-2">Employee / Actor</th>
+                <th className="px-3 py-2">Event</th>
+                <th className="px-3 py-2">Details &amp; Score</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {auditLogs.map((log) => (
-                <tr key={log.id}>
-                  <td className="px-3 py-2 whitespace-nowrap text-slate-600">
-                    {formatDateTimeDDMMYYYY12Hr(log.created_at, timezone)}
-                  </td>
-                  <td className="px-3 py-2">{log.actor_type}</td>
-                  <td className="px-3 py-2 font-mono">{log.action}</td>
-                  <td className="px-3 py-2">
-                    {log.employee_name ? `${log.employee_name} (${log.emp_code})` : '—'}
-                  </td>
-                  <td className="px-3 py-2 text-slate-600">{log.reason || '—'}</td>
-                </tr>
-              ))}
+              {auditLogs.map((log) => {
+                const metaTags = parseAuditMeta(log);
+                return (
+                  <tr key={log.id} className="hover:bg-slate-50/70">
+                    <td className="px-3 py-2 whitespace-nowrap text-slate-600">
+                      {formatDateTimeDDMMYYYY12Hr(log.created_at, timezone)}
+                    </td>
+                    <td className="px-3 py-2">
+                      {log.employee_name ? (
+                        <div>
+                          <span className="font-semibold text-slate-900">{log.employee_name}</span>{' '}
+                          <span className="font-mono text-[11px] text-slate-500">
+                            ({log.emp_code})
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="font-medium text-slate-700">
+                          {log.actor_name || log.actor_type}
+                        </span>
+                      )}
+                      <div className="text-[10px] capitalize text-slate-400">{log.actor_type}</div>
+                    </td>
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      <span
+                        className={`inline-block rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold ${auditBadgeClass(log.action)}`}
+                      >
+                        {log.action}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-slate-700">
+                      <div>{log.reason || '—'}</div>
+                      {metaTags.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {metaTags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
               {auditLogs.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-3 py-6 text-center text-slate-500">
-                    No audit log entries.
+                  <td colSpan={4} className="px-3 py-6 text-center text-slate-500">
+                    No audit log entries match the current filters.
                   </td>
                 </tr>
               )}

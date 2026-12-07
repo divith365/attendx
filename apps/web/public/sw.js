@@ -1,4 +1,4 @@
-const APP_CACHE = 'attendance-app-v25';
+const APP_CACHE = 'attendance-app-v26';
 const MODEL_CACHE = 'attendance-models-v1';
 
 const APP_SHELL_URLS = [
@@ -9,6 +9,8 @@ const APP_SHELL_URLS = [
   '/superadmin',
   '/change-pin',
   '/manifest.json',
+  '/icon-192.png',
+  '/icon-512.png',
   '/trustwork-logo.png',
 ];
 

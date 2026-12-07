@@ -5,16 +5,25 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Building2, KeyRound, Phone, ShieldCheck, UserCheck } from 'lucide-react';
 import type { SessionUser } from '@attendance/shared';
-import { ApiError, apiRequest } from '@/lib/api';
+import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
 import { ensureDeviceId, requestPersistentStorage } from '@/lib/device-id';
+import { InstallAppBanner } from '@/components/InstallAppBanner';
 import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
+
+interface ResolvedTenant {
+  name: string;
+  status: string;
+  logo_url?: string | null;
+}
 
 export default function LoginPage() {
   const router = useRouter();
   const [role, setRole] = useState<'employee' | 'admin'>('employee');
   const [tenantSlug, setTenantSlug] = useState('');
-  const [tenantName, setTenantName] = useState<string | null>(null);
+  const [hasSlugFromUrl, setHasSlugFromUrl] = useState(false);
+  const [resolvingTenant, setResolvingTenant] = useState(false);
+  const [resolvedTenant, setResolvedTenant] = useState<ResolvedTenant | null>(null);
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -22,9 +31,13 @@ export default function LoginPage() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const qTenant = params.get('tenant');
-    const saved = window.localStorage.getItem('att_last_tenant') || '';
-    const initial = (qTenant || saved).trim().toLowerCase();
+    const qTenant = (params.get('tenant') || '').trim().toLowerCase();
+    const saved = (window.localStorage.getItem('att_last_tenant') || '').trim().toLowerCase();
+    const initial = qTenant || saved;
+    if (qTenant) {
+      setHasSlugFromUrl(true);
+      setResolvingTenant(true);
+    }
     if (initial) {
       setTenantSlug(initial);
       resolveTenant(initial);
@@ -34,20 +47,20 @@ export default function LoginPage() {
   const resolveTenant = async (slug: string) => {
     const clean = slug.trim().toLowerCase();
     if (clean.length < 2) {
-      setTenantName(null);
+      setResolvedTenant(null);
+      setResolvingTenant(false);
       return;
     }
+    setResolvingTenant(true);
     try {
-      const res = await apiRequest<{ tenant: { name: string; status: string } }>(
+      const res = await apiRequest<{ tenant: ResolvedTenant }>(
         `/api/tenants/resolve?slug=${encodeURIComponent(clean)}`
       );
-      setTenantName(
-        res.tenant.status === 'active'
-          ? res.tenant.name
-          : `${res.tenant.name} (Suspended)`
-      );
+      setResolvedTenant(res.tenant);
     } catch {
-      setTenantName(null);
+      setResolvedTenant(null);
+    } finally {
+      setResolvingTenant(false);
     }
   };
 
@@ -89,17 +102,35 @@ export default function LoginPage() {
     }
   };
 
+  const hideSlugInput = hasSlugFromUrl && (resolvingTenant || Boolean(resolvedTenant));
+  const displayOrgTitle = resolvedTenant
+    ? resolvedTenant.status === 'active'
+      ? resolvedTenant.name
+      : `${resolvedTenant.name} (Suspended)`
+    : 'AttendX';
+
   return (
     <div className="flex min-h-screen flex-col bg-slate-900">
       <div className="flex flex-1 flex-col items-center justify-center px-4 py-10">
+      <InstallAppBanner className="mb-4 w-full max-w-md" />
       <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl sm:p-8">
         <div className="mb-6 text-center">
-          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600 text-white">
-            <ShieldCheck className="h-7 w-7" />
-          </div>
-          <h1 className="text-xl font-bold text-slate-900">AttendX</h1>
+          {resolvedTenant?.logo_url ? (
+            <img
+              src={resolveFileUrl(resolvedTenant.logo_url)}
+              alt={resolvedTenant.name}
+              className="mx-auto mb-3 h-14 w-14 rounded-xl border border-slate-200 bg-white object-contain p-1 shadow-sm"
+            />
+          ) : (
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600 text-white">
+              <ShieldCheck className="h-7 w-7" />
+            </div>
+          )}
+          <h1 className="text-xl font-bold text-slate-900">{displayOrgTitle}</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Sign in to your organization workspace
+            {resolvedTenant
+              ? 'Sign in to your AttendX workspace'
+              : 'Sign in to your organization workspace'}
           </p>
         </div>
 
@@ -131,28 +162,30 @@ export default function LoginPage() {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-600">
-              Organization Code (Slug)
-            </label>
-            <div className="relative">
-              <Building2 className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
-              <input
-                type="text"
-                required
-                value={tenantSlug}
-                onChange={(e) => setTenantSlug(e.target.value.toLowerCase())}
-                onBlur={() => resolveTenant(tenantSlug)}
-                placeholder="e.g. acme-corp"
-                className="w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-              />
+          {!hideSlugInput && (
+            <div>
+              <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-600">
+                Organization Code (Slug)
+              </label>
+              <div className="relative">
+                <Building2 className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  required
+                  value={tenantSlug}
+                  onChange={(e) => setTenantSlug(e.target.value.toLowerCase())}
+                  onBlur={() => resolveTenant(tenantSlug)}
+                  placeholder="e.g. acme-corp"
+                  className="w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+              {resolvedTenant && (
+                <p className="mt-1 text-xs font-medium text-emerald-600">
+                  Organization: {displayOrgTitle}
+                </p>
+              )}
             </div>
-            {tenantName && (
-              <p className="mt-1 text-xs font-medium text-emerald-600">
-                Organization: {tenantName}
-              </p>
-            )}
-          </div>
+          )}
 
           <div>
             <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-600">

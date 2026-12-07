@@ -1430,22 +1430,58 @@ adminRoutes.post('/punches/bulk-delete', async (c) => {
 const PLATFORM_SECURITY_ACTIONS = [
   'admin_login_failed',
   'admin_login_success',
-  'employee_login_failed',
+  'admin_logout',
 ];
 
 adminRoutes.get('/audit', async (c) => {
   const tenantId = c.get('session').tenant_id!;
-  const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') || 100)));
+  const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') || 150)));
+  const employeeId = (c.req.query('employee_id') || '').trim();
+  const category = (c.req.query('category') || 'all').trim();
+
   const placeholders = PLATFORM_SECURITY_ACTIONS.map(() => '?').join(', ');
+  const where: string[] = [`a.tenant_id = ?`, `a.action NOT IN (${placeholders})`];
+  const params: unknown[] = [tenantId, ...PLATFORM_SECURITY_ACTIONS];
+
+  if (employeeId && employeeId !== 'all') {
+    where.push(`a.employee_id = ?`);
+    params.push(employeeId);
+  }
+
+  if (category === 'alerts') {
+    where.push(`a.action IN ('punch_rejected', 'punch_pending', 'employee_login_failed')`);
+  } else if (category === 'punches') {
+    where.push(
+      `a.action IN ('punch_accepted', 'punch_pending', 'punch_rejected', 'manual_punch', 'edit_time', 'delete_punch', 'bulk_delete_punches', 'approve', 'reject')`
+    );
+  } else if (category === 'auth') {
+    where.push(
+      `a.action IN ('employee_login_success', 'employee_login_failed', 'employee_logout', 'change_pin')`
+    );
+  } else if (category === 'admin') {
+    where.push(`a.actor_type IN ('admin', 'superadmin')`);
+  }
+
   const rows = await c.env.DB.prepare(
-    `SELECT a.*, e.name as employee_name, e.emp_code as emp_code
+    `SELECT a.*,
+            e.name as employee_name,
+            e.emp_code as emp_code,
+            COALESCE(
+              sa.name,
+              adm.name,
+              emp.name,
+              CASE WHEN a.actor_type = 'system' THEN 'System Cron' ELSE NULL END
+            ) as actor_name
      FROM audit_log a
      LEFT JOIN employees e ON e.id = a.employee_id AND e.tenant_id = a.tenant_id
-     WHERE a.tenant_id = ? AND a.action NOT IN (${placeholders})
+     LEFT JOIN superadmins sa ON a.actor_type = 'superadmin' AND sa.id = a.actor_id
+     LEFT JOIN admins adm ON a.actor_type = 'admin' AND adm.id = a.actor_id
+     LEFT JOIN employees emp ON a.actor_type = 'employee' AND emp.id = a.actor_id
+     WHERE ${where.join(' AND ')}
      ORDER BY a.created_at DESC
      LIMIT ?`
   )
-    .bind(tenantId, ...PLATFORM_SECURITY_ACTIONS, limit)
+    .bind(...params, limit)
     .all();
 
   return c.json({ logs: rows.results });

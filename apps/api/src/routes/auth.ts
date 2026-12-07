@@ -1,8 +1,15 @@
 import { Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { DEFAULT_TIMEZONE, type SessionUser } from '@attendance/shared';
 import type { AppEnv } from '../types.js';
-import { hashSecret, signFileUrl, signSessionJwt, verifySecret } from '../lib/crypto.js';
+import {
+  hashSecret,
+  signFileUrl,
+  signSessionJwt,
+  verifySecret,
+  verifySessionJwt,
+} from '../lib/crypto.js';
 import { checkRateLimit } from '../lib/rate-limit.js';
 import { ensureBootstrapSuperadmin } from '../lib/bootstrap.js';
 import { writeAuditLog } from '../lib/audit.js';
@@ -41,15 +48,36 @@ authRoutes.get('/tenants/resolve', async (c) => {
     return c.json({ error: 'Tenant slug is required' }, 400);
   }
   const tenant = await c.env.DB.prepare(
-    'SELECT id, slug, name, status, timezone FROM tenants WHERE slug = ?'
+    'SELECT id, slug, name, status, timezone, logo_r2_key FROM tenants WHERE slug = ?'
   )
     .bind(slug)
-    .first<{ id: string; slug: string; name: string; status: string; timezone: string }>();
+    .first<{
+      id: string;
+      slug: string;
+      name: string;
+      status: string;
+      timezone: string;
+      logo_r2_key: string | null;
+    }>();
 
   if (!tenant) {
     return c.json({ error: 'Organization not found' }, 404);
   }
-  return c.json({ tenant });
+
+  const logoUrl = tenant.logo_r2_key
+    ? await signFileUrl(tenant.logo_r2_key, c.env.FILE_SIGNING_SECRET, 3600)
+    : null;
+
+  return c.json({
+    tenant: {
+      id: tenant.id,
+      slug: tenant.slug,
+      name: tenant.name,
+      status: tenant.status,
+      timezone: tenant.timezone,
+      logo_url: logoUrl,
+    },
+  });
 });
 
 authRoutes.post('/auth/login', async (c) => {
@@ -247,6 +275,16 @@ authRoutes.post('/auth/login', async (c) => {
       action: 'admin_login_success',
       newValue: { phone, name: account.name, ip },
       reason: 'Admin logged in',
+    });
+  } else {
+    await writeAuditLog(c.env.DB, {
+      tenantId: tenant.id,
+      actorType: 'employee',
+      actorId: account.id,
+      employeeId: account.id,
+      action: 'employee_login_success',
+      newValue: { phone, name: account.name, ip },
+      reason: `${account.name} logged in`,
     });
   }
 
@@ -479,7 +517,23 @@ authRoutes.post('/auth/change-pin', requireAuth({ allowMustChangePin: true }), a
   return c.json({ ok: true, user: updatedUser });
 });
 
-authRoutes.post('/auth/logout', (c) => {
+authRoutes.post('/auth/logout', async (c) => {
+  const token = getCookie(c, c.env.COOKIE_NAME);
+  if (token) {
+    const payload = await verifySessionJwt(token, c.env.JWT_SECRET);
+    if (payload && payload.tenant_id && (payload.role === 'employee' || payload.role === 'admin')) {
+      const ip = getClientIp(c.req.raw);
+      await writeAuditLog(c.env.DB, {
+        tenantId: payload.tenant_id,
+        actorType: payload.role,
+        actorId: payload.sub,
+        employeeId: payload.role === 'employee' ? payload.sub : null,
+        action: payload.role === 'employee' ? 'employee_logout' : 'admin_logout',
+        newValue: { name: payload.name, ip },
+        reason: `${payload.name} logged out`,
+      });
+    }
+  }
   clearSessionCookie(c, c.env.COOKIE_NAME, c.req.url, c.env.ENVIRONMENT);
   return c.json({ ok: true });
 });

@@ -203,6 +203,7 @@ export default function AdminDashboardPage() {
         )}
         {tab === 'reports' && (
           <ReportsAuditTab
+            employees={employees}
             timezone={user.timezone}
             tenantName={user.tenant_name || 'Organization'}
             tenantAddress={user.tenant_address}

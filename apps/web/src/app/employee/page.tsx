@@ -41,6 +41,8 @@ import {
   pickRandomChallenge,
   type LivenessChallengeType,
 } from '@/lib/liveness-client';
+import { FaceGuideAvatar } from '@/components/FaceGuideAvatar';
+import { InstallAppBanner } from '@/components/InstallAppBanner';
 import { useAuthSession } from '@/components/useAuthSession';
 
 interface StatusPayload {
@@ -820,6 +822,7 @@ export default function EmployeePage() {
 
             {step === 'idle' || step === 'result' ? (
               <div className="space-y-4">
+                <InstallAppBanner />
                 {resultPunch && (
                   <div
                     className={`rounded-2xl border p-4 ${
@@ -997,22 +1000,33 @@ export default function EmployeePage() {
                     </div>
 
                     {step === 'capturing' && (
-                      <div className="rounded-xl bg-slate-800 p-3 text-center">
-                        <p className="text-xs font-semibold text-sky-400">Fast Punch</p>
-                        <p className="mt-1 text-sm font-semibold">
-                          {liveHint || 'Look straight into the oval...'}
-                        </p>
+                      <div className="flex items-center justify-center gap-3 rounded-xl bg-slate-800 p-3">
+                        <FaceGuideAvatar pose="straight" size={44} />
+                        <div className="text-left">
+                          <p className="text-xs font-semibold text-sky-400">Fast Punch</p>
+                          <p className="mt-0.5 text-sm font-semibold">
+                            {liveHint || 'Look straight into the oval...'}
+                          </p>
+                        </div>
                       </div>
                     )}
 
                     {step === 'liveness' && (
-                      <div className="rounded-xl bg-slate-800 p-3 text-center">
-                        <p className="text-xs font-semibold text-sky-400">
-                          Attempt {attempt} / {LIVENESS_MAX_ATTEMPTS} &middot; {secondsLeft}s
-                        </p>
-                        <p className="mt-1 text-base font-bold">
-                          {liveHint || getChallengeLabel(challenge)}
-                        </p>
+                      <div className="flex items-center justify-center gap-3 rounded-xl bg-slate-800 p-3">
+                        <FaceGuideAvatar
+                          pose={
+                            liveHint.toLowerCase().includes('straight') ? 'straight' : challenge
+                          }
+                          size={48}
+                        />
+                        <div className="text-left">
+                          <p className="text-xs font-semibold text-sky-400">
+                            Attempt {attempt} / {LIVENESS_MAX_ATTEMPTS} &middot; {secondsLeft}s
+                          </p>
+                          <p className="mt-0.5 text-base font-bold">
+                            {liveHint || getChallengeLabel(challenge)}
+                          </p>
+                        </div>
                       </div>
                     )}
 
