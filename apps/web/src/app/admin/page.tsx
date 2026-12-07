@@ -31,6 +31,7 @@ import { EmployeesTab } from '@/components/admin/EmployeesTab';
 import { LocationsTab } from '@/components/admin/LocationsTab';
 import { ShiftsSettingsTab } from '@/components/admin/ShiftsSettingsTab';
 import { ReportsAuditTab } from '@/components/admin/ReportsAuditTab';
+import { TenantShareBar } from '@/components/admin/TenantShareBar';
 
 type AdminTab = 'dashboard' | 'punches' | 'employees' | 'locations' | 'rules' | 'reports';
 
@@ -116,7 +117,17 @@ export default function AdminDashboardPage() {
       activeId={tab}
       onSelect={(id) => setTab(id as AdminTab)}
       onLogout={logout}
-      headerRight={<TrustWorkLogoButton align="right" />}
+      headerRight={
+        <div className="flex items-center gap-2 sm:gap-2.5">
+          <TenantShareBar
+            tenantSlug={user.tenant_slug}
+            tenantName={user.tenant_name}
+            tenantShortName={user.tenant_short_name}
+            tenantLogoUrl={user.tenant_logo_url ? resolveFileUrl(user.tenant_logo_url) : null}
+          />
+          <TrustWorkLogoButton align="right" />
+        </div>
+      }
       sidebarFooterExtra={
         user.acting_as_superadmin ? (
           <button
@@ -157,8 +168,6 @@ export default function AdminDashboardPage() {
         {tab === 'dashboard' && (
           <DashboardTab
             timezone={user.timezone}
-            tenantSlug={user.tenant_slug}
-            tenantName={user.tenant_name}
             locations={locations}
             settings={settings}
             onOpenPunches={() => setTab('punches')}
