@@ -124,7 +124,6 @@ export function EmployeesTab({
   const [captureWarning, setCaptureWarning] = useState<string | null>(null);
   const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
   const [captured, setCaptured] = useState<CapturedFace[]>([]);
-  const [consent, setConsent] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [savingFaces, setSavingFaces] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -280,7 +279,6 @@ export function EmployeesTab({
     setLiveQuality(null);
     setFaceEmp(emp);
     setCaptured([]);
-    setConsent(false);
     setExistingFaces([]);
     setLoadingExistingFaces(true);
 
@@ -479,10 +477,6 @@ export function EmployeesTab({
     if (!faceEmp) return;
     if (captured.length < 3 || captured.length > 5) {
       setError('Capture 3 to 5 valid face photos before saving.');
-      return;
-    }
-    if (!consent) {
-      setError('Employee consent checkbox is required before storing biometric data.');
       return;
     }
     setSavingFaces(true);
@@ -1576,22 +1570,15 @@ export function EmployeesTab({
               </div>
             )}
 
-            <label className="flex items-start gap-2 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
-              <input
-                type="checkbox"
-                checked={consent}
-                onChange={(e) => setConsent(e.target.checked)}
-                className="mt-0.5"
-              />
-              <span>
-                Employee has given explicit consent to store face photos and biometric descriptors
-                for attendance verification.
-              </span>
-            </label>
+            <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
+              Face photos and biometric data are kept <strong>strictly confidential</strong> and used
+              only for attendance verification. Clicking <strong>Save Registered Faces</strong>{' '}
+              confirms employee consent.
+            </p>
 
             <button
               type="button"
-              disabled={savingFaces || captured.length < 3 || !consent}
+              disabled={savingFaces || captured.length < 3}
               onClick={saveFaces}
               className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
             >

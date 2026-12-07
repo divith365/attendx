@@ -55,7 +55,6 @@ export function EmployeeFaceSelfRegModal({
   const [captured, setCaptured] = useState<CapturedSelfFace[]>([]);
   const [capturing, setCapturing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [consent, setConsent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [livenessRunId, setLivenessRunId] = useState(0);
 
@@ -79,7 +78,6 @@ export function EmployeeFaceSelfRegModal({
     setLivenessTimedOut(false);
     setLiveQuality(null);
     setCaptured([]);
-    setConsent(false);
     setError(null);
 
     let mounted = true;
@@ -264,7 +262,7 @@ export function EmployeeFaceSelfRegModal({
   };
 
   const handleSubmit = async () => {
-    if (!livenessPassed || captured.length < 3 || !consent) return;
+    if (!livenessPassed || captured.length < 3) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -435,22 +433,15 @@ export function EmployeeFaceSelfRegModal({
               </div>
             )}
 
-            <label className="flex items-start gap-2 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
-              <input
-                type="checkbox"
-                checked={consent}
-                onChange={(e) => setConsent(e.target.checked)}
-                className="mt-0.5"
-              />
-              <span>
-                I consent to storing my face photos and biometric descriptor for attendance
-                verification.
-              </span>
-            </label>
+            <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
+              Your face photos and biometric data are kept <strong>strictly confidential</strong>{' '}
+              and used only for attendance verification. Clicking{' '}
+              <strong>Submit for Admin Approval</strong> confirms your consent.
+            </p>
 
             <button
               type="button"
-              disabled={submitting || !livenessPassed || captured.length < 3 || !consent}
+              disabled={submitting || !livenessPassed || captured.length < 3}
               onClick={handleSubmit}
               className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
             >
