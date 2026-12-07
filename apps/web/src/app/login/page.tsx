@@ -316,23 +316,16 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <div className="mt-6 border-t border-slate-100 pt-4 text-center">
-          {hideSlugInput ? (
-            <Link
-              href="/"
-              className="text-xs font-medium text-slate-500 hover:text-slate-800"
-            >
-              &larr; Switch Company
-            </Link>
-          ) : (
+        {!hideSlugInput && (
+          <div className="mt-6 border-t border-slate-100 pt-4 text-center">
             <Link
               href="/superadmin/login"
               className="text-xs font-medium text-slate-500 hover:text-purple-700"
             >
               Platform Superadmin Portal &rarr;
             </Link>
-          )}
-        </div>
+          </div>
+        )}
       </div>
       <div className="mt-5">
         <TrustWorkLogoButton align="center" />
