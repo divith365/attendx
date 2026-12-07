@@ -187,48 +187,50 @@ export default function LoginPage() {
           >
             {isAdminRole ? (
               <>
-                <ShieldCheck className="h-3.5 w-3.5" /> Tenant Admin Login
+                <ShieldCheck className="h-3.5 w-3.5" /> Admin Login
               </>
             ) : (
               <>
-                <UserCheck className="h-3.5 w-3.5" /> Employee Attendance Login
+                <UserCheck className="h-3.5 w-3.5" /> Employee Login
               </>
             )}
           </span>
         </div>
 
-        <div className="mb-5 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
-          <button
-            type="button"
-            onClick={() => {
-              setRole('employee');
-              setError(null);
-            }}
-            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-semibold transition ${
-              !isAdminRole
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <UserCheck className="h-4 w-4" />
-            Employee
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setRole('admin');
-              setError(null);
-            }}
-            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-semibold transition ${
-              isAdminRole
-                ? 'bg-emerald-700 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <ShieldCheck className="h-4 w-4" />
-            Tenant Admin
-          </button>
-        </div>
+        {!hideSlugInput && (
+          <div className="mb-5 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setRole('employee');
+                setError(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-semibold transition ${
+                !isAdminRole
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <UserCheck className="h-4 w-4" />
+              Employee
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRole('admin');
+                setError(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-semibold transition ${
+                isAdminRole
+                  ? 'bg-emerald-700 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ShieldCheck className="h-4 w-4" />
+              Admin Login
+            </button>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {!hideSlugInput && (
@@ -311,21 +313,36 @@ export default function LoginPage() {
             {submitting
               ? 'Signing in...'
               : isAdminRole
-                ? 'Sign In as Tenant Admin'
+                ? 'Sign In as Admin'
                 : 'Sign In as Employee'}
           </button>
         </form>
 
-        {!hideSlugInput && (
-          <div className="mt-6 border-t border-slate-100 pt-4 text-center">
+        <div className="mt-6 border-t border-slate-100 pt-4 text-center">
+          {hideSlugInput ? (
+            <button
+              type="button"
+              onClick={() => {
+                setRole((prev) => (prev === 'employee' ? 'admin' : 'employee'));
+                setError(null);
+              }}
+              className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                role === 'employee'
+                  ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                  : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+              }`}
+            >
+              {role === 'employee' ? 'Admin Login →' : '← Employee Login'}
+            </button>
+          ) : (
             <Link
               href="/superadmin/login"
               className="text-xs font-medium text-slate-500 hover:text-purple-700"
             >
               Platform Superadmin Portal &rarr;
             </Link>
-          </div>
-        )}
+          )}
+        </div>
       </div>
       <div className="mt-5">
         <TrustWorkLogoButton align="center" />

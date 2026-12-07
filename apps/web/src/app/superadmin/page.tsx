@@ -876,7 +876,7 @@ export default function SuperadminDashboard() {
 
               <form onSubmit={handleAddAdmin} className="space-y-3 border-t border-slate-100 pt-4">
                 <p className="text-xs font-semibold uppercase text-slate-600">
-                  Add Tenant Admin
+                  Add Admin
                 </p>
                 <div className="grid grid-cols-3 gap-2">
                   <input

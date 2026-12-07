@@ -82,7 +82,7 @@ export default function AdminDashboardPage() {
   if (loading || !user) {
     return (
       <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">
-        Loading Tenant Admin Console...
+        Loading Admin Console...
       </div>
     );
   }
