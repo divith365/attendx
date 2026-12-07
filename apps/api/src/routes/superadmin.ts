@@ -15,6 +15,7 @@ import type { AppEnv } from '../types.js';
 import { hashSecret, signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { getTenantSettings } from '../lib/punch-helpers.js';
+import { storeTenantLogo } from '../lib/tenant-logo.js';
 import { runTenantFaceRollup } from '../lib/face-rollup.js';
 import { requireAuth } from '../middleware/auth.js';
 
@@ -104,25 +105,6 @@ async function parseTenantRequestPayload(req: Request): Promise<{
   }
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   return { fields: body && typeof body === 'object' ? body : {}, logoFile: null };
-}
-
-async function storeTenantLogo(
-  bucket: R2Bucket,
-  tenantId: string,
-  file: File
-): Promise<{ key?: string; error?: string }> {
-  const buf = await file.arrayBuffer();
-  if (buf.byteLength === 0) return {};
-  if (buf.byteLength > 1024 * 1024) {
-    return { error: 'Tenant logo exceeds 1 MB limit' };
-  }
-  const mime = (file.type || 'image/png').toLowerCase();
-  const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
-  const r2Key = `tenants/${tenantId}/logo/${crypto.randomUUID()}.${ext}`;
-  await bucket.put(r2Key, buf, {
-    httpMetadata: { contentType: mime.startsWith('image/') ? mime : 'image/png' },
-  });
-  return { key: r2Key };
 }
 
 async function withTenantLogoUrl<T extends Record<string, unknown>>(

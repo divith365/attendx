@@ -6,6 +6,7 @@ import {
   evaluatePunchOutShift,
   getLocalParts,
   isWeeklyOffDate,
+  MIN_REGISTRATION_QUALITY_SCORE,
   parseWeeklyOffDays,
   type Location,
   type Punch,
@@ -15,11 +16,13 @@ import { signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
 import {
   appendFlag,
+  computeDescriptorSpread,
   findOpenPunchIn,
   getEmployeeShift,
   getTenantSettings,
   hasCompletedDailyAttendance,
   hasCompletedDailyAttendanceFromRows,
+  parseFaceRegistrationFormData,
 } from '../lib/punch-helpers.js';
 import { requireAuth } from '../middleware/auth.js';
 
@@ -114,7 +117,7 @@ employeeRoutes.get('/me/faces', async (c) => {
   const rows = await c.env.DB.prepare(
     `SELECT id, descriptor_json, photo_r2_key, created_at
      FROM employee_faces
-     WHERE tenant_id = ? AND employee_id = ?
+     WHERE tenant_id = ? AND employee_id = ? AND status = 'approved'
      ORDER BY created_at ASC`
   )
     .bind(tenantId, session.sub)
@@ -137,12 +140,140 @@ employeeRoutes.get('/me/faces', async (c) => {
   return c.json({ faces });
 });
 
+employeeRoutes.post('/me/faces', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+
+  const settings = await getTenantSettings(c.env.DB, tenantId);
+  if (settings.allow_self_face_reg !== 1) {
+    return c.json(
+      { error: 'Remote face self-registration is disabled for your organization' },
+      403
+    );
+  }
+
+  const contentType = c.req.header('content-type') || '';
+  if (!contentType.includes('multipart/form-data')) {
+    return c.json({ error: 'Expected multipart/form-data' }, 400);
+  }
+
+  const emp = await c.env.DB.prepare(
+    'SELECT id, name, active FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(session.sub, tenantId)
+    .first<{ id: string; name: string; active: number }>();
+  if (!emp || emp.active !== 1) {
+    return c.json({ error: 'Active employee account required' }, 403);
+  }
+
+  const form = await c.req.formData();
+  const livenessRaw = String(form.get('liveness') || '');
+  if (livenessRaw !== 'true' && livenessRaw !== '1') {
+    return c.json(
+      { error: 'Liveness check must pass before submitting self-registration photos' },
+      400
+    );
+  }
+
+  const parsed = parseFaceRegistrationFormData(form, MIN_REGISTRATION_QUALITY_SCORE);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, 400);
+  }
+
+  const { descriptors, photos, qualityScores } = parsed.data;
+  const buffers: Array<{ buf: ArrayBuffer; contentType: string }> = [];
+  for (let i = 0; i < photos.length; i++) {
+    const buf = await photos[i].arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > 2 * 1024 * 1024) {
+      return c.json({ error: `Photo #${i + 1} must be between 1 byte and 2 MB` }, 400);
+    }
+    buffers.push({ buf, contentType: photos[i].type || 'image/jpeg' });
+  }
+
+  // Replace only prior pending self-registrations; keep any active approved photos intact so
+  // re-registration requests never block daily punching while awaiting admin review.
+  const oldPending = await c.env.DB.prepare(
+    `SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ? AND status = 'pending'`
+  )
+    .bind(tenantId, session.sub)
+    .all<{ photo_r2_key: string }>();
+  if (oldPending.results.length > 0) {
+    await Promise.allSettled(
+      oldPending.results.map((r) => c.env.SELFIE_BUCKET.delete(r.photo_r2_key))
+    );
+    await c.env.DB.prepare(
+      `DELETE FROM employee_faces WHERE tenant_id = ? AND employee_id = ? AND status = 'pending'`
+    )
+      .bind(tenantId, session.sub)
+      .run();
+  }
+
+  const now = new Date().toISOString();
+  for (let i = 0; i < descriptors.length; i++) {
+    const faceId = crypto.randomUUID();
+    const r2Key = `tenants/${tenantId}/faces/${session.sub}/${faceId}.jpg`;
+    await c.env.SELFIE_BUCKET.put(r2Key, buffers[i].buf, {
+      httpMetadata: { contentType: buffers[i].contentType },
+    });
+    await c.env.DB.prepare(
+      `INSERT INTO employee_faces
+        (id, tenant_id, employee_id, descriptor_json, photo_r2_key, status, quality_score, created_at)
+       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`
+    )
+      .bind(
+        faceId,
+        tenantId,
+        session.sub,
+        JSON.stringify(descriptors[i]),
+        r2Key,
+        qualityScores[i],
+        now
+      )
+      .run();
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE employees
+     SET face_consent_at = COALESCE(face_consent_at, ?)
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(now, session.sub, tenantId)
+    .run();
+
+  const { regSpread, regMinGap } = computeDescriptorSpread(descriptors);
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'employee',
+    actorId: session.sub,
+    action: 'self_register_faces',
+    employeeId: session.sub,
+    newValue: {
+      count: descriptors.length,
+      quality_scores: qualityScores,
+      reg_spread: regSpread,
+      reg_min_gap: regMinGap,
+      liveness_passed: true,
+    },
+    reason: `${emp.name} submitted ${descriptors.length} self-registration face photo(s) for admin approval`,
+  });
+
+  return c.json(
+    {
+      ok: true,
+      count: descriptors.length,
+      status: 'pending',
+      quality_scores: qualityScores,
+    },
+    201
+  );
+});
+
 employeeRoutes.get('/me/status', async (c) => {
   const session = c.get('session');
   const tenantId = session.tenant_id!;
 
   const emp = await c.env.DB.prepare(
-    'SELECT id, emp_code, name, phone, shift_id, face_consent_at, active FROM employees WHERE id = ? AND tenant_id = ?'
+    'SELECT id, emp_code, name, phone, shift_id, face_consent_at, active, rereg_requested FROM employees WHERE id = ? AND tenant_id = ?'
   )
     .bind(session.sub, tenantId)
     .first<{
@@ -153,22 +284,27 @@ employeeRoutes.get('/me/status', async (c) => {
       shift_id: string | null;
       face_consent_at: string | null;
       active: number;
+      rereg_requested: number;
     }>();
 
   if (!emp) {
     return c.json({ error: 'Employee not found' }, 404);
   }
 
-  const [openPunch, shift, locations, settings, faceCountRow, recentPunches] = await Promise.all([
+  const [openPunch, shift, locations, settings, faceCountsRow, recentPunches] = await Promise.all([
     findOpenPunchIn(c.env.DB, tenantId, session.sub),
     getEmployeeShift(c.env.DB, tenantId, emp.shift_id),
     getEmployeeLocations(c.env.DB, tenantId, session.sub),
     getTenantSettings(c.env.DB, tenantId),
     c.env.DB.prepare(
-      'SELECT COUNT(*) as cnt FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
+      `SELECT
+         COALESCE(SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END), 0) as approved_cnt,
+         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) as pending_cnt
+       FROM employee_faces
+       WHERE tenant_id = ? AND employee_id = ?`
     )
       .bind(tenantId, session.sub)
-      .first<{ cnt: number }>(),
+      .first<{ approved_cnt: number; pending_cnt: number }>(),
     c.env.DB.prepare(
       `SELECT p.*, l.name as location_name
        FROM punches p
@@ -194,7 +330,8 @@ employeeRoutes.get('/me/status', async (c) => {
   return c.json({
     employee: {
       ...emp,
-      face_count: faceCountRow?.cnt ?? 0,
+      face_count: faceCountsRow?.approved_cnt ?? 0,
+      pending_face_count: faceCountsRow?.pending_cnt ?? 0,
     },
     open_punch: openPunch,
     daily_completed: dailyCompleted,
@@ -345,7 +482,7 @@ employeeRoutes.post('/punch', async (c) => {
     getEmployeeLocations(c.env.DB, tenantId, session.sub),
     getEmployeeShift(c.env.DB, tenantId, emp.shift_id),
     c.env.DB.prepare(
-      'SELECT COUNT(*) as cnt FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
+      `SELECT COUNT(*) as cnt FROM employee_faces WHERE tenant_id = ? AND employee_id = ? AND status = 'approved'`
     )
       .bind(tenantId, session.sub)
       .first<{ cnt: number }>(),
@@ -391,14 +528,14 @@ employeeRoutes.post('/punch', async (c) => {
             `SELECT f.id, f.employee_id, f.descriptor_json
              FROM employee_faces f
              INNER JOIN employees e ON e.id = f.employee_id AND e.tenant_id = f.tenant_id
-             WHERE f.tenant_id = ? AND e.active = 1`
+             WHERE f.tenant_id = ? AND e.active = 1 AND f.status = 'approved'`
           )
             .bind(tenantId)
             .all<{ id: string; employee_id: string; descriptor_json: string }>()
         : await c.env.DB.prepare(
             `SELECT id, employee_id, descriptor_json
              FROM employee_faces
-             WHERE tenant_id = ? AND employee_id = ?`
+             WHERE tenant_id = ? AND employee_id = ? AND status = 'approved'`
           )
             .bind(tenantId, session.sub)
             .all<{ id: string; employee_id: string; descriptor_json: string }>();

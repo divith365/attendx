@@ -10,10 +10,15 @@ import { ensureDeviceId, requestPersistentStorage } from '@/lib/device-id';
 import { InstallAppBanner } from '@/components/InstallAppBanner';
 import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
+import { syncTenantPwaHead } from '@/lib/pwa-branding';
 
 interface ResolvedTenant {
+  slug?: string;
   name: string;
+  short_name?: string;
+  app_name?: string;
   status: string;
+  logo_version?: string | null;
   logo_url?: string | null;
 }
 
@@ -32,6 +37,10 @@ export default function LoginPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const qTenant = (params.get('tenant') || '').trim().toLowerCase();
+    const qRole = params.get('role');
+    if (qRole === 'admin') {
+      setRole('admin');
+    }
     const saved = (window.localStorage.getItem('att_last_tenant') || '').trim().toLowerCase();
     const initial = qTenant || saved;
     if (qTenant) {
@@ -43,6 +52,16 @@ export default function LoginPage() {
       resolveTenant(initial);
     }
   }, []);
+
+  useEffect(() => {
+    syncTenantPwaHead({
+      slug: resolvedTenant?.slug || (hasSlugFromUrl ? tenantSlug : null),
+      appName: resolvedTenant?.app_name,
+      orgName: resolvedTenant?.name,
+      iconUrl: resolvedTenant?.logo_url ? resolveFileUrl(resolvedTenant.logo_url) : null,
+      logoVersion: resolvedTenant?.logo_version,
+    });
+  }, [resolvedTenant, hasSlugFromUrl, tenantSlug]);
 
   const resolveTenant = async (slug: string) => {
     const clean = slug.trim().toLowerCase();
@@ -109,16 +128,24 @@ export default function LoginPage() {
       : `${resolvedTenant.name} (Suspended)`
     : 'AttendX';
 
+  const tenantIconUrl = resolvedTenant?.logo_url
+    ? resolveFileUrl(resolvedTenant.logo_url)
+    : null;
+
   return (
     <div className="flex min-h-screen flex-col bg-slate-900">
       <div className="flex flex-1 flex-col items-center justify-center px-4 py-10">
-      <InstallAppBanner className="mb-4 w-full max-w-md" />
+      <InstallAppBanner
+        className="mb-4 w-full max-w-md"
+        appName={resolvedTenant?.app_name}
+        iconUrl={tenantIconUrl}
+      />
       <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl sm:p-8">
         <div className="mb-6 text-center">
-          {resolvedTenant?.logo_url ? (
+          {tenantIconUrl ? (
             <img
-              src={resolveFileUrl(resolvedTenant.logo_url)}
-              alt={resolvedTenant.name}
+              src={tenantIconUrl}
+              alt={resolvedTenant?.name || 'Organization logo'}
               className="mx-auto mb-3 h-14 w-14 rounded-xl border border-slate-200 bg-white object-contain p-1 shadow-sm"
             />
           ) : (
@@ -127,39 +154,44 @@ export default function LoginPage() {
             </div>
           )}
           <h1 className="text-xl font-bold text-slate-900">{displayOrgTitle}</h1>
-          <p className="mt-1 text-sm text-slate-500">
-            {resolvedTenant
-              ? 'Sign in to your AttendX workspace'
-              : 'Sign in to your organization workspace'}
-          </p>
+          {!resolvedTenant && (
+            <p className="mt-1 text-sm text-slate-500">Sign in to your organization workspace</p>
+          )}
+          {hideSlugInput && role === 'admin' && (
+            <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-blue-50 px-3 py-0.5 text-xs font-semibold text-blue-700">
+              <ShieldCheck className="h-3.5 w-3.5" /> Admin Sign In
+            </span>
+          )}
         </div>
 
-        <div className="mb-5 grid grid-cols-2 rounded-xl bg-slate-100 p-1">
-          <button
-            type="button"
-            onClick={() => setRole('employee')}
-            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-medium transition ${
-              role === 'employee'
-                ? 'bg-white text-blue-600 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <UserCheck className="h-4 w-4" />
-            Employee
-          </button>
-          <button
-            type="button"
-            onClick={() => setRole('admin')}
-            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-medium transition ${
-              role === 'admin'
-                ? 'bg-white text-blue-600 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <ShieldCheck className="h-4 w-4" />
-            Tenant Admin
-          </button>
-        </div>
+        {!hideSlugInput && (
+          <div className="mb-5 grid grid-cols-2 rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setRole('employee')}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-medium transition ${
+                role === 'employee'
+                  ? 'bg-white text-blue-600 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <UserCheck className="h-4 w-4" />
+              Employee
+            </button>
+            <button
+              type="button"
+              onClick={() => setRole('admin')}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-medium transition ${
+                role === 'admin'
+                  ? 'bg-white text-blue-600 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ShieldCheck className="h-4 w-4" />
+              Tenant Admin
+            </button>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {!hideSlugInput && (
@@ -232,12 +264,25 @@ export default function LoginPage() {
         </form>
 
         <div className="mt-6 border-t border-slate-100 pt-4 text-center">
-          <Link
-            href="/superadmin/login"
-            className="text-xs font-medium text-slate-500 hover:text-blue-600"
-          >
-            Platform Superadmin Portal &rarr;
-          </Link>
+          {hideSlugInput ? (
+            <button
+              type="button"
+              onClick={() => {
+                setRole((prev) => (prev === 'employee' ? 'admin' : 'employee'));
+                setError(null);
+              }}
+              className="text-xs font-semibold text-slate-500 hover:text-blue-600"
+            >
+              {role === 'employee' ? 'Admin Login →' : '← Employee Login'}
+            </button>
+          ) : (
+            <Link
+              href="/superadmin/login"
+              className="text-xs font-medium text-slate-500 hover:text-blue-600"
+            >
+              Platform Superadmin Portal &rarr;
+            </Link>
+          )}
         </div>
       </div>
       <div className="mt-5">

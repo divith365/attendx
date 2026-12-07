@@ -15,12 +15,14 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_SETTINGS,
+  formatTenantAppName,
   type Employee,
   type Location,
   type Shift,
   type TenantSettings,
 } from '@attendance/shared';
 import { apiRequest, resolveFileUrl, setSuperadminTenantScope } from '@/lib/api';
+import { syncTenantPwaHead } from '@/lib/pwa-branding';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { useAuthSession } from '@/components/useAuthSession';
 import { DashboardTab } from '@/components/admin/DashboardTab';
@@ -34,7 +36,7 @@ type AdminTab = 'dashboard' | 'punches' | 'employees' | 'locations' | 'rules' | 
 
 export default function AdminDashboardPage() {
   const router = useRouter();
-  const { user, loading, logout } = useAuthSession('admin');
+  const { user, loading, logout, refresh } = useAuthSession('admin');
   const [tab, setTab] = useState<AdminTab>('dashboard');
   const [preselectManualEmpId, setPreselectManualEmpId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<
@@ -67,6 +69,12 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     if (user) {
+      syncTenantPwaHead({
+        slug: user.tenant_slug,
+        appName: formatTenantAppName(user.tenant_name, user.tenant_short_name),
+        orgName: user.tenant_name,
+        iconUrl: user.tenant_logo_url ? resolveFileUrl(user.tenant_logo_url) : null,
+      });
       loadWorkspace().catch(() => {});
     }
   }, [user, loadWorkspace]);
@@ -199,7 +207,15 @@ export default function AdminDashboardPage() {
           <LocationsTab locations={locations} onReload={loadWorkspace} />
         )}
         {tab === 'rules' && (
-          <ShiftsSettingsTab shifts={shifts} settings={settings} onReload={loadWorkspace} />
+          <ShiftsSettingsTab
+            shifts={shifts}
+            settings={settings}
+            tenantName={user.tenant_name || 'Organization'}
+            tenantShortName={user.tenant_short_name}
+            tenantLogoUrl={user.tenant_logo_url}
+            onRefreshUser={refresh}
+            onReload={loadWorkspace}
+          />
         )}
         {tab === 'reports' && (
           <ReportsAuditTab

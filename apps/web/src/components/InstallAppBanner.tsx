@@ -12,7 +12,17 @@ import {
 
 const DISMISS_KEY = 'attendx_install_dismissed';
 
-export function InstallAppBanner({ className = '' }: { className?: string }) {
+export function InstallAppBanner({
+  className = '',
+  appName,
+  iconUrl,
+}: {
+  className?: string;
+  appName?: string | null;
+  iconUrl?: string | null;
+}) {
+  const displayAppName = appName?.trim() || 'AttendX';
+  const displayIcon = iconUrl || '/icon-192.png';
   const [ready, setReady] = useState(false);
   const [standalone, setStandalone] = useState(false);
   const [hasNativePrompt, setHasNativePrompt] = useState(false);
@@ -66,12 +76,12 @@ export function InstallAppBanner({ className = '' }: { className?: string }) {
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2.5">
           <img
-            src="/icon-192.png"
-            alt="AttendX"
-            className="h-8 w-8 shrink-0 rounded-lg border border-blue-200"
+            src={displayIcon}
+            alt={displayAppName}
+            className="h-8 w-8 shrink-0 rounded-lg border border-blue-200 bg-white object-contain p-0.5"
           />
           <div className="min-w-0">
-            <p className="font-bold text-slate-900">Install AttendX App</p>
+            <p className="truncate font-bold text-slate-900">Install {displayAppName}</p>
             <p className="truncate text-[11px] text-slate-600">
               Quick punch access from your home screen
             </p>

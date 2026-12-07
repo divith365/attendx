@@ -15,14 +15,16 @@ import {
 } from 'lucide-react';
 import {
   formatDisplayDateTime,
+  MIN_REGISTRATION_QUALITY_SCORE,
   type DeviceRecord,
   type Employee,
   type Location,
   type Shift,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
-import { FaceGuideAvatar, type FaceGuidePose } from '@/components/FaceGuideAvatar';
+import { FaceGuideAvatar } from '@/components/FaceGuideAvatar';
 import { PinInput } from '@/components/PinInput';
+import { getQualityBadge, REGISTRATION_POSE_STEPS } from '@/lib/face-quality-ui';
 import {
   checkLiveRegistrationQuality,
   extractVerifiedRegistrationFace,
@@ -30,24 +32,26 @@ import {
   type FrameQualityReport,
 } from '@/lib/face-api-client';
 
-const REGISTRATION_POSE_STEPS: Array<{ pose: FaceGuidePose; label: string }> = [
-  { pose: 'straight', label: 'Photo 1/5: Look straight at the camera' },
-  { pose: 'turn_left', label: 'Photo 2/5: Turn slightly left (~10°)' },
-  { pose: 'turn_right', label: 'Photo 3/5: Turn slightly right (~10°)' },
-  { pose: 'straight', label: 'Photo 4/5: Look straight (natural expression)' },
-  { pose: 'turn_left', label: 'Photo 5/5: Slight angle or alternate lighting' },
-];
-
 interface CapturedFace {
   blob: Blob;
   previewUrl: string;
   descriptor: number[];
+  qualityScore: number;
+}
+
+interface ExistingFaceItem {
+  id: string;
+  photo_url: string;
+  status: 'pending' | 'approved';
+  quality_score: number | null;
+  created_at: string;
 }
 
 type EmployeeOnboardingFilter =
   | 'all'
   | 'waiting_login'
   | 'pin_set'
+  | 'pending_approval'
   | 'needs_faces'
   | 'inactive';
 
@@ -57,8 +61,12 @@ function matchesOnboardingFilter(
 ): boolean {
   if (filter === 'waiting_login') return emp.active === 1 && emp.must_change_pin === 1;
   if (filter === 'pin_set') return emp.active === 1 && emp.must_change_pin === 0;
+  if (filter === 'pending_approval') return emp.active === 1 && (emp.pending_face_count || 0) > 0;
   if (filter === 'needs_faces') {
-    return emp.active === 1 && ((emp.face_count || 0) < 3 || emp.rereg_flag === 1);
+    return (
+      emp.active === 1 &&
+      ((emp.face_count || 0) < 3 || emp.rereg_flag === 1 || emp.rereg_requested === 1)
+    );
   }
   if (filter === 'inactive') return emp.active === 0;
   return true;
@@ -109,10 +117,9 @@ export function EmployeesTab({
 
   // Face capture modal
   const [faceEmp, setFaceEmp] = useState<Employee | null>(null);
-  const [existingFaces, setExistingFaces] = useState<
-    Array<{ id: string; photo_url: string; created_at: string }>
-  >([]);
+  const [existingFaces, setExistingFaces] = useState<ExistingFaceItem[]>([]);
   const [loadingExistingFaces, setLoadingExistingFaces] = useState(false);
+  const [reviewingFaces, setReviewingFaces] = useState(false);
   const [liveQuality, setLiveQuality] = useState<FrameQualityReport | null>(null);
   const [captureWarning, setCaptureWarning] = useState<string | null>(null);
   const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
@@ -282,7 +289,7 @@ export function EmployeesTab({
     const initialFacing: 'environment' | 'user' = isTouchDevice ? 'environment' : 'user';
     setCameraFacing(initialFacing);
 
-    apiRequest<{ faces: Array<{ id: string; photo_url: string; created_at: string }> }>(
+    apiRequest<{ faces: ExistingFaceItem[] }>(
       `/api/admin/employees/${emp.id}`
     )
       .then((res) => setExistingFaces(res.faces || []))
@@ -330,12 +337,84 @@ export function EmployeesTab({
     };
   }, [faceEmp]);
 
+  const refreshModalFaces = async (employeeId: string) => {
+    const res = await apiRequest<{ faces: ExistingFaceItem[] }>(
+      `/api/admin/employees/${employeeId}`
+    );
+    setExistingFaces(res.faces || []);
+  };
+
   const handleDeleteExistingFaces = async () => {
     if (!faceEmp) return;
     if (!window.confirm(`Delete all registered face photos for ${faceEmp.name}?`)) return;
     await apiRequest(`/api/admin/employees/${faceEmp.id}/faces`, { method: 'DELETE' });
     setExistingFaces([]);
     await onReload();
+  };
+
+  const handleApprovePendingFaces = async () => {
+    if (!faceEmp) return;
+    setReviewingFaces(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/admin/employees/${faceEmp.id}/faces/approve`, {
+        method: 'POST',
+      });
+      setFaceEmp({ ...faceEmp, rereg_requested: 0 });
+      await Promise.all([refreshModalFaces(faceEmp.id), onReload()]);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to approve face photos');
+    } finally {
+      setReviewingFaces(false);
+    }
+  };
+
+  const handleRejectPendingFaces = async () => {
+    if (!faceEmp) return;
+    if (
+      !window.confirm(
+        `Reject pending self-registered photos for ${faceEmp.name}? They will need to submit fresh photos.`
+      )
+    ) {
+      return;
+    }
+    setReviewingFaces(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/admin/employees/${faceEmp.id}/faces/reject`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      await Promise.all([refreshModalFaces(faceEmp.id), onReload()]);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to reject face photos');
+    } finally {
+      setReviewingFaces(false);
+    }
+  };
+
+  const handleRequestRereg = async () => {
+    if (!faceEmp) return;
+    if (
+      !window.confirm(
+        `Ask ${faceEmp.name} to submit fresh face photos? Their existing approved photos will keep working for daily punching until new photos are approved.`
+      )
+    ) {
+      return;
+    }
+    setReviewingFaces(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/admin/employees/${faceEmp.id}/request-rereg`, {
+        method: 'POST',
+      });
+      setFaceEmp({ ...faceEmp, rereg_requested: 1 });
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to request re-registration');
+    } finally {
+      setReviewingFaces(false);
+    }
   };
 
   const closeFaceModal = () => {
@@ -368,10 +447,15 @@ export function EmployeesTab({
       if (!ctx) throw new Error('Canvas unavailable');
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-      const { descriptor } = await extractVerifiedRegistrationFace(
+      const { descriptor, quality } = await extractVerifiedRegistrationFace(
         canvas,
         captured.map((c) => c.descriptor)
       );
+      if (quality.qualityScore < MIN_REGISTRATION_QUALITY_SCORE) {
+        throw new Error(
+          `Photo quality score ${quality.qualityScore}/100 is below ${MIN_REGISTRATION_QUALITY_SCORE}. Improve lighting, hold steady, and move slightly closer.`
+        );
+      }
       const blob = await new Promise<Blob>((resolve, reject) =>
         canvas.toBlob(
           (b) => (b ? resolve(b) : reject(new Error('Failed to encode photo'))),
@@ -380,7 +464,10 @@ export function EmployeesTab({
         )
       );
       const previewUrl = URL.createObjectURL(blob);
-      setCaptured((prev) => [...prev, { blob, previewUrl, descriptor }]);
+      setCaptured((prev) => [
+        ...prev,
+        { blob, previewUrl, descriptor, qualityScore: quality.qualityScore },
+      ]);
     } catch (err) {
       setCaptureWarning(err instanceof Error ? err.message : 'Face quality check failed');
     } finally {
@@ -404,6 +491,7 @@ export function EmployeesTab({
       const fd = new FormData();
       fd.append('consent', 'true');
       fd.append('descriptors', JSON.stringify(captured.map((c) => c.descriptor)));
+      fd.append('quality_scores', JSON.stringify(captured.map((c) => c.qualityScore)));
       captured.forEach((c, idx) => fd.append('photos', c.blob, `face-${idx + 1}.jpg`));
       await apiRequest(`/api/admin/employees/${faceEmp.id}/faces`, {
         method: 'POST',
@@ -505,6 +593,7 @@ export function EmployeesTab({
     all: employees.length,
     waiting_login: employees.filter((e) => matchesOnboardingFilter(e, 'waiting_login')).length,
     pin_set: employees.filter((e) => matchesOnboardingFilter(e, 'pin_set')).length,
+    pending_approval: employees.filter((e) => matchesOnboardingFilter(e, 'pending_approval')).length,
     needs_faces: employees.filter((e) => matchesOnboardingFilter(e, 'needs_faces')).length,
     inactive: employees.filter((e) => matchesOnboardingFilter(e, 'inactive')).length,
   };
@@ -561,11 +650,73 @@ export function EmployeesTab({
     { key: 'all', label: 'All', count: onboardingCounts.all },
     { key: 'waiting_login', label: 'Waiting Login', count: onboardingCounts.waiting_login },
     { key: 'pin_set', label: 'Logged In (PIN Set)', count: onboardingCounts.pin_set },
+    {
+      key: 'pending_approval',
+      label: 'Pending Approval',
+      count: onboardingCounts.pending_approval,
+    },
     { key: 'needs_faces', label: 'Needs Faces / Re-reg', count: onboardingCounts.needs_faces },
     ...(onboardingCounts.inactive > 0
       ? [{ key: 'inactive' as const, label: 'Inactive', count: onboardingCounts.inactive }]
       : []),
   ];
+
+  const renderFaceBadges = (
+    emp: Employee & { shift_name?: string | null; rereg_flag?: number; rereg_reason?: string | null },
+    unit: 'faces' | 'photos'
+  ) => (
+    <>
+      <button
+        type="button"
+        onClick={() => openFaceModal(emp)}
+        className={`rounded-full px-2.5 py-0.5 font-semibold ${
+          (emp.face_count || 0) >= 3
+            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+            : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+        }`}
+      >
+        {emp.face_count || 0} {unit}
+      </button>
+      {(emp.pending_face_count || 0) > 0 && (
+        <button
+          type="button"
+          onClick={() => openFaceModal(emp)}
+          className="rounded-full bg-amber-100 px-2.5 py-0.5 font-semibold text-amber-800 hover:bg-amber-200"
+          title="Employee submitted self-registered photos awaiting your approval"
+        >
+          Pending Approval ({emp.pending_face_count})
+        </button>
+      )}
+      {typeof emp.avg_face_quality === 'number' && (emp.face_count || 0) > 0 && (
+        <span
+          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+            getQualityBadge(emp.avg_face_quality).className
+          }`}
+          title="Average approved face photo quality score"
+        >
+          Q: {Math.round(emp.avg_face_quality)}
+        </span>
+      )}
+      {(emp.rereg_flag === 1 || emp.rereg_requested === 1) && (
+        <button
+          type="button"
+          onClick={() => openFaceModal(emp)}
+          title={
+            emp.rereg_requested === 1
+              ? 'Re-registration requested by admin'
+              : emp.rereg_reason || 'Face health alert — please re-register photos'
+          }
+          className={`rounded-full px-2.5 py-0.5 font-semibold ${
+            emp.rereg_requested === 1
+              ? 'bg-purple-100 text-purple-800 hover:bg-purple-200'
+              : 'bg-red-100 text-red-700 hover:bg-red-200'
+          }`}
+        >
+          {emp.rereg_requested === 1 ? 'Re-reg Requested' : 'Re-register'}
+        </button>
+      )}
+    </>
+  );
 
   return (
     <div className="space-y-4">
@@ -831,27 +982,7 @@ export function EmployeesTab({
                     Sites: None assigned (Tap to Assign)
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => openFaceModal(emp)}
-                  className={`rounded-full px-2.5 py-0.5 font-semibold ${
-                    (emp.face_count || 0) >= 3
-                      ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                      : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
-                  }`}
-                >
-                  {emp.face_count || 0} faces
-                </button>
-                {emp.rereg_flag === 1 && (
-                  <button
-                    type="button"
-                    onClick={() => openFaceModal(emp)}
-                    title={emp.rereg_reason || 'Face health alert — please re-register photos'}
-                    className="rounded-full bg-red-100 px-2.5 py-0.5 font-semibold text-red-700 hover:bg-red-200"
-                  >
-                    Re-register
-                  </button>
-                )}
+                {renderFaceBadges(emp, 'faces')}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
@@ -985,27 +1116,7 @@ export function EmployeesTab({
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openFaceModal(emp)}
-                        className={`rounded-full px-2 py-0.5 font-semibold ${
-                          (emp.face_count || 0) >= 3
-                            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                            : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
-                        }`}
-                      >
-                        {emp.face_count || 0} photos
-                      </button>
-                      {emp.rereg_flag === 1 && (
-                        <button
-                          type="button"
-                          onClick={() => openFaceModal(emp)}
-                          title={emp.rereg_reason || 'Face health alert — please re-register photos'}
-                          className="rounded-full bg-red-100 px-2 py-0.5 font-semibold text-red-700 hover:bg-red-200"
-                        >
-                          Re-register
-                        </button>
-                      )}
+                      {renderFaceBadges(emp, 'photos')}
                     </div>
                   </td>
                   <td className="px-4 py-3">
@@ -1224,45 +1335,140 @@ export function EmployeesTab({
               </button>
             </div>
 
-            <div className="rounded-xl border border-slate-100 bg-slate-50 p-3">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-700">
-                  Registered Photos ({existingFaces.length})
-                </span>
-                {existingFaces.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleDeleteExistingFaces}
-                    className="text-[11px] font-semibold text-red-600 hover:underline"
-                  >
-                    Delete All
-                  </button>
-                )}
-              </div>
-              {loadingExistingFaces ? (
-                <p className="text-xs text-slate-400">Loading registered photos...</p>
-              ) : existingFaces.length > 0 ? (
-                <div className="grid grid-cols-5 gap-2">
-                  {existingFaces.map((f, idx) => (
-                    <a
-                      key={f.id}
-                      href={resolveFileUrl(f.photo_url)}
-                      target="_blank"
-                      rel="noreferrer"
-                      title="Open full size"
-                    >
-                      <img
-                        src={resolveFileUrl(f.photo_url)}
-                        alt={`Registered ${idx + 1}`}
-                        className="h-16 w-full rounded-lg object-cover ring-1 ring-slate-200"
-                      />
-                    </a>
-                  ))}
+            {(() => {
+              const pendingFaces = existingFaces.filter((f) => f.status === 'pending');
+              const approvedFaces = existingFaces.filter((f) => f.status !== 'pending');
+              return (
+                <div className="space-y-3">
+                  {pendingFaces.length > 0 && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-bold text-amber-900">
+                            Pending Self-Registration ({pendingFaces.length})
+                          </span>
+                          <p className="text-[11px] text-amber-800">
+                            Review photo clarity and quality scores (80–100 Good) before approving.
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={reviewingFaces}
+                            onClick={handleApprovePendingFaces}
+                            className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            {reviewingFaces ? 'Working...' : 'Approve Photos'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={reviewingFaces}
+                            onClick={handleRejectPendingFaces}
+                            className="rounded-lg bg-red-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-5 gap-2">
+                        {pendingFaces.map((f, idx) => {
+                          const badge = getQualityBadge(f.quality_score);
+                          return (
+                            <div key={f.id} className="space-y-1">
+                              <a
+                                href={resolveFileUrl(f.photo_url)}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Open full size"
+                              >
+                                <img
+                                  src={resolveFileUrl(f.photo_url)}
+                                  alt={`Pending ${idx + 1}`}
+                                  className="h-16 w-full rounded-lg object-cover ring-2 ring-amber-400"
+                                />
+                              </a>
+                              <div
+                                className={`truncate rounded px-1 py-0.5 text-center text-[10px] font-semibold ${badge.className}`}
+                              >
+                                {badge.label}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="rounded-xl border border-slate-100 bg-slate-50 p-3">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700">
+                        Approved Photos ({approvedFaces.length})
+                      </span>
+                      {approvedFaces.length > 0 && (
+                        <div className="flex items-center gap-2.5">
+                          {faceEmp.rereg_requested === 1 ? (
+                            <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-800">
+                              Re-reg Requested
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={reviewingFaces}
+                              onClick={handleRequestRereg}
+                              title="Ask employee to capture new photos; existing photos stay active until approved"
+                              className="text-[11px] font-semibold text-purple-700 hover:underline disabled:opacity-50"
+                            >
+                              Request Re-reg
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleDeleteExistingFaces}
+                            className="text-[11px] font-semibold text-red-600 hover:underline"
+                          >
+                            Delete All
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    {loadingExistingFaces ? (
+                      <p className="text-xs text-slate-400">Loading registered photos...</p>
+                    ) : approvedFaces.length > 0 ? (
+                      <div className="grid grid-cols-5 gap-2">
+                        {approvedFaces.map((f, idx) => {
+                          const badge = getQualityBadge(f.quality_score);
+                          return (
+                            <div key={f.id} className="space-y-1">
+                              <a
+                                href={resolveFileUrl(f.photo_url)}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Open full size"
+                              >
+                                <img
+                                  src={resolveFileUrl(f.photo_url)}
+                                  alt={`Registered ${idx + 1}`}
+                                  className="h-16 w-full rounded-lg object-cover ring-1 ring-slate-200"
+                                />
+                              </a>
+                              {f.quality_score !== null && f.quality_score !== undefined && (
+                                <div
+                                  className={`truncate rounded px-1 py-0.5 text-center text-[10px] font-semibold ${badge.className}`}
+                                >
+                                  {badge.label}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">No approved face photos yet.</p>
+                    )}
+                  </div>
                 </div>
-              ) : (
-                <p className="text-xs text-slate-400">No face photos registered yet.</p>
-              )}
-            </div>
+              );
+            })()}
 
             <div className="relative overflow-hidden rounded-xl bg-black">
               <video
@@ -1308,8 +1514,11 @@ export function EmployeesTab({
                     : 'border-amber-200 bg-amber-50 text-amber-800'
                 }`}
               >
+                <span className="mr-2 font-bold">
+                  Quality: {liveQuality.qualityScore}/100
+                </span>
                 {liveQuality.ok
-                  ? `Good lighting & pose (light ${liveQuality.brightness}, clarity ${liveQuality.sharpness}) — ready to capture.`
+                  ? `Good lighting & pose (min ${MIN_REGISTRATION_QUALITY_SCORE}) — ready to capture.`
                   : `Alert: ${liveQuality.issues.join(' ')}`}
               </div>
             )}
@@ -1322,7 +1531,7 @@ export function EmployeesTab({
 
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-600">
-                Captured: {captured.length} / 5 (minimum 3)
+                Captured: {captured.length} / 5 (minimum 3, score &ge; {MIN_REGISTRATION_QUALITY_SCORE})
               </span>
               <button
                 type="button"
@@ -1337,25 +1546,33 @@ export function EmployeesTab({
 
             {captured.length > 0 && (
               <div className="grid grid-cols-5 gap-2">
-                {captured.map((c, idx) => (
-                  <div key={idx} className="relative">
-                    <img
-                      src={c.previewUrl}
-                      alt={`Capture ${idx + 1}`}
-                      className="h-16 w-full rounded-lg object-cover"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        URL.revokeObjectURL(c.previewUrl);
-                        setCaptured((prev) => prev.filter((_, i) => i !== idx));
-                      }}
-                      className="absolute -right-1 -top-1 rounded-full bg-red-600 p-0.5 text-white"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                ))}
+                {captured.map((c, idx) => {
+                  const badge = getQualityBadge(c.qualityScore);
+                  return (
+                    <div key={idx} className="relative space-y-1">
+                      <img
+                        src={c.previewUrl}
+                        alt={`Capture ${idx + 1}`}
+                        className="h-16 w-full rounded-lg object-cover"
+                      />
+                      <div
+                        className={`truncate rounded px-1 py-0.5 text-center text-[10px] font-semibold ${badge.className}`}
+                      >
+                        {badge.label}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          URL.revokeObjectURL(c.previewUrl);
+                          setCaptured((prev) => prev.filter((_, i) => i !== idx));
+                        }}
+                        className="absolute -right-1 -top-1 rounded-full bg-red-600 p-0.5 text-white"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
 

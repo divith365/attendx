@@ -1,7 +1,12 @@
 import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { z } from 'zod';
-import { DEFAULT_TIMEZONE, type SessionUser } from '@attendance/shared';
+import {
+  DEFAULT_TIMEZONE,
+  deriveTenantShortName,
+  formatTenantAppName,
+  type SessionUser,
+} from '@attendance/shared';
 import type { AppEnv } from '../types.js';
 import {
   hashSecret,
@@ -10,6 +15,7 @@ import {
   verifySecret,
   verifySessionJwt,
 } from '../lib/crypto.js';
+import { extractLogoVersion, inferImageMimeType } from '../lib/tenant-logo.js';
 import { checkRateLimit } from '../lib/rate-limit.js';
 import { ensureBootstrapSuperadmin } from '../lib/bootstrap.js';
 import { writeAuditLog } from '../lib/audit.js';
@@ -48,13 +54,14 @@ authRoutes.get('/tenants/resolve', async (c) => {
     return c.json({ error: 'Tenant slug is required' }, 400);
   }
   const tenant = await c.env.DB.prepare(
-    'SELECT id, slug, name, status, timezone, logo_r2_key FROM tenants WHERE slug = ?'
+    'SELECT id, slug, name, short_name, status, timezone, logo_r2_key FROM tenants WHERE slug = ?'
   )
     .bind(slug)
     .first<{
       id: string;
       slug: string;
       name: string;
+      short_name: string | null;
       status: string;
       timezone: string;
       logo_r2_key: string | null;
@@ -73,11 +80,114 @@ authRoutes.get('/tenants/resolve', async (c) => {
       id: tenant.id,
       slug: tenant.slug,
       name: tenant.name,
+      short_name: deriveTenantShortName(tenant.name, tenant.short_name),
+      app_name: formatTenantAppName(tenant.name, tenant.short_name),
       status: tenant.status,
       timezone: tenant.timezone,
+      logo_version: extractLogoVersion(tenant.logo_r2_key),
       logo_url: logoUrl,
     },
   });
+});
+
+authRoutes.get('/tenants/manifest', async (c) => {
+  const slug = (c.req.query('slug') || '').trim().toLowerCase();
+  const tenant = slug
+    ? await c.env.DB.prepare(
+        'SELECT slug, name, short_name, logo_r2_key FROM tenants WHERE slug = ?'
+      )
+        .bind(slug)
+        .first<{
+          slug: string;
+          name: string;
+          short_name: string | null;
+          logo_r2_key: string | null;
+        }>()
+    : null;
+
+  const defaultIcons = [
+    { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: '/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+  ];
+
+  const manifest = tenant
+    ? (() => {
+        const appName = formatTenantAppName(tenant.name, tenant.short_name);
+        const logoVer = extractLogoVersion(tenant.logo_r2_key);
+        const icons = tenant.logo_r2_key
+          ? (() => {
+              const iconType = inferImageMimeType(tenant.logo_r2_key);
+              const iconSrc = `/api/tenants/icon?slug=${encodeURIComponent(tenant.slug)}&v=${encodeURIComponent(logoVer || '1')}`;
+              return [
+                { src: iconSrc, sizes: '192x192', type: iconType, purpose: 'any' },
+                { src: iconSrc, sizes: '512x512', type: iconType, purpose: 'any' },
+              ];
+            })()
+          : defaultIcons;
+
+        return {
+          id: `/login?tenant=${encodeURIComponent(tenant.slug)}`,
+          name: appName,
+          short_name: appName,
+          description: `${tenant.name} Attendance App powered by AttendX`,
+          start_url: `/login?tenant=${encodeURIComponent(tenant.slug)}`,
+          scope: '/',
+          display: 'standalone',
+          background_color: '#0f172a',
+          theme_color: '#2563eb',
+          orientation: 'portrait-primary',
+          icons,
+        };
+      })()
+    : {
+        id: '/',
+        name: 'AttendX',
+        short_name: 'AttendX',
+        description: 'Multi-tenant Face + Geofence Attendance Progressive Web App',
+        start_url: '/login',
+        scope: '/',
+        display: 'standalone',
+        background_color: '#0f172a',
+        theme_color: '#2563eb',
+        orientation: 'portrait-primary',
+        icons: defaultIcons,
+      };
+
+  return new Response(JSON.stringify(manifest), {
+    headers: {
+      'Content-Type': 'application/manifest+json; charset=utf-8',
+      'Cache-Control': 'public, max-age=60',
+    },
+  });
+});
+
+authRoutes.get('/tenants/icon', async (c) => {
+  const slug = (c.req.query('slug') || '').trim().toLowerCase();
+  const size = c.req.query('size') === '512' ? '512' : '192';
+  if (slug) {
+    const tenant = await c.env.DB.prepare(
+      'SELECT logo_r2_key FROM tenants WHERE slug = ?'
+    )
+      .bind(slug)
+      .first<{ logo_r2_key: string | null }>();
+    if (tenant?.logo_r2_key) {
+      const obj = await c.env.SELFIE_BUCKET.get(tenant.logo_r2_key);
+      if (obj) {
+        const headers = new Headers();
+        headers.set(
+          'Content-Type',
+          obj.httpMetadata?.contentType || inferImageMimeType(tenant.logo_r2_key)
+        );
+        headers.set(
+          'Cache-Control',
+          c.req.query('v') ? 'public, max-age=86400' : 'no-cache'
+        );
+        return new Response(obj.body, { headers });
+      }
+    }
+  }
+  return c.redirect(size === '512' ? '/icon-512.png' : '/icon-192.png', 302);
 });
 
 authRoutes.post('/auth/login', async (c) => {
@@ -132,10 +242,18 @@ authRoutes.post('/auth/login', async (c) => {
   }
 
   const tenant = await c.env.DB.prepare(
-    'SELECT id, slug, name, status, timezone FROM tenants WHERE slug = ?'
+    'SELECT id, slug, name, short_name, status, timezone, logo_r2_key FROM tenants WHERE slug = ?'
   )
     .bind(tenant_slug)
-    .first<{ id: string; slug: string; name: string; status: string; timezone: string }>();
+    .first<{
+      id: string;
+      slug: string;
+      name: string;
+      short_name: string | null;
+      status: string;
+      timezone: string;
+      logo_r2_key: string | null;
+    }>();
 
   if (!tenant) {
     if (role === 'admin') {
@@ -294,6 +412,10 @@ authRoutes.post('/auth/login', async (c) => {
     tenant_id: tenant.id,
     tenant_slug: tenant.slug,
     tenant_name: tenant.name,
+    tenant_short_name: deriveTenantShortName(tenant.name, tenant.short_name),
+    tenant_logo_url: tenant.logo_r2_key
+      ? await signFileUrl(tenant.logo_r2_key, c.env.FILE_SIGNING_SECRET, 3600)
+      : null,
     timezone: tenant.timezone || DEFAULT_TIMEZONE,
     name: account.name,
     must_change_pin: account.must_change_pin === 1,
@@ -547,11 +669,12 @@ authRoutes.get(
     return c.json({ user: session });
   }
   const tenant = await c.env.DB.prepare(
-    'SELECT name, slug, timezone, address, gst_number, logo_r2_key FROM tenants WHERE id = ?'
+    'SELECT name, short_name, slug, timezone, address, gst_number, logo_r2_key FROM tenants WHERE id = ?'
   )
     .bind(session.tenant_id)
     .first<{
       name: string;
+      short_name: string | null;
       slug: string;
       timezone: string;
       address: string | null;
@@ -563,6 +686,7 @@ authRoutes.get(
     ? {
         ...session,
         tenant_name: tenant.name,
+        tenant_short_name: deriveTenantShortName(tenant.name, tenant.short_name),
         tenant_slug: tenant.slug,
         tenant_address: tenant.address,
         tenant_gst: tenant.gst_number,

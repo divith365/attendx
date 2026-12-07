@@ -92,3 +92,52 @@ export function recommendMatchThreshold(samples: LabelledMatchSample[]): Thresho
     message: `Recommended threshold: ${bestThreshold.toFixed(2)} (0 impostor false accepts, ${wrongRejectsRemaining} wrong rejects / ${wrongRejectRate}%).`,
   };
 }
+
+export const MIN_REGISTRATION_QUALITY_SCORE = 80;
+
+export interface FaceQualityMetrics {
+  brightness: number;
+  sharpness: number;
+  faceWidthRatio: number;
+  detectionScore: number;
+  rollDeg?: number;
+  yawRatio?: number;
+  consistencyDistance?: number | null;
+}
+
+/**
+ * Computes a 0-100 photo capture quality score for registration and approval review.
+ * Scores >= 80 indicate clear, well-lit, well-framed photos suitable for approval.
+ */
+export function computeFaceQualityScore(m: FaceQualityMetrics): number {
+  const detPts = Math.min(30, Math.max(0, ((m.detectionScore - 0.45) / 0.4) * 30));
+  const sharpPts = Math.min(25, Math.max(0, ((m.sharpness - 2) / 8) * 25));
+
+  let brightPts = 0;
+  if (m.brightness >= 95 && m.brightness <= 185) {
+    brightPts = 20;
+  } else if (m.brightness >= 30 && m.brightness < 95) {
+    brightPts = Math.max(0, ((m.brightness - 30) / 65) * 20);
+  } else if (m.brightness > 185 && m.brightness <= 245) {
+    brightPts = Math.max(0, ((245 - m.brightness) / 60) * 20);
+  }
+
+  const sizePts = Math.min(15, Math.max(0, ((m.faceWidthRatio - 0.1) / 0.18) * 15));
+
+  let posePts = 10;
+  if (typeof m.rollDeg === 'number' && m.rollDeg > 10) {
+    posePts -= Math.min(6, (m.rollDeg - 10) * 0.6);
+  }
+  if (typeof m.yawRatio === 'number') {
+    const yawOffset = Math.abs(m.yawRatio - 0.5);
+    if (yawOffset > 0.22) {
+      posePts -= Math.min(6, (yawOffset - 0.22) * 30);
+    }
+  }
+
+  let total = Math.round(detPts + sharpPts + brightPts + sizePts + Math.max(0, posePts));
+  if (typeof m.consistencyDistance === 'number' && m.consistencyDistance > 0.58) {
+    total = Math.min(total, 74);
+  }
+  return Math.max(0, Math.min(100, total));
+}

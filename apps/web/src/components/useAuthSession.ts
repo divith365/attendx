@@ -32,7 +32,19 @@ export function useAuthSession(requiredRole?: UserRole): UseAuthResult {
       }
       setUser(res.user);
     } catch {
-      router.replace(requiredRole === 'superadmin' ? '/superadmin/login' : '/login');
+      if (requiredRole === 'superadmin') {
+        router.replace('/superadmin/login');
+      } else {
+        const lastSlug =
+          typeof window !== 'undefined'
+            ? (window.localStorage.getItem('att_last_tenant') || '').trim().toLowerCase()
+            : '';
+        router.replace(
+          lastSlug
+            ? `/login?tenant=${encodeURIComponent(lastSlug)}${requiredRole === 'admin' ? '&role=admin' : ''}`
+            : '/login'
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -44,11 +56,20 @@ export function useAuthSession(requiredRole?: UserRole): UseAuthResult {
   }, [requiredRole]);
 
   const logout = async () => {
+    const slug = user?.tenant_slug;
+    const isSuper = user?.role === 'superadmin' || user?.acting_as_superadmin;
+    const isAdmin = user?.role === 'admin';
     setSuperadminTenantScope(null);
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
-    router.replace(
-      user?.role === 'superadmin' || user?.acting_as_superadmin ? '/superadmin/login' : '/login'
-    );
+    if (isSuper) {
+      router.replace('/superadmin/login');
+    } else if (slug) {
+      router.replace(
+        `/login?tenant=${encodeURIComponent(slug)}${isAdmin ? '&role=admin' : ''}`
+      );
+    } else {
+      router.replace('/login');
+    }
   };
 
   return { user, loading, logout, refresh: load };

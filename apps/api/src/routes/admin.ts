@@ -1,13 +1,16 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  deriveTenantShortName,
   formatDateDDMMYYYY,
   formatDateTimeDDMMYYYY12Hr,
   formatDurationMs,
   formatMonthLabel,
+  formatTenantAppName,
   formatTime12Hour,
   getLocalParts,
   isWeeklyOffDate,
+  MIN_REGISTRATION_QUALITY_SCORE,
   MONTH_ABBR,
   pairAttendanceSessions,
   parseWeeklyOffDays,
@@ -17,7 +20,13 @@ import {
 import type { AppEnv } from '../types.js';
 import { hashSecret, signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
-import { appendFlag, getTenantSettings } from '../lib/punch-helpers.js';
+import {
+  appendFlag,
+  computeDescriptorSpread,
+  getTenantSettings,
+  parseFaceRegistrationFormData,
+} from '../lib/punch-helpers.js';
+import { storeTenantLogo } from '../lib/tenant-logo.js';
 import { requireAuth } from '../middleware/auth.js';
 
 const adminRoutes = new Hono<AppEnv>();
@@ -71,6 +80,7 @@ const settingsSchema = z.object({
   liveness_required: z.number().int().min(0).max(1),
   selfie_retention_days: z.number().int().min(1).max(3650),
   one_punch_per_day: z.number().int().min(0).max(1).optional().default(1),
+  allow_self_face_reg: z.number().int().min(0).max(1).optional().default(0),
   lookalike_margin: z.number().min(0).max(0.5).optional().default(0),
   min_face_det_score: z.number().min(0).max(1).optional().default(0.5),
   min_face_size_px: z.number().int().min(20).max(1000).optional().default(80),
@@ -108,11 +118,22 @@ adminRoutes.get('/employees', async (c) => {
   const rows = await c.env.DB.prepare(
     `SELECT e.id, e.tenant_id, e.emp_code, e.name, e.phone, e.must_change_pin,
             e.failed_pin_count, e.locked_until, e.shift_id, e.face_consent_at,
-            e.active, e.created_at,
+            e.rereg_requested, e.active, e.created_at,
             s.name as shift_name,
             COALESCE(h.rereg_flag, 0) as rereg_flag,
             h.rereg_reason as rereg_reason,
-            (SELECT COUNT(*) FROM employee_faces f WHERE f.employee_id = e.id AND f.tenant_id = e.tenant_id) as face_count
+            (SELECT COUNT(*) FROM employee_faces f WHERE f.employee_id = e.id AND f.tenant_id = e.tenant_id AND f.status = 'approved') as face_count,
+            (SELECT COUNT(*) FROM employee_faces f WHERE f.employee_id = e.id AND f.tenant_id = e.tenant_id AND f.status = 'pending') as pending_face_count,
+            (SELECT ROUND(AVG(f.quality_score))
+               FROM employee_faces f
+              WHERE f.employee_id = e.id
+                AND f.tenant_id = e.tenant_id
+                AND f.quality_score IS NOT NULL
+                AND f.status = CASE
+                  WHEN EXISTS (SELECT 1 FROM employee_faces p WHERE p.employee_id = e.id AND p.tenant_id = e.tenant_id AND p.status = 'pending')
+                  THEN 'pending'
+                  ELSE 'approved'
+                END) as avg_face_quality
      FROM employees e
      LEFT JOIN shifts s ON s.id = e.shift_id AND s.tenant_id = e.tenant_id
      LEFT JOIN employee_face_health h ON h.employee_id = e.id AND h.tenant_id = e.tenant_id
@@ -241,10 +262,16 @@ adminRoutes.get('/employees/:id', async (c) => {
       .bind(tenantId, empId)
       .all<{ location_id: string }>(),
     c.env.DB.prepare(
-      'SELECT id, photo_r2_key, created_at FROM employee_faces WHERE tenant_id = ? AND employee_id = ? ORDER BY created_at ASC'
+      'SELECT id, photo_r2_key, status, quality_score, created_at FROM employee_faces WHERE tenant_id = ? AND employee_id = ? ORDER BY created_at ASC'
     )
       .bind(tenantId, empId)
-      .all<{ id: string; photo_r2_key: string; created_at: string }>(),
+      .all<{
+        id: string;
+        photo_r2_key: string;
+        status: 'approved' | 'pending';
+        quality_score: number | null;
+        created_at: string;
+      }>(),
     c.env.DB.prepare(
       'SELECT * FROM devices WHERE tenant_id = ? AND employee_id = ? ORDER BY last_seen_at DESC'
     )
@@ -256,6 +283,8 @@ adminRoutes.get('/employees/:id', async (c) => {
     faces.results.map(async (f) => ({
       id: f.id,
       photo_url: await signFileUrl(f.photo_r2_key, c.env.FILE_SIGNING_SECRET, 600),
+      status: f.status ?? 'approved',
+      quality_score: f.quality_score ?? null,
       created_at: f.created_at,
     }))
   );
@@ -480,39 +509,11 @@ adminRoutes.post('/employees/:id/faces', async (c) => {
   }
 
   const form = await c.req.formData();
-  const consent = String(form.get('consent') || '');
-  if (consent !== 'true' && consent !== '1') {
-    return c.json({ error: 'Employee biometric consent is required before saving face data' }, 400);
+  const parsedForm = parseFaceRegistrationFormData(form, MIN_REGISTRATION_QUALITY_SCORE);
+  if (!parsedForm.ok) {
+    return c.json({ error: parsedForm.error }, 400);
   }
-
-  const descriptorsRaw = form.get('descriptors');
-  if (typeof descriptorsRaw !== 'string') {
-    return c.json({ error: 'Face descriptors JSON array is required' }, 400);
-  }
-
-  let descriptors: number[][];
-  try {
-    descriptors = JSON.parse(descriptorsRaw);
-  } catch {
-    return c.json({ error: 'Invalid descriptors JSON' }, 400);
-  }
-
-  const photos = (form.getAll('photos') as unknown[]).filter(
-    (f): f is { arrayBuffer: () => Promise<ArrayBuffer>; type?: string } =>
-      typeof f === 'object' && f !== null && 'arrayBuffer' in f
-  );
-  if (descriptors.length < 3 || descriptors.length > 5 || photos.length !== descriptors.length) {
-    return c.json(
-      { error: 'Please capture 3 to 5 valid face photos with matching descriptors' },
-      400
-    );
-  }
-
-  for (const desc of descriptors) {
-    if (!Array.isArray(desc) || desc.length !== 128 || desc.some((n) => !Number.isFinite(n))) {
-      return c.json({ error: 'Each face descriptor must contain 128 finite numbers' }, 400);
-    }
-  }
+  const { descriptors, photos, qualityScores } = parsedForm.data;
 
   // Delete prior face photos/descriptors if re-capturing
   const prior = await c.env.DB.prepare(
@@ -531,7 +532,7 @@ adminRoutes.post('/employees/:id/faces', async (c) => {
       empId
     ),
     c.env.DB.prepare(
-      'UPDATE employees SET face_consent_at = ? WHERE id = ? AND tenant_id = ?'
+      'UPDATE employees SET face_consent_at = ?, rereg_requested = 0 WHERE id = ? AND tenant_id = ?'
     ).bind(now, empId, tenantId),
   ];
 
@@ -544,32 +545,13 @@ adminRoutes.post('/employees/:id/faces', async (c) => {
     });
     stmts.push(
       c.env.DB.prepare(
-        `INSERT INTO employee_faces (id, tenant_id, employee_id, descriptor_json, photo_r2_key, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      ).bind(faceId, tenantId, empId, JSON.stringify(descriptors[i]), r2Key, now)
+        `INSERT INTO employee_faces (id, tenant_id, employee_id, descriptor_json, photo_r2_key, status, quality_score, created_at)
+         VALUES (?, ?, ?, ?, ?, 'approved', ?, ?)`
+      ).bind(faceId, tenantId, empId, JSON.stringify(descriptors[i]), r2Key, qualityScores[i], now)
     );
   }
 
-  let regSpread: number | null = null;
-  let regMinGap: number | null = null;
-  if (descriptors.length >= 2) {
-    let maxD = 0;
-    let minD = Infinity;
-    for (let i = 0; i < descriptors.length; i++) {
-      for (let j = i + 1; j < descriptors.length; j++) {
-        let sum = 0;
-        for (let k = 0; k < 128; k++) {
-          const diff = descriptors[i][k] - descriptors[j][k];
-          sum += diff * diff;
-        }
-        const dist = Math.round(Math.sqrt(sum) * 10000) / 10000;
-        if (dist > maxD) maxD = dist;
-        if (dist < minD) minD = dist;
-      }
-    }
-    regSpread = Math.round(maxD * 10000) / 10000;
-    regMinGap = Number.isFinite(minD) ? Math.round(minD * 10000) / 10000 : null;
-  }
+  const { regSpread, regMinGap } = computeDescriptorSpread(descriptors);
 
   stmts.push(
     c.env.DB.prepare(
@@ -597,7 +579,13 @@ adminRoutes.post('/employees/:id/faces', async (c) => {
     actorId: session.sub,
     action: 'register_faces',
     employeeId: empId,
-    newValue: { photo_count: descriptors.length, consent_at: now, reg_spread: regSpread, reg_min_gap: regMinGap },
+    newValue: {
+      photo_count: descriptors.length,
+      quality_scores: qualityScores,
+      consent_at: now,
+      reg_spread: regSpread,
+      reg_min_gap: regMinGap,
+    },
     reason: 'Admin registered employee face photos with consent',
   });
 
@@ -631,6 +619,174 @@ adminRoutes.delete('/employees/:id/faces', async (c) => {
     action: 'delete_faces',
     employeeId: empId,
     reason: 'Admin deleted employee face data',
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.post('/employees/:id/faces/approve', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const empId = c.req.param('id');
+
+  const emp = await c.env.DB.prepare(
+    'SELECT id, name FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(empId, tenantId)
+    .first<{ id: string; name: string }>();
+  if (!emp) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  const pendingFaces = await c.env.DB.prepare(
+    `SELECT id, descriptor_json, quality_score
+     FROM employee_faces
+     WHERE tenant_id = ? AND employee_id = ? AND status = 'pending'`
+  )
+    .bind(tenantId, empId)
+    .all<{ id: string; descriptor_json: string; quality_score: number | null }>();
+
+  if (pendingFaces.results.length === 0) {
+    return c.json({ error: 'No pending face photos to approve' }, 400);
+  }
+
+  // Delete old approved R2 photos before promoting pending ones
+  const oldApproved = await c.env.DB.prepare(
+    `SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ? AND status = 'approved'`
+  )
+    .bind(tenantId, empId)
+    .all<{ photo_r2_key: string }>();
+  for (const row of oldApproved.results) {
+    await c.env.SELFIE_BUCKET.delete(row.photo_r2_key);
+  }
+
+  const descriptors: number[][] = [];
+  for (const f of pendingFaces.results) {
+    try {
+      const parsed = JSON.parse(f.descriptor_json) as number[];
+      if (Array.isArray(parsed) && parsed.length === 128) descriptors.push(parsed);
+    } catch {
+      // ignore malformed
+    }
+  }
+  const { regSpread, regMinGap } = computeDescriptorSpread(descriptors);
+  const now = new Date().toISOString();
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `DELETE FROM employee_faces WHERE tenant_id = ? AND employee_id = ? AND status = 'approved'`
+    ).bind(tenantId, empId),
+    c.env.DB.prepare(
+      `UPDATE employee_faces SET status = 'approved' WHERE tenant_id = ? AND employee_id = ? AND status = 'pending'`
+    ).bind(tenantId, empId),
+    c.env.DB.prepare(
+      `UPDATE employees
+       SET rereg_requested = 0, face_consent_at = COALESCE(face_consent_at, ?)
+       WHERE id = ? AND tenant_id = ?`
+    ).bind(now, empId, tenantId),
+    c.env.DB.prepare(
+      `INSERT INTO employee_face_health (
+         tenant_id, employee_id, avg_best_10, mismatch_10, trend_90d,
+         reg_spread, reg_min_gap, rereg_flag, rereg_reason, updated_at
+       ) VALUES (?, ?, NULL, 0, NULL, ?, ?, 0, NULL, ?)
+       ON CONFLICT(tenant_id, employee_id) DO UPDATE SET
+         avg_best_10 = NULL,
+         mismatch_10 = 0,
+         trend_90d = NULL,
+         reg_spread = excluded.reg_spread,
+         reg_min_gap = excluded.reg_min_gap,
+         rereg_flag = 0,
+         rereg_reason = NULL,
+         updated_at = excluded.updated_at`
+    ).bind(tenantId, empId, regSpread, regMinGap, now),
+  ]);
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'approve_faces',
+    employeeId: empId,
+    newValue: {
+      approved_count: pendingFaces.results.length,
+      quality_scores: pendingFaces.results.map((f) => f.quality_score),
+    },
+    reason: `Admin approved ${pendingFaces.results.length} self-registered face photo(s) for ${emp.name}`,
+  });
+
+  return c.json({ ok: true, approved_count: pendingFaces.results.length });
+});
+
+adminRoutes.post('/employees/:id/faces/reject', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const empId = c.req.param('id');
+  const body = (await c.req.json().catch(() => null)) as { reason?: string } | null;
+  const note = body?.reason?.trim() || 'Rejected by admin — please retake clear photos';
+
+  const emp = await c.env.DB.prepare(
+    'SELECT id, name FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(empId, tenantId)
+    .first<{ id: string; name: string }>();
+  if (!emp) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  const pendingFaces = await c.env.DB.prepare(
+    `SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ? AND status = 'pending'`
+  )
+    .bind(tenantId, empId)
+    .all<{ photo_r2_key: string }>();
+  for (const row of pendingFaces.results) {
+    await c.env.SELFIE_BUCKET.delete(row.photo_r2_key);
+  }
+
+  await c.env.DB.prepare(
+    `DELETE FROM employee_faces WHERE tenant_id = ? AND employee_id = ? AND status = 'pending'`
+  )
+    .bind(tenantId, empId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'reject_faces',
+    employeeId: empId,
+    reason: `${emp.name}: ${note}`,
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.post('/employees/:id/request-rereg', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const empId = c.req.param('id');
+
+  const emp = await c.env.DB.prepare(
+    'SELECT id, name FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(empId, tenantId)
+    .first<{ id: string; name: string }>();
+  if (!emp) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  await c.env.DB.prepare(
+    'UPDATE employees SET rereg_requested = 1 WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(empId, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'request_rereg',
+    employeeId: empId,
+    reason: `Admin requested face re-registration for ${emp.name} (existing approved photos remain active)`,
   });
 
   return c.json({ ok: true });
@@ -962,6 +1118,10 @@ adminRoutes.put('/settings', async (c) => {
     liveness_required: d.liveness_required,
     selfie_retention_days: d.selfie_retention_days,
     one_punch_per_day: rawBody.one_punch_per_day !== undefined ? d.one_punch_per_day : oldSettings.one_punch_per_day,
+    allow_self_face_reg:
+      rawBody.allow_self_face_reg !== undefined
+        ? d.allow_self_face_reg
+        : oldSettings.allow_self_face_reg,
     lookalike_margin: pickNum('lookalike_margin', d.lookalike_margin),
     min_face_det_score: pickNum('min_face_det_score', d.min_face_det_score),
     min_face_size_px: pickNum('min_face_size_px', d.min_face_size_px),
@@ -981,17 +1141,18 @@ adminRoutes.put('/settings', async (c) => {
   await c.env.DB.prepare(
     `INSERT INTO settings (
        tenant_id, match_threshold, min_gps_accuracy_m, liveness_required,
-       selfie_retention_days, one_punch_per_day, lookalike_margin,
+       selfie_retention_days, one_punch_per_day, allow_self_face_reg, lookalike_margin,
        min_face_det_score, min_face_size_px, min_brightness, max_blur,
        audit_sample_pct, rereg_avg_dist_limit, rereg_pending_count_limit,
        rereg_spread_max, rereg_spread_min, weekly_off_days, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        match_threshold = excluded.match_threshold,
        min_gps_accuracy_m = excluded.min_gps_accuracy_m,
        liveness_required = excluded.liveness_required,
        selfie_retention_days = excluded.selfie_retention_days,
        one_punch_per_day = excluded.one_punch_per_day,
+       allow_self_face_reg = excluded.allow_self_face_reg,
        lookalike_margin = excluded.lookalike_margin,
        min_face_det_score = excluded.min_face_det_score,
        min_face_size_px = excluded.min_face_size_px,
@@ -1012,6 +1173,7 @@ adminRoutes.put('/settings', async (c) => {
       merged.liveness_required,
       merged.selfie_retention_days,
       merged.one_punch_per_day,
+      merged.allow_self_face_reg,
       merged.lookalike_margin,
       merged.min_face_det_score,
       merged.min_face_size_px,
@@ -1038,6 +1200,112 @@ adminRoutes.put('/settings', async (c) => {
   });
 
   return c.json({ settings: { tenant_id: tenantId, ...merged, updated_at: now } });
+});
+
+adminRoutes.post('/branding', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id, name, short_name, logo_r2_key FROM tenants WHERE id = ?'
+  )
+    .bind(tenantId)
+    .first<{
+      id: string;
+      name: string;
+      short_name: string | null;
+      logo_r2_key: string | null;
+    }>();
+
+  if (!existing) {
+    return c.json({ error: 'Organization not found' }, 404);
+  }
+
+  let nextShortName: string | null = existing.short_name;
+  let removeLogo = false;
+  let logoFile: { arrayBuffer: () => Promise<ArrayBuffer>; type?: string } | null = null;
+
+  const ct = c.req.header('content-type') || '';
+  if (ct.includes('multipart/form-data')) {
+    const form = await c.req.formData();
+    const rawShort = form.get('short_name');
+    if (typeof rawShort === 'string') {
+      const trimmed = rawShort.trim();
+      if (trimmed.length > 20) {
+        return c.json({ error: 'Short name must be 20 characters or less' }, 400);
+      }
+      nextShortName = trimmed.length > 0 ? trimmed : null;
+    }
+    const rmVal = form.get('remove_logo');
+    if (rmVal === 'true' || rmVal === '1') {
+      removeLogo = true;
+    }
+    const rawLogo = form.get('logo') as unknown;
+    if (typeof rawLogo === 'object' && rawLogo !== null && 'arrayBuffer' in rawLogo) {
+      logoFile = rawLogo as { arrayBuffer: () => Promise<ArrayBuffer>; type?: string };
+    }
+  } else {
+    const body = (await c.req.json().catch(() => null)) as {
+      short_name?: string | null;
+      remove_logo?: boolean;
+    } | null;
+    if (body && body.short_name !== undefined) {
+      const trimmed = (body.short_name || '').trim();
+      if (trimmed.length > 20) {
+        return c.json({ error: 'Short name must be 20 characters or less' }, 400);
+      }
+      nextShortName = trimmed.length > 0 ? trimmed : null;
+    }
+    if (body?.remove_logo) {
+      removeLogo = true;
+    }
+  }
+
+  let nextLogoKey = existing.logo_r2_key;
+  if (logoFile) {
+    const stored = await storeTenantLogo(c.env.SELFIE_BUCKET, tenantId, logoFile);
+    if (stored.error) {
+      return c.json({ error: stored.error }, 400);
+    }
+    if (stored.key) {
+      if (nextLogoKey) {
+        await c.env.SELFIE_BUCKET.delete(nextLogoKey).catch(() => {});
+      }
+      nextLogoKey = stored.key;
+    }
+  } else if (removeLogo && nextLogoKey) {
+    await c.env.SELFIE_BUCKET.delete(nextLogoKey).catch(() => {});
+    nextLogoKey = null;
+  }
+
+  const now = new Date().toISOString();
+  await c.env.DB.prepare(
+    'UPDATE tenants SET short_name = ?, logo_r2_key = ?, updated_at = ? WHERE id = ?'
+  )
+    .bind(nextShortName, nextLogoKey, now, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'update_tenant_branding',
+    oldValue: { short_name: existing.short_name, logo_r2_key: existing.logo_r2_key },
+    newValue: { short_name: nextShortName, logo_r2_key: nextLogoKey },
+    reason: 'Admin updated organization logo / app short name',
+  });
+
+  const logoUrl = nextLogoKey
+    ? await signFileUrl(nextLogoKey, c.env.FILE_SIGNING_SECRET, 3600)
+    : null;
+
+  return c.json({
+    ok: true,
+    short_name: deriveTenantShortName(existing.name, nextShortName),
+    custom_short_name: nextShortName,
+    app_name: formatTenantAppName(existing.name, nextShortName),
+    logo_url: logoUrl,
+  });
 });
 
 // ==================== PUNCHES & REVIEW QUEUE ====================

@@ -14,6 +14,7 @@ export interface Tenant {
   id: string;
   slug: string;
   name: string;
+  short_name?: string | null;
   status: TenantStatus;
   plan: string;
   timezone: string;
@@ -60,6 +61,9 @@ export interface Employee {
   created_at: string;
   location_ids?: string[];
   face_count?: number;
+  pending_face_count?: number;
+  rereg_requested?: number;
+  avg_face_quality?: number | null;
 }
 
 export interface EmployeeFace {
@@ -69,6 +73,8 @@ export interface EmployeeFace {
   descriptor: number[];
   photo_url?: string;
   photo_r2_key: string;
+  status?: 'approved' | 'pending';
+  quality_score?: number | null;
   created_at: string;
 }
 
@@ -104,6 +110,7 @@ export interface TenantSettings {
   liveness_required: number;
   selfie_retention_days: number;
   one_punch_per_day: number;
+  allow_self_face_reg: number;
   lookalike_margin: number;
   min_face_det_score: number;
   min_face_size_px: number;
@@ -255,6 +262,7 @@ export interface SessionUser {
   tenant_id: string | null;
   tenant_slug: string | null;
   tenant_name: string | null;
+  tenant_short_name?: string | null;
   tenant_address?: string | null;
   tenant_gst?: string | null;
   tenant_logo_url?: string | null;
@@ -271,6 +279,7 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   liveness_required: 1,
   selfie_retention_days: 90,
   one_punch_per_day: 1,
+  allow_self_face_reg: 0,
   lookalike_margin: 0,
   min_face_det_score: 0.5,
   min_face_size_px: 80,

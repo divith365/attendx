@@ -1138,6 +1138,297 @@ describe('Multi-tenant SaaS Attendance API', () => {
     };
     expect(alertAuditJson.logs.some((l) => l.action === 'punch_pending')).toBe(true);
 
+    // 12g. Remote employee face self-registration, quality >= 80 gate, approval, and re-registration
+    const emp4Create = await apiFetch('/api/admin/employees', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emp_code: 'EMP004',
+        name: 'Self Reg Employee',
+        phone: '9876543299',
+        pin: '123456',
+      }),
+    });
+    expect(emp4Create.status).toBe(201);
+    const { id: emp4Id } = (await emp4Create.json()) as { id: string };
+
+    const emp4Jar = new CookieJar();
+    const emp4Login = await apiFetch('/api/auth/login', emp4Jar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tenant_slug: 'acme',
+        phone: '9876543299',
+        pin: '123456',
+      }),
+    });
+    expect(emp4Login.status).toBe(200);
+    expect(
+      (
+        await apiFetch('/api/auth/change-pin', emp4Jar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ current_pin: '123456', new_pin: '246810' }),
+        })
+      ).status
+    ).toBe(200);
+
+    const buildSelfRegForm = (opts: {
+      liveness: string;
+      qualityScores?: number[];
+      seed?: number;
+    }) => {
+      const s = opts.seed ?? 0.25;
+      const fd = new FormData();
+      fd.append('liveness', opts.liveness);
+      fd.append('consent', 'true');
+      fd.append(
+        'descriptors',
+        JSON.stringify([makeDescriptor(s), makeDescriptor(s + 0.02), makeDescriptor(s + 0.04)])
+      );
+      if (opts.qualityScores) {
+        fd.append('quality_scores', JSON.stringify(opts.qualityScores));
+      }
+      fd.append('photos', makeFakeJpeg(), 's1.jpg');
+      fd.append('photos', makeFakeJpeg(), 's2.jpg');
+      fd.append('photos', makeFakeJpeg(), 's3.jpg');
+      return fd;
+    };
+
+    // Blocked when allow_self_face_reg is disabled (default 0)
+    expect(
+      (
+        await apiFetch('/api/me/faces', emp4Jar, {
+          method: 'POST',
+          body: buildSelfRegForm({ liveness: 'true', qualityScores: [90, 88, 85] }),
+        })
+      ).status
+    ).toBe(403);
+
+    // Enable allow_self_face_reg = 1
+    expect(
+      (
+        await apiFetch('/api/admin/settings', adminAJar, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            match_threshold: 0.5,
+            min_gps_accuracy_m: 75,
+            liveness_required: 1,
+            allow_self_face_reg: 1,
+            selfie_retention_days: 90,
+            one_punch_per_day: 0,
+            weekly_off_days: '',
+          }),
+        })
+      ).status
+    ).toBe(200);
+
+    // Rejects missing liveness and low quality score (< 80)
+    expect(
+      (
+        await apiFetch('/api/me/faces', emp4Jar, {
+          method: 'POST',
+          body: buildSelfRegForm({ liveness: 'false', qualityScores: [90, 88, 85] }),
+        })
+      ).status
+    ).toBe(400);
+    expect(
+      (
+        await apiFetch('/api/me/faces', emp4Jar, {
+          method: 'POST',
+          body: buildSelfRegForm({ liveness: 'true', qualityScores: [92, 74, 88] }),
+        })
+      ).status
+    ).toBe(400);
+
+    // Accepts valid self-registration as pending
+    const selfRegOk = await apiFetch('/api/me/faces', emp4Jar, {
+      method: 'POST',
+      body: buildSelfRegForm({ liveness: 'true', qualityScores: [92, 86, 84], seed: 0.25 }),
+    });
+    expect(selfRegOk.status).toBe(201);
+    const selfRegJson = (await selfRegOk.json()) as { status: string; count: number };
+    expect(selfRegJson.status).toBe('pending');
+    expect(selfRegJson.count).toBe(3);
+
+    // Status shows 0 approved, 3 pending; /me/faces returns 0 approved
+    const emp4StatusPending = (await (await apiFetch('/api/me/status', emp4Jar)).json()) as {
+      employee: { face_count: number; pending_face_count: number; rereg_requested: number };
+      settings: { allow_self_face_reg: number };
+    };
+    expect(emp4StatusPending.employee.face_count).toBe(0);
+    expect(emp4StatusPending.employee.pending_face_count).toBe(3);
+    expect(emp4StatusPending.settings.allow_self_face_reg).toBe(1);
+
+    const emp4FacesBeforeApprove = (await (await apiFetch('/api/me/faces', emp4Jar)).json()) as {
+      faces: unknown[];
+    };
+    expect(emp4FacesBeforeApprove.faces.length).toBe(0);
+
+    // Punching before admin approval cannot succeed (pending no_registered_faces)
+    const buildEmp4Punch = (type: 'in' | 'out', seed = 0.25) => {
+      const fd = new FormData();
+      fd.append('type', type);
+      fd.append('lat', '19.0761');
+      fd.append('lng', '72.8777');
+      fd.append('accuracy', '12');
+      fd.append('liveness', 'true');
+      fd.append('descriptor', JSON.stringify(makeDescriptor(seed)));
+      fd.append('selfie', makeFakeJpeg(), 'p.jpg');
+      return fd;
+    };
+    const punchBeforeApprove = await apiFetch('/api/punch', emp4Jar, {
+      method: 'POST',
+      body: buildEmp4Punch('in'),
+    });
+    expect(punchBeforeApprove.status).toBe(201);
+    const punchBeforeJson = (await punchBeforeApprove.json()) as {
+      punch: { id: string; status: string; reason: string | null };
+    };
+    expect(punchBeforeJson.punch.status).toBe('pending');
+    expect(punchBeforeJson.punch.reason).toBe('no_registered_faces');
+
+    // Clean up pre-approval pending punch so EMP004 can punch IN freshly after approval
+    expect(
+      (
+        await apiFetch(`/api/admin/punches/${punchBeforeJson.punch.id}`, adminAJar, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Pre-approval test punch cleanup' }),
+        })
+      ).status
+    ).toBe(200);
+
+    // Admin approves pending faces -> unlocks punch
+    const approveSelfRegRes = await apiFetch(
+      `/api/admin/employees/${emp4Id}/faces/approve`,
+      adminAJar,
+      { method: 'POST' }
+    );
+    expect(approveSelfRegRes.status).toBe(200);
+
+    const punchAfterApprove = await apiFetch('/api/punch', emp4Jar, {
+      method: 'POST',
+      body: buildEmp4Punch('in'),
+    });
+    expect(punchAfterApprove.status).toBe(201);
+    expect(
+      ((await punchAfterApprove.json()) as { punch: { status: string } }).punch.status
+    ).toBe('accepted');
+
+    // Admin requests re-registration -> existing approved photos stay active while new pending batch is uploaded/rejected
+    const reqReregRes = await apiFetch(`/api/admin/employees/${emp4Id}/request-rereg`, adminAJar, {
+      method: 'POST',
+    });
+    expect(reqReregRes.status).toBe(200);
+
+    expect(
+      (
+        await apiFetch('/api/me/faces', emp4Jar, {
+          method: 'POST',
+          body: buildSelfRegForm({ liveness: 'true', qualityScores: [85, 88, 91], seed: 0.35 }),
+        })
+      ).status
+    ).toBe(201);
+
+    // Punch OUT still works against existing approved face while new photos are pending
+    const punchOutDuringRereg = await apiFetch('/api/punch', emp4Jar, {
+      method: 'POST',
+      body: buildEmp4Punch('out', 0.25),
+    });
+    expect(punchOutDuringRereg.status).toBe(201);
+    expect(
+      ((await punchOutDuringRereg.json()) as { punch: { status: string } }).punch.status
+    ).toBe('accepted');
+
+    // Rejecting pending batch keeps original 3 approved faces intact
+    expect(
+      (
+        await apiFetch(`/api/admin/employees/${emp4Id}/faces/reject`, adminAJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Blurry background' }),
+        })
+      ).status
+    ).toBe(200);
+    const emp4StatusAfterReject = (await (await apiFetch('/api/me/status', emp4Jar)).json()) as {
+      employee: { face_count: number; pending_face_count: number };
+    };
+    expect(emp4StatusAfterReject.employee.face_count).toBe(3);
+    expect(emp4StatusAfterReject.employee.pending_face_count).toBe(0);
+
+    // 12h. Tenant Admin logo upload + short_name + dynamic manifest/icon branding
+    const resolveDefault = (await (
+      await apiFetch('/api/tenants/resolve?slug=acme', new CookieJar())
+    ).json()) as {
+      tenant: { short_name: string; app_name: string; logo_version: string | null };
+    };
+    expect(resolveDefault.tenant.short_name).toBe('Acme');
+    expect(resolveDefault.tenant.app_name).toBe('Acme AttendX');
+    expect(resolveDefault.tenant.logo_version).toBeNull();
+
+    const brandForm = new FormData();
+    brandForm.append('short_name', 'AcmeCorp');
+    brandForm.append(
+      'logo',
+      new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], {
+        type: 'image/png',
+      }),
+      'logo.png'
+    );
+    const brandRes = await apiFetch('/api/admin/branding', adminAJar, {
+      method: 'POST',
+      body: brandForm,
+    });
+    expect(brandRes.status).toBe(200);
+    const brandJson = (await brandRes.json()) as {
+      short_name: string;
+      app_name: string;
+      logo_url: string | null;
+    };
+    expect(brandJson.short_name).toBe('AcmeCorp');
+    expect(brandJson.app_name).toBe('AcmeCorp AttendX');
+    expect(brandJson.logo_url).toBeTruthy();
+
+    const manifestRes = await apiFetch('/api/tenants/manifest?slug=acme', new CookieJar());
+    expect(manifestRes.status).toBe(200);
+    expect(manifestRes.headers.get('content-type')).toContain('application/manifest+json');
+    const manifestJson = (await manifestRes.json()) as {
+      name: string;
+      short_name: string;
+      start_url: string;
+      icons: Array<{ src: string; type: string }>;
+    };
+    expect(manifestJson.name).toBe('AcmeCorp AttendX');
+    expect(manifestJson.short_name).toBe('AcmeCorp AttendX');
+    expect(manifestJson.start_url).toBe('/login?tenant=acme');
+    expect(manifestJson.icons[0].src.startsWith('/api/tenants/icon?slug=acme&v=')).toBe(true);
+    expect(manifestJson.icons[0].type).toBe('image/png');
+
+    const iconRes = await apiFetch(manifestJson.icons[0].src, new CookieJar());
+    expect(iconRes.status).toBe(200);
+    expect(iconRes.headers.get('content-type')).toBe('image/png');
+
+    const meBranding = (await (await apiFetch('/api/auth/me', emp4Jar)).json()) as {
+      user: { tenant_short_name?: string | null; tenant_logo_url?: string | null };
+    };
+    expect(meBranding.user.tenant_short_name).toBe('AcmeCorp');
+    expect(meBranding.user.tenant_logo_url).toBeTruthy();
+
+    // Removing logo & clearing short_name reverts to default fallback icon redirect
+    const clearBrandForm = new FormData();
+    clearBrandForm.append('short_name', '');
+    clearBrandForm.append('remove_logo', 'true');
+    expect(
+      (await apiFetch('/api/admin/branding', adminAJar, { method: 'POST', body: clearBrandForm }))
+        .status
+    ).toBe(200);
+    const fallbackIconRes = await apiFetch('/api/tenants/icon?slug=acme', new CookieJar(), {
+      redirect: 'manual',
+    });
+    expect(fallbackIconRes.status).toBe(302);
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',
@@ -1148,5 +1439,5 @@ describe('Multi-tenant SaaS Attendance API', () => {
 
     const afterSuspend = await apiFetch('/api/admin/employees', adminAJar);
     expect(afterSuspend.status).toBe(403);
-  }, 15_000);
+  }, 25_000);
 });

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkGeofence,
+  computeFaceQualityScore,
+  deriveTenantShortName,
   euclideanDistance,
   evaluatePunchInShift,
   evaluatePunchOutShift,
@@ -8,11 +10,13 @@ import {
   formatDateTimeDDMMYYYY12Hr,
   formatDurationMs,
   formatMonthLabel,
+  formatTenantAppName,
   formatTime12Hour,
   getLocalParts,
   haversineDistanceMeters,
   isWeeklyOffDate,
   localDateTimeToUtcIso,
+  MIN_REGISTRATION_QUALITY_SCORE,
   pairAttendanceSessions,
   parseWeeklyOffDays,
   recommendMatchThreshold,
@@ -205,6 +209,29 @@ describe('face-stats', () => {
     ];
     expect(recommendMatchThreshold(overlapping).status).toBe('consider_server_matching');
   });
+
+  it('scores crisp well-lit face captures >= 80 and low-quality captures < 80', () => {
+    const great = computeFaceQualityScore({
+      brightness: 130,
+      sharpness: 10,
+      faceWidthRatio: 0.3,
+      detectionScore: 0.88,
+      rollDeg: 2,
+      yawRatio: 0.5,
+    });
+    expect(great).toBeGreaterThanOrEqual(MIN_REGISTRATION_QUALITY_SCORE);
+    expect(great).toBeLessThanOrEqual(100);
+
+    const blurryDark = computeFaceQualityScore({
+      brightness: 55,
+      sharpness: 4.5,
+      faceWidthRatio: 0.19,
+      detectionScore: 0.66,
+      rollDeg: 14,
+      yawRatio: 0.5,
+    });
+    expect(blurryDark).toBeLessThan(MIN_REGISTRATION_QUALITY_SCORE);
+  });
 });
 
 describe('csv', () => {
@@ -222,5 +249,15 @@ describe('weekly-off', () => {
     expect(isWeeklyOffDate('2026-12-06', '0')).toBe(true);
     expect(isWeeklyOffDate('2026-12-07', '0')).toBe(false);
     expect(isWeeklyOffDate('2026-12-07', '0,1')).toBe(true);
+  });
+});
+
+describe('branding', () => {
+  it('derives concise short names and formats <ShortName> AttendX labels', () => {
+    expect(deriveTenantShortName('KUNCHUR IceCream')).toBe('KUNCHUR');
+    expect(deriveTenantShortName('KUNCHUR IceCream', 'Kunchur IC')).toBe('Kunchur IC');
+    expect(formatTenantAppName('KUNCHUR IceCream')).toBe('KUNCHUR AttendX');
+    expect(formatTenantAppName('KUNCHUR IceCream', 'Kunchur')).toBe('Kunchur AttendX');
+    expect(formatTenantAppName(null, null)).toBe('AttendX');
   });
 });

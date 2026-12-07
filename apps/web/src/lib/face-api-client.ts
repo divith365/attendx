@@ -1,5 +1,10 @@
 'use client';
 
+import {
+  computeFaceQualityScore,
+  MIN_REGISTRATION_QUALITY_SCORE,
+} from '@attendance/shared';
+
 type FaceApiModule = typeof import('@vladmandic/face-api');
 
 let faceApiPromise: Promise<FaceApiModule> | null = null;
@@ -68,6 +73,7 @@ export interface FrameQualityReport {
   faceWidthRatio: number;
   detectionScore: number;
   consistencyDistance: number | null;
+  qualityScore: number;
 }
 
 function measureBoxLightAndSharpness(
@@ -191,6 +197,8 @@ function evaluateDetectionQuality(
     issues.push('Image looks blurry — hold steady.');
   }
 
+  let rollDeg: number | undefined;
+  let yawRatio: number | undefined;
   if (positions.length >= 46) {
     const leftJaw = positions[0];
     const rightJaw = positions[16];
@@ -198,7 +206,7 @@ function evaluateDetectionQuality(
     const leftEye = positions[36];
     const rightEye = positions[45];
 
-    const rollDeg = Math.abs(
+    rollDeg = Math.abs(
       (Math.atan2(rightEye.y - leftEye.y, rightEye.x - leftEye.x) * 180) / Math.PI
     );
     if (rollDeg > 18) {
@@ -207,7 +215,7 @@ function evaluateDetectionQuality(
 
     const jawSpan = Math.abs(rightJaw.x - leftJaw.x);
     if (jawSpan > 10) {
-      const yawRatio = (nose.x - Math.min(leftJaw.x, rightJaw.x)) / jawSpan;
+      yawRatio = (nose.x - Math.min(leftJaw.x, rightJaw.x)) / jawSpan;
       if (yawRatio < 0.24 || yawRatio > 0.76) {
         issues.push('Turned too far sideways — face more toward the camera.');
       }
@@ -224,6 +232,22 @@ function evaluateDetectionQuality(
     }
   }
 
+  const qualityScore = computeFaceQualityScore({
+    brightness,
+    sharpness,
+    faceWidthRatio,
+    detectionScore,
+    rollDeg,
+    yawRatio,
+    consistencyDistance,
+  });
+
+  if (issues.length === 0 && qualityScore < MIN_REGISTRATION_QUALITY_SCORE) {
+    issues.push(
+      `Photo quality score ${qualityScore}/100 is below ${MIN_REGISTRATION_QUALITY_SCORE}. Improve lighting, hold steady, and move slightly closer.`
+    );
+  }
+
   return {
     ok: issues.length === 0,
     issues,
@@ -232,6 +256,7 @@ function evaluateDetectionQuality(
     faceWidthRatio: Math.round(faceWidthRatio * 100) / 100,
     detectionScore: Math.round(detectionScore * 100) / 100,
     consistencyDistance,
+    qualityScore,
   };
 }
 
@@ -257,6 +282,7 @@ export async function checkLiveRegistrationQuality(
       faceWidthRatio: 0,
       detectionScore: 0,
       consistencyDistance: null,
+      qualityScore: 0,
     };
   }
   ctx.drawImage(video, 0, 0, w, h);
@@ -277,6 +303,7 @@ export async function checkLiveRegistrationQuality(
       faceWidthRatio: 0,
       detectionScore: 0,
       consistencyDistance: null,
+      qualityScore: 0,
     };
   }
   if (detections.length > 1) {
@@ -288,6 +315,7 @@ export async function checkLiveRegistrationQuality(
       faceWidthRatio: 0,
       detectionScore: 0,
       consistencyDistance: null,
+      qualityScore: 0,
     };
   }
 
@@ -333,6 +361,11 @@ export async function extractVerifiedRegistrationFace(
 
   if (!quality.ok) {
     throw new Error(quality.issues.join(' '));
+  }
+  if (quality.qualityScore < MIN_REGISTRATION_QUALITY_SCORE) {
+    throw new Error(
+      `Photo quality score ${quality.qualityScore}/100 is below ${MIN_REGISTRATION_QUALITY_SCORE}. Improve lighting, hold steady, and move slightly closer.`
+    );
   }
 
   return { descriptor, quality };

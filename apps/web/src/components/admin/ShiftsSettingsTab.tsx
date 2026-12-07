@@ -1,9 +1,16 @@
 'use client';
 
 import { useState } from 'react';
-import { Plus, Save, Trash2 } from 'lucide-react';
-import { parseWeeklyOffDays, type Shift, type TenantSettings } from '@attendance/shared';
-import { ApiError, apiRequest } from '@/lib/api';
+import { ImagePlus, Plus, Save, Trash2 } from 'lucide-react';
+import {
+  deriveTenantShortName,
+  formatTenantAppName,
+  parseWeeklyOffDays,
+  type Shift,
+  type TenantSettings,
+} from '@attendance/shared';
+import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
+import { normalizeLogoToPng } from '@/lib/logo-upload-client';
 
 const WEEKDAY_OPTIONS = [
   { value: 0, label: 'Sun' },
@@ -18,19 +25,34 @@ const WEEKDAY_OPTIONS = [
 export function ShiftsSettingsTab({
   shifts,
   settings,
+  tenantName = 'Organization',
+  tenantShortName,
+  tenantLogoUrl,
+  onRefreshUser,
   onReload,
 }: {
   shifts: Shift[];
   settings: TenantSettings;
+  tenantName?: string;
+  tenantShortName?: string | null;
+  tenantLogoUrl?: string | null;
+  onRefreshUser?: () => Promise<void>;
   onReload: () => Promise<void>;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
+  const [shortNameInput, setShortNameInput] = useState(tenantShortName || '');
+  const [pendingLogoBlob, setPendingLogoBlob] = useState<Blob | null>(null);
+  const [pendingLogoPreview, setPendingLogoPreview] = useState<string | null>(null);
+  const [removeLogo, setRemoveLogo] = useState(false);
+  const [savingBranding, setSavingBranding] = useState(false);
+
   const [rules, setRules] = useState({
     match_threshold: String(settings.match_threshold),
     min_gps_accuracy_m: String(settings.min_gps_accuracy_m),
     liveness_required: settings.liveness_required === 1,
+    allow_self_face_reg: settings.allow_self_face_reg === 1,
     selfie_retention_days: String(settings.selfie_retention_days),
     one_punch_per_day: settings.one_punch_per_day !== 0,
     weekly_off_days: parseWeeklyOffDays(settings.weekly_off_days),
@@ -47,6 +69,58 @@ export function ShiftsSettingsTab({
     timeout_action: 'flag' as 'flag' | 'auto_close',
   });
 
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    try {
+      const { blob, previewUrl } = await normalizeLogoToPng(file, 512);
+      if (pendingLogoPreview) {
+        URL.revokeObjectURL(pendingLogoPreview);
+      }
+      setPendingLogoBlob(blob);
+      setPendingLogoPreview(previewUrl);
+      setRemoveLogo(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to process selected logo image');
+    }
+  };
+
+  const handleSaveBranding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSavedMsg(null);
+    setSavingBranding(true);
+    try {
+      const fd = new FormData();
+      fd.append('short_name', shortNameInput.trim());
+      if (pendingLogoBlob) {
+        fd.append('logo', pendingLogoBlob, 'logo.png');
+      } else if (removeLogo) {
+        fd.append('remove_logo', 'true');
+      }
+      await apiRequest('/api/admin/branding', {
+        method: 'POST',
+        body: fd,
+      });
+      if (pendingLogoPreview) {
+        URL.revokeObjectURL(pendingLogoPreview);
+      }
+      setPendingLogoBlob(null);
+      setPendingLogoPreview(null);
+      setRemoveLogo(false);
+      if (onRefreshUser) {
+        await onRefreshUser();
+      }
+      await onReload();
+      setSavedMsg('Company logo and app icon branding updated.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to update branding');
+    } finally {
+      setSavingBranding(false);
+    }
+  };
+
   const handleSaveRules = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -58,6 +132,7 @@ export function ShiftsSettingsTab({
           match_threshold: Number(rules.match_threshold),
           min_gps_accuracy_m: Number(rules.min_gps_accuracy_m),
           liveness_required: rules.liveness_required ? 1 : 0,
+          allow_self_face_reg: rules.allow_self_face_reg ? 1 : 0,
           selfie_retention_days: Number(rules.selfie_retention_days),
           one_punch_per_day: rules.one_punch_per_day ? 1 : 0,
           weekly_off_days: rules.weekly_off_days.join(','),
@@ -121,6 +196,99 @@ export function ShiftsSettingsTab({
           {savedMsg}
         </div>
       )}
+
+      <form onSubmit={handleSaveBranding} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Company Logo &amp; Install App Branding
+            </h3>
+            <p className="text-xs text-slate-500">
+              Shown on your slug login page, PDF reports, and mobile home-screen app icon.
+            </p>
+          </div>
+          <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+            <img
+              src={
+                pendingLogoPreview ||
+                (!removeLogo && tenantLogoUrl ? resolveFileUrl(tenantLogoUrl) : '/icon-192.png')
+              }
+              alt="App icon preview"
+              className="h-9 w-9 rounded-lg border border-slate-200 bg-white object-contain p-0.5 shadow-sm"
+            />
+            <div className="text-left">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                App Preview
+              </p>
+              <p className="text-xs font-bold text-slate-800">
+                {formatTenantAppName(tenantName, shortNameInput || null)}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-600">
+              App Short Name (optional)
+            </label>
+            <input
+              type="text"
+              maxLength={20}
+              value={shortNameInput}
+              onChange={(e) => setShortNameInput(e.target.value)}
+              placeholder={deriveTenantShortName(tenantName)}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Leave blank to use <strong>{deriveTenantShortName(tenantName)}</strong>. Home screen
+              label: <strong>{formatTenantAppName(tenantName, shortNameInput || null)}</strong>.
+            </p>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-600">
+              Company Logo (auto-sized to 512&times;512 PNG app icon)
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                <ImagePlus className="h-4 w-4 text-blue-600" />
+                {pendingLogoPreview || (!removeLogo && tenantLogoUrl) ? 'Change Logo' : 'Upload Logo'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleLogoFileChange}
+                  className="hidden"
+                />
+              </label>
+              {(pendingLogoPreview || (!removeLogo && tenantLogoUrl)) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (pendingLogoPreview) URL.revokeObjectURL(pendingLogoPreview);
+                    setPendingLogoBlob(null);
+                    setPendingLogoPreview(null);
+                    setRemoveLogo(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Remove
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={savingBranding}
+            className="flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            <Save className="h-4 w-4" /> {savingBranding ? 'Saving...' : 'Save Branding'}
+          </button>
+        </div>
+      </form>
 
       <form onSubmit={handleSaveRules} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
         <h3 className="text-sm font-bold text-slate-900">Tenant Verification Rules</h3>
@@ -192,6 +360,14 @@ export function ShiftsSettingsTab({
                 onChange={(e) => setRules({ ...rules, one_punch_per_day: e.target.checked })}
               />
               Allow only 1 IN/OUT per day
+            </label>
+            <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={rules.allow_self_face_reg}
+                onChange={(e) => setRules({ ...rules, allow_self_face_reg: e.target.checked })}
+              />
+              Allow employee remote face self-registration (requires liveness + admin approval)
             </label>
           </div>
         </div>

@@ -16,6 +16,7 @@ import {
   checkGeofence,
   formatDisplayDateTime,
   formatDisplayTime,
+  formatTenantAppName,
   pairAttendanceSessions,
   type Location,
   type Punch,
@@ -26,6 +27,7 @@ import {
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { ensureDeviceId, getDeviceFingerprint } from '@/lib/device-id';
+import { syncTenantPwaHead } from '@/lib/pwa-branding';
 import {
   captureCompressedSelfie,
   computeMinFaceDistance,
@@ -41,6 +43,7 @@ import {
   pickRandomChallenge,
   type LivenessChallengeType,
 } from '@/lib/liveness-client';
+import { EmployeeFaceSelfRegModal } from '@/components/EmployeeFaceSelfRegModal';
 import { FaceGuideAvatar } from '@/components/FaceGuideAvatar';
 import { InstallAppBanner } from '@/components/InstallAppBanner';
 import { useAuthSession } from '@/components/useAuthSession';
@@ -53,6 +56,8 @@ interface StatusPayload {
     phone: string;
     shift_id: string | null;
     face_count: number;
+    pending_face_count?: number;
+    rereg_requested?: number;
   };
   open_punch: Punch | null;
   daily_completed?: boolean;
@@ -106,6 +111,7 @@ export default function EmployeePage() {
   const [history, setHistory] = useState<Array<Punch & { location_name?: string | null }>>([]);
   const [deviceId, setDeviceId] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
+  const [selfRegOpen, setSelfRegOpen] = useState(false);
 
   // Punch flow state
   const [step, setStep] = useState<FlowStep>('idle');
@@ -161,7 +167,15 @@ export default function EmployeePage() {
   }, []);
 
   useEffect(() => {
-    if (user) loadData();
+    if (user) {
+      syncTenantPwaHead({
+        slug: user.tenant_slug,
+        appName: formatTenantAppName(user.tenant_name, user.tenant_short_name),
+        orgName: user.tenant_name,
+        iconUrl: user.tenant_logo_url ? resolveFileUrl(user.tenant_logo_url) : null,
+      });
+      loadData();
+    }
     return () => stopCamera();
   }, [user, loadData, stopCamera]);
 
@@ -822,7 +836,16 @@ export default function EmployeePage() {
 
             {step === 'idle' || step === 'result' ? (
               <div className="space-y-4">
-                <InstallAppBanner />
+                <InstallAppBanner
+                  appName={
+                    user
+                      ? formatTenantAppName(user.tenant_name, user.tenant_short_name)
+                      : null
+                  }
+                  iconUrl={
+                    user?.tenant_logo_url ? resolveFileUrl(user.tenant_logo_url) : null
+                  }
+                />
                 {resultPunch && (
                   <div
                     className={`rounded-2xl border p-4 ${
@@ -863,9 +886,99 @@ export default function EmployeePage() {
                   </div>
                 )}
 
+                {statusData && (() => {
+                  const approvedCount = statusData.employee.face_count ?? 0;
+                  const pendingCount = statusData.employee.pending_face_count ?? 0;
+                  const allowSelfReg = statusData.settings.allow_self_face_reg === 1;
+                  const reregReq = statusData.employee.rereg_requested === 1;
+
+                  if (approvedCount === 0) {
+                    if (pendingCount > 0) {
+                      return (
+                        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 space-y-2">
+                          <p className="font-bold">
+                            Waiting for Admin Approval ({pendingCount} photos submitted)
+                          </p>
+                          <p>
+                            Your self-registered face photos are pending Admin review. Punch In and
+                            Punch Out will unlock as soon as your Admin approves them.
+                          </p>
+                          {allowSelfReg && (
+                            <button
+                              type="button"
+                              onClick={() => setSelfRegOpen(true)}
+                              className="rounded-xl border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
+                            >
+                              Retake Photos
+                            </button>
+                          )}
+                        </div>
+                      );
+                    }
+                    if (allowSelfReg) {
+                      return (
+                        <div className="rounded-2xl border border-blue-200 bg-blue-50 p-4 text-xs text-blue-900 space-y-2.5">
+                          <p className="font-bold">Face Registration Required</p>
+                          <p>
+                            Complete a quick liveness check and capture 3–5 clear photos to activate
+                            attendance punching.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setSelfRegOpen(true)}
+                            className="w-full rounded-xl bg-blue-600 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+                          >
+                            Register Your Face
+                          </button>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+                        <p className="font-bold">Face Not Registered</p>
+                        <p className="mt-0.5">
+                          Ask your Admin to register your face photos before punching attendance.
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  if (reregReq) {
+                    return (
+                      <div className="rounded-2xl border border-purple-200 bg-purple-50 p-4 text-xs text-purple-900 space-y-2">
+                        <p className="font-bold">
+                          {pendingCount > 0
+                            ? `Updated Photos Submitted (${pendingCount}) — Awaiting Approval`
+                            : 'Face Photo Update Requested by Admin'}
+                        </p>
+                        <p>
+                          Your daily Punch In / Punch Out continues to work normally while your new
+                          photos are submitted and approved.
+                        </p>
+                        {allowSelfReg && (
+                          <button
+                            type="button"
+                            onClick={() => setSelfRegOpen(true)}
+                            className="rounded-xl bg-purple-600 px-3 py-1.5 font-semibold text-white hover:bg-purple-700"
+                          >
+                            {pendingCount > 0 ? 'Retake Photos' : 'Update Face Photos'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  return null;
+                })()}
+
                 <div className="grid grid-cols-2 gap-3">
                   <button
-                    disabled={!statusData || Boolean(openPunch) || Boolean(statusData.daily_completed)}
+                    disabled={
+                      !statusData ||
+                      (statusData.employee.face_count ?? 0) === 0 ||
+                      Boolean(openPunch) ||
+                      Boolean(statusData.daily_completed)
+                    }
                     onClick={() => startPunchFlow('in')}
                     className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-6 text-white shadow-md transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                   >
@@ -874,7 +987,11 @@ export default function EmployeePage() {
                   </button>
 
                   <button
-                    disabled={!statusData || !openPunch}
+                    disabled={
+                      !statusData ||
+                      (statusData.employee.face_count ?? 0) === 0 ||
+                      !openPunch
+                    }
                     onClick={() => startPunchFlow('out')}
                     className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-blue-600 py-6 text-white shadow-md transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                   >
@@ -1181,6 +1298,13 @@ export default function EmployeePage() {
           History
         </button>
       </nav>
+
+      <EmployeeFaceSelfRegModal
+        open={selfRegOpen}
+        isRereg={(statusData?.employee.face_count ?? 0) > 0}
+        onClose={() => setSelfRegOpen(false)}
+        onSubmitted={loadData}
+      />
     </div>
   );
 }
