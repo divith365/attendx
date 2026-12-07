@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type Ref } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 
 export function PinInput({
@@ -13,6 +13,7 @@ export function PinInput({
   allowNonNumeric = false,
   maxLength = 6,
   ariaLabel,
+  inputRef,
 }: {
   value: string;
   onChange: (nextValue: string) => void;
@@ -23,6 +24,7 @@ export function PinInput({
   allowNonNumeric?: boolean;
   maxLength?: number;
   ariaLabel?: string;
+  inputRef?: Ref<HTMLInputElement>;
 }) {
   const [visible, setVisible] = useState(false);
 
@@ -44,6 +46,7 @@ export function PinInput({
         </div>
       )}
       <input
+        ref={inputRef}
         type={visible ? 'text' : 'password'}
         inputMode={allowNonNumeric ? 'text' : 'numeric'}
         maxLength={allowNonNumeric ? undefined : maxLength}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Building2, KeyRound, Phone, ShieldCheck, UserCheck } from 'lucide-react';
@@ -33,6 +33,8 @@ export default function LoginPage() {
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const pinInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -83,19 +85,41 @@ export default function LoginPage() {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const performLogin = async (
+    pinValue: string,
+    phoneValue = phone,
+    slugValue = tenantSlug,
+    roleValue = role
+  ) => {
+    if (submittingRef.current) return;
+    const cleanSlug = slugValue.trim().toLowerCase();
+    const cleanPhone = phoneValue.replace(/\D/g, '').slice(0, 10);
+    const cleanPin = pinValue.replace(/\D/g, '').slice(0, 6);
+
+    if (cleanSlug.length < 2) {
+      setError('Organization code is required.');
+      return;
+    }
+    if (cleanPhone.length !== 10) {
+      setError('Enter a valid 10-digit mobile number.');
+      return;
+    }
+    if (cleanPin.length !== 6) {
+      setError('Enter your 6-digit PIN.');
+      return;
+    }
+
+    submittingRef.current = true;
     setError(null);
     setSubmitting(true);
     try {
-      const cleanSlug = tenantSlug.trim().toLowerCase();
       const res = await apiRequest<{ user: SessionUser }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({
           tenant_slug: cleanSlug,
-          phone: phone.trim(),
-          pin: pin.trim(),
-          role,
+          phone: cleanPhone,
+          pin: cleanPin,
+          role: roleValue,
         }),
       });
 
@@ -117,8 +141,14 @@ export default function LoginPage() {
         setError('Unable to sign in. Check your connection.');
       }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await performLogin(pin);
   };
 
   const hideSlugInput = hasSlugFromUrl && (resolvingTenant || Boolean(resolvedTenant));
@@ -270,9 +300,24 @@ export default function LoginPage() {
               <Phone className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
               <input
                 type="tel"
+                inputMode="numeric"
+                maxLength={10}
+                pattern="\d{10}"
+                autoComplete="tel-national"
                 required
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, '');
+                  const nextPhone =
+                    digits.length === 12 && digits.startsWith('91')
+                      ? digits.slice(2)
+                      : digits.slice(0, 10);
+                  setPhone(nextPhone);
+                  setError(null);
+                  if (nextPhone.length === 10) {
+                    pinInputRef.current?.focus();
+                  }
+                }}
                 placeholder="10-digit mobile number"
                 className={`w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:ring-2 ${
                   isAdminRole
@@ -288,8 +333,19 @@ export default function LoginPage() {
               PIN (6 digits)
             </label>
             <PinInput
+              inputRef={pinInputRef}
               value={pin}
-              onChange={setPin}
+              onChange={(nextPin) => {
+                setPin(nextPin);
+                setError(null);
+                if (
+                  nextPin.length === 6 &&
+                  phone.length === 10 &&
+                  tenantSlug.trim().length >= 2
+                ) {
+                  void performLogin(nextPin);
+                }
+              }}
               placeholder="6-digit PIN"
               leftIcon={<KeyRound className="h-4 w-4" />}
             />
