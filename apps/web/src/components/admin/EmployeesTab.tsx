@@ -145,6 +145,7 @@ export function EmployeesTab({
 
   // Face capture modal
   const [faceEmp, setFaceEmp] = useState<Employee | null>(null);
+  const [showFaceCamera, setShowFaceCamera] = useState(false);
   const [existingFaces, setExistingFaces] = useState<ExistingFaceItem[]>([]);
   const [loadingExistingFaces, setLoadingExistingFaces] = useState(false);
   const [reviewingFaces, setReviewingFaces] = useState(false);
@@ -306,7 +307,7 @@ export function EmployeesTab({
     }, 100);
   };
 
-  const openFaceModal = async (emp: Employee) => {
+  const openFaceModal = async (emp: Employee, reviewOnly = false) => {
     setError(null);
     setCaptureWarning(null);
     setLiveQuality(null);
@@ -320,6 +321,9 @@ export function EmployeesTab({
     const initialFacing: 'environment' | 'user' = isTouchDevice ? 'environment' : 'user';
     setCameraFacing(initialFacing);
 
+    const shouldStartCamera = !reviewOnly && (emp.pending_face_count || 0) === 0;
+    setShowFaceCamera(shouldStartCamera);
+
     apiRequest<{ faces: ExistingFaceItem[] }>(
       `/api/admin/employees/${emp.id}`
     )
@@ -327,8 +331,22 @@ export function EmployeesTab({
       .catch(() => setExistingFaces([]))
       .finally(() => setLoadingExistingFaces(false));
 
+    if (shouldStartCamera) {
+      try {
+        await startRegistrationCamera(initialFacing);
+      } catch (err) {
+        setCaptureWarning(
+          err instanceof Error ? err.message : 'Unable to start camera/face models'
+        );
+      }
+    }
+  };
+
+  const handleEnableFaceCamera = async () => {
+    setShowFaceCamera(true);
+    setCaptureWarning(null);
     try {
-      await startRegistrationCamera(initialFacing);
+      await startRegistrationCamera(cameraFacing);
     } catch (err) {
       setCaptureWarning(
         err instanceof Error ? err.message : 'Unable to start camera/face models'
@@ -352,8 +370,8 @@ export function EmployeesTab({
   const allFacesCaptured = captured.length >= 5;
 
   useEffect(() => {
-    if (!faceEmp || allFacesCaptured) {
-      if (allFacesCaptured) setLiveQuality(null);
+    if (!faceEmp || !showFaceCamera || allFacesCaptured) {
+      if (allFacesCaptured || !showFaceCamera) setLiveQuality(null);
       return;
     }
     let active = true;
@@ -371,7 +389,7 @@ export function EmployeesTab({
       active = false;
       window.clearInterval(timer);
     };
-  }, [faceEmp, allFacesCaptured]);
+  }, [faceEmp, showFaceCamera, allFacesCaptured]);
 
   const refreshModalFaces = async (employeeId: string) => {
     const res = await apiRequest<{ faces: ExistingFaceItem[] }>(
@@ -460,6 +478,7 @@ export function EmployeesTab({
     }
     captured.forEach((c) => URL.revokeObjectURL(c.previewUrl));
     setFaceEmp(null);
+    setShowFaceCamera(false);
     setExistingFaces([]);
     setLiveQuality(null);
     setCaptureWarning(null);
@@ -940,9 +959,9 @@ export function EmployeesTab({
       {(emp.pending_face_count || 0) > 0 && (
         <button
           type="button"
-          onClick={() => openFaceModal(emp)}
+          onClick={() => openFaceModal(emp, true)}
           className="rounded-full bg-amber-100 px-2.5 py-0.5 font-semibold text-amber-800 hover:bg-amber-200"
-          title="Employee submitted self-registered photos awaiting your approval"
+          title="Review submitted self-registered photos"
         >
           Pending Approval ({emp.pending_face_count})
         </button>
@@ -1811,149 +1830,163 @@ export function EmployeesTab({
               );
             })()}
 
-            <div className="relative overflow-hidden rounded-xl bg-black">
-              <video
-                ref={videoRef}
-                playsInline
-                muted
-                className={`aspect-[4/3] w-full object-cover ${
-                  cameraFacing === 'user' ? 'scale-x-[-1]' : ''
-                }`}
-              />
-              <button
-                type="button"
-                onClick={handleSwitchCamera}
-                className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-black/85"
-                title="Switch between Back and Front camera"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                {cameraFacing === 'environment' ? 'Back Cam' : 'Front Cam'}
-              </button>
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <div
-                  className={`h-44 w-36 rounded-full border-2 border-dashed ${
-                    allFacesCaptured || liveQuality?.ok
-                      ? 'border-emerald-400'
-                      : 'border-amber-400/90'
-                  }`}
-                />
-              </div>
-              {!allFacesCaptured && (
-                <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex items-center justify-center gap-2.5 rounded-lg bg-black/70 px-3 py-1.5 text-[11px] font-semibold text-white">
-                  <FaceGuideAvatar
-                    pose={REGISTRATION_POSE_STEPS[captured.length].pose}
-                    size={34}
+            {showFaceCamera ? (
+              <>
+                <div className="relative overflow-hidden rounded-xl bg-black">
+                  <video
+                    ref={videoRef}
+                    playsInline
+                    muted
+                    className={`aspect-[4/3] w-full object-cover ${
+                      cameraFacing === 'user' ? 'scale-x-[-1]' : ''
+                    }`}
                   />
-                  <span>{REGISTRATION_POSE_STEPS[captured.length].label}</span>
-                </div>
-              )}
-            </div>
-
-            {allFacesCaptured ? (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
-                All 5 photos captured! Review thumbnails below and save, or delete any photo to retake.
-              </div>
-            ) : liveQuality ? (
-              <div
-                className={`rounded-xl border px-3 py-2 text-xs font-medium ${
-                  liveQuality.ok
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                    : 'border-amber-200 bg-amber-50 text-amber-800'
-                }`}
-              >
-                <span className="mr-2 font-bold">
-                  Quality: {liveQuality.qualityScore}/100
-                </span>
-                {liveQuality.ok
-                  ? `Good lighting & pose (min ${MIN_REGISTRATION_QUALITY_SCORE}) — ready to capture.`
-                  : `Alert: ${liveQuality.issues.join(' ')}`}
-              </div>
-            ) : null}
-
-            {captureWarning && (
-              <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
-                Capture rejected: {captureWarning}
-              </div>
-            )}
-
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-600">
-                Captured: {captured.length} / 5 (5 required, score &ge; {MIN_REGISTRATION_QUALITY_SCORE})
-              </span>
-              <button
-                type="button"
-                disabled={capturing || allFacesCaptured || !liveQuality?.ok}
-                onClick={capturePhoto}
-                title={
-                  !allFacesCaptured && !liveQuality?.ok
-                    ? `Quality score must be at least ${MIN_REGISTRATION_QUALITY_SCORE}/100 to capture`
-                    : undefined
-                }
-                className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Camera className="h-4 w-4" />
-                {allFacesCaptured
-                  ? '5 / 5 Captured'
-                  : capturing
-                    ? 'Checking Face...'
-                    : !liveQuality
-                      ? 'Checking Camera...'
-                      : !liveQuality.ok
-                        ? 'Low Quality'
-                        : 'Capture Photo'}
-              </button>
-            </div>
-
-            {captured.length > 0 && (
-              <div className="grid grid-cols-5 gap-2">
-                {captured.map((c, idx) => {
-                  const badge = getQualityBadge(c.qualityScore);
-                  return (
-                    <div key={idx} className="relative space-y-1">
-                      <img
-                        src={c.previewUrl}
-                        alt={`Capture ${idx + 1}`}
-                        className="h-16 w-full rounded-lg object-cover"
+                  <button
+                    type="button"
+                    onClick={handleSwitchCamera}
+                    className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-black/85"
+                    title="Switch between Back and Front camera"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {cameraFacing === 'environment' ? 'Back Cam' : 'Front Cam'}
+                  </button>
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div
+                      className={`h-44 w-36 rounded-full border-2 border-dashed ${
+                        allFacesCaptured || liveQuality?.ok
+                          ? 'border-emerald-400'
+                          : 'border-amber-400/90'
+                      }`}
+                    />
+                  </div>
+                  {!allFacesCaptured && (
+                    <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex items-center justify-center gap-2.5 rounded-lg bg-black/70 px-3 py-1.5 text-[11px] font-semibold text-white">
+                      <FaceGuideAvatar
+                        pose={REGISTRATION_POSE_STEPS[captured.length].pose}
+                        size={34}
                       />
-                      <div
-                        className={`truncate rounded px-1 py-0.5 text-center text-[10px] font-semibold ${badge.className}`}
-                      >
-                        {badge.label}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          URL.revokeObjectURL(c.previewUrl);
-                          setCaptured((prev) => prev.filter((_, i) => i !== idx));
-                        }}
-                        className="absolute -right-1 -top-1 rounded-full bg-red-600 p-0.5 text-white"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
+                      <span>{REGISTRATION_POSE_STEPS[captured.length].label}</span>
                     </div>
-                  );
-                })}
+                  )}
+                </div>
+
+                {allFacesCaptured ? (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+                    All 5 photos captured! Review thumbnails below and save, or delete any photo to retake.
+                  </div>
+                ) : liveQuality ? (
+                  <div
+                    className={`rounded-xl border px-3 py-2 text-xs font-medium ${
+                      liveQuality.ok
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-amber-200 bg-amber-50 text-amber-800'
+                    }`}
+                  >
+                    <span className="mr-2 font-bold">
+                      Quality: {liveQuality.qualityScore}/100
+                    </span>
+                    {liveQuality.ok
+                      ? `Good lighting & pose (min ${MIN_REGISTRATION_QUALITY_SCORE}) — ready to capture.`
+                      : `Alert: ${liveQuality.issues.join(' ')}`}
+                  </div>
+                ) : null}
+
+                {captureWarning && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+                    Capture rejected: {captureWarning}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-600">
+                    Captured: {captured.length} / 5 (5 required, score &ge; {MIN_REGISTRATION_QUALITY_SCORE})
+                  </span>
+                  <button
+                    type="button"
+                    disabled={capturing || allFacesCaptured || !liveQuality?.ok}
+                    onClick={capturePhoto}
+                    title={
+                      !allFacesCaptured && !liveQuality?.ok
+                        ? `Quality score must be at least ${MIN_REGISTRATION_QUALITY_SCORE}/100 to capture`
+                        : undefined
+                    }
+                    className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Camera className="h-4 w-4" />
+                    {allFacesCaptured
+                      ? '5 / 5 Captured'
+                      : capturing
+                        ? 'Checking Face...'
+                        : !liveQuality
+                          ? 'Checking Camera...'
+                          : !liveQuality.ok
+                            ? 'Low Quality'
+                            : 'Capture Photo'}
+                  </button>
+                </div>
+
+                {captured.length > 0 && (
+                  <div className="grid grid-cols-5 gap-2">
+                    {captured.map((c, idx) => {
+                      const badge = getQualityBadge(c.qualityScore);
+                      return (
+                        <div key={idx} className="relative space-y-1">
+                          <img
+                            src={c.previewUrl}
+                            alt={`Capture ${idx + 1}`}
+                            className="h-16 w-full rounded-lg object-cover"
+                          />
+                          <div
+                            className={`truncate rounded px-1 py-0.5 text-center text-[10px] font-semibold ${badge.className}`}
+                          >
+                            {badge.label}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              URL.revokeObjectURL(c.previewUrl);
+                              setCaptured((prev) => prev.filter((_, i) => i !== idx));
+                            }}
+                            className="absolute -right-1 -top-1 rounded-full bg-red-600 p-0.5 text-white"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
+                  Face photos and biometric data are kept <strong>strictly confidential</strong> and used
+                  only for attendance verification. Clicking <strong>Save Registered Faces</strong>{' '}
+                  confirms employee consent.
+                </p>
+
+                <button
+                  type="button"
+                  disabled={savingFaces || !allFacesCaptured}
+                  onClick={saveFaces}
+                  className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+                >
+                  {savingFaces
+                    ? 'Uploading...'
+                    : !allFacesCaptured
+                      ? `Capture ${5 - captured.length} More Photo${5 - captured.length === 1 ? '' : 's'} to Save`
+                      : 'Save Registered Faces'}
+                </button>
+              </>
+            ) : (
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={handleEnableFaceCamera}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Camera className="h-3.5 w-3.5" /> Or Capture Manually with Camera
+                </button>
               </div>
             )}
-
-            <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
-              Face photos and biometric data are kept <strong>strictly confidential</strong> and used
-              only for attendance verification. Clicking <strong>Save Registered Faces</strong>{' '}
-              confirms employee consent.
-            </p>
-
-            <button
-              type="button"
-              disabled={savingFaces || !allFacesCaptured}
-              onClick={saveFaces}
-              className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
-            >
-              {savingFaces
-                ? 'Uploading...'
-                : !allFacesCaptured
-                  ? `Capture ${5 - captured.length} More Photo${5 - captured.length === 1 ? '' : 's'} to Save`
-                  : 'Save Registered Faces'}
-            </button>
           </div>
         </div>
       )}
