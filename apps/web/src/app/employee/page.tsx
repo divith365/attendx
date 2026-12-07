@@ -149,18 +149,22 @@ export default function EmployeePage() {
     }
   }, []);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (refreshFaces = true) => {
     try {
-      const [st, fc, hist] = await Promise.all([
+      const [st, hist, fc] = await Promise.all([
         apiRequest<StatusPayload>('/api/me/status'),
-        apiRequest<{ faces: Array<{ descriptor: number[] }> }>('/api/me/faces'),
         apiRequest<{ punches: Array<Punch & { location_name?: string | null }> }>(
           '/api/me/history'
         ),
+        refreshFaces
+          ? apiRequest<{ faces: Array<{ descriptor: number[] }> }>('/api/me/faces')
+          : Promise.resolve(null),
       ]);
       setStatusData(st);
-      setDescriptors(fc.faces.map((f) => f.descriptor));
       setHistory(hist.punches);
+      if (fc) {
+        setDescriptors(fc.faces.map((f) => f.descriptor));
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load attendance data');
     }
@@ -217,7 +221,7 @@ export default function EmployeePage() {
           if (active) recordGpsFix(pos);
         },
         () => {},
-        { enableHighAccuracy: true, timeout: 6000, maximumAge: 5000 }
+        { enableHighAccuracy: true, timeout: 6000, maximumAge: 10000 }
       );
     };
 
@@ -266,11 +270,10 @@ export default function EmployeePage() {
       );
     });
 
-  // Strict freshness (<10s) and tight accuracy (<=25m) so cached warmup is never stale
+  // Reuse recent (<25s) accurate GPS fix from pre-warm or preview to avoid 8-18s cold lock wait
   const getVeryFreshWarmGps = (minAccuracyM: number): GeolocationPosition | null => {
     const cached = cachedGpsRef.current;
-    const strictMaxM = Math.min(minAccuracyM, 25);
-    if (cached && Date.now() - cached.at < 10_000 && cached.pos.coords.accuracy <= strictMaxM) {
+    if (cached && Date.now() - cached.at < 25_000 && cached.pos.coords.accuracy <= minAccuracyM) {
       return cached.pos;
     }
     return null;
@@ -282,18 +285,18 @@ export default function EmployeePage() {
 
     const pos = await requestGps({
       enableHighAccuracy: true,
-      timeout: 8000,
-      maximumAge: 3000,
+      timeout: 4500,
+      maximumAge: 10000,
     });
     if (pos.coords.accuracy <= minAccuracyM) {
       recordGpsFix(pos);
       return pos;
     }
 
-    // One fresh maximumAge=0 retry if initial OS fix wasn't tight enough
+    // One quick maximumAge=0 retry if initial OS fix wasn't tight enough
     const fresh = await requestGps({
       enableHighAccuracy: true,
-      timeout: 10000,
+      timeout: 5500,
       maximumAge: 0,
     });
     recordGpsFix(fresh);
@@ -323,20 +326,20 @@ export default function EmployeePage() {
     let pos: GeolocationPosition;
     if (isWfh) {
       const cached = cachedGpsRef.current;
-      if (cached && Date.now() - cached.at < 15_000) {
+      if (cached && Date.now() - cached.at < 30_000) {
         pos = cached.pos;
       } else {
         try {
           pos = await requestGps({
             enableHighAccuracy: true,
-            timeout: 5000,
+            timeout: 4000,
             maximumAge: 15000,
           });
         } catch {
           // Fallback to coarse network/Wi-Fi location indoors for WFH devices
           pos = await requestGps({
             enableHighAccuracy: false,
-            timeout: 5000,
+            timeout: 4000,
             maximumAge: 60000,
           });
         }
@@ -367,17 +370,18 @@ export default function EmployeePage() {
     setPunchType(type);
 
     const isWfh = statusData.employee.wfh_allowed === 1;
-    const bothGranted = permState.geo === 'granted' && permState.cam === 'granted';
+    // Run GPS in parallel whenever geo is already granted/warmed; only prompt sequentially when geo is still 'prompt'/'unknown'
+    const canParallelGps = permState.geo === 'granted' || gpsPreview !== null;
     let coords: { lat: number; lng: number; accuracy: number } | null = null;
     let parallelGpsPromise: Promise<{ lat: number; lng: number; accuracy: number }> | null = null;
 
-    if (bothGranted) {
-      // Run live GPS in parallel while opening camera & verifying face (0ms wait, live fix, zero idle battery drain)
+    if (canParallelGps) {
+      // Run live GPS in parallel while opening camera & verifying face (0ms wait)
       parallelGpsPromise = validateCoords(statusData.settings.min_gps_accuracy_m, isWfh);
       parallelGpsPromise.catch(() => {});
       setStep('models');
     } else {
-      // Sequential when browser prompts may still appear so OS dialogs don't collide
+      // Sequential only when browser geolocation permission prompt may still appear
       setStep('gps');
       try {
         coords = await validateCoords(statusData.settings.min_gps_accuracy_m, isWfh);
@@ -668,7 +672,7 @@ export default function EmployeePage() {
 
       setResultPunch(res.punch);
       setStep('result');
-      await loadData();
+      await loadData(false);
     } catch (err) {
       setStep('idle');
       setError(err instanceof ApiError ? err.message : 'Failed to submit punch');
@@ -752,7 +756,7 @@ export default function EmployeePage() {
                     )}
                   </div>
                   <button
-                    onClick={loadData}
+                    onClick={() => void loadData()}
                     className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-slate-50"
                     title="Refresh"
                   >

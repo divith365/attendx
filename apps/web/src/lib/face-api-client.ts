@@ -22,6 +22,19 @@ export async function getFaceApi(): Promise<FaceApiModule> {
       faceapi.nets.faceLandmark68Net.loadFromUri(modelUrl),
       faceapi.nets.faceRecognitionNet.loadFromUri(modelUrl),
     ]);
+    if (typeof document !== 'undefined') {
+      try {
+        const warmupCanvas = document.createElement('canvas');
+        warmupCanvas.width = 64;
+        warmupCanvas.height = 64;
+        await faceapi.detectAllFaces(
+          warmupCanvas,
+          new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 })
+        );
+      } catch {
+        // Ignore shader pre-warm failures
+      }
+    }
     modelsLoaded = true;
   }
   return faceapi;
