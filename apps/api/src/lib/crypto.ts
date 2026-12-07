@@ -1,7 +1,8 @@
 import type { SessionUser } from '@attendance/shared';
 
 const PBKDF2_ITERATIONS = 100_000;
-const SESSION_TTL_SECONDS = 12 * 60 * 60; // 12 hours per spec
+export const SESSION_TTL_SECONDS = 12 * 60 * 60; // 12 hours for admin/superadmin
+export const EMPLOYEE_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days for employees
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';

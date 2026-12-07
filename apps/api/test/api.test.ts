@@ -301,13 +301,20 @@ describe('Multi-tenant SaaS Attendance API', () => {
       body: JSON.stringify({ tenant_slug: 'acme', phone: '9876543210', pin: '333444' }),
     });
     expect(eLogin.status).toBe(200);
+    expect(eLogin.headers.get('set-cookie')).toContain('Max-Age=2592000');
     expect((await apiFetch('/api/me/status', empAJar)).status).toBe(403);
 
-    await apiFetch('/api/auth/change-pin', empAJar, {
+    const eChangePinRes = await apiFetch('/api/auth/change-pin', empAJar, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ current_pin: '333444', new_pin: '555666' }),
     });
+    expect(eChangePinRes.status).toBe(200);
+    expect(eChangePinRes.headers.get('set-cookie')).toContain('Max-Age=2592000');
+
+    const eMeRes = await apiFetch('/api/auth/me', empAJar);
+    expect(eMeRes.status).toBe(200);
+    expect(eMeRes.headers.get('set-cookie')).toContain('Max-Age=2592000');
 
     const facesRes = await apiFetch('/api/me/faces', empAJar);
     expect(facesRes.status).toBe(200);

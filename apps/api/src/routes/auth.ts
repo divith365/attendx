@@ -9,6 +9,8 @@ import {
 } from '@attendance/shared';
 import type { AppEnv } from '../types.js';
 import {
+  EMPLOYEE_SESSION_TTL_SECONDS,
+  SESSION_TTL_SECONDS,
   hashSecret,
   signFileUrl,
   signSessionJwt,
@@ -421,8 +423,9 @@ authRoutes.post('/auth/login', async (c) => {
     must_change_pin: account.must_change_pin === 1,
   };
 
-  const token = await signSessionJwt(user, c.env.JWT_SECRET);
-  setSessionCookie(c, c.env.COOKIE_NAME, token, c.req.url, c.env.ENVIRONMENT);
+  const ttlSeconds = role === 'employee' ? EMPLOYEE_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
+  const token = await signSessionJwt(user, c.env.JWT_SECRET, ttlSeconds);
+  setSessionCookie(c, c.env.COOKIE_NAME, token, c.req.url, c.env.ENVIRONMENT, ttlSeconds);
 
   return c.json({ user });
 });
@@ -633,8 +636,10 @@ authRoutes.post('/auth/change-pin', requireAuth({ allowMustChangePin: true }), a
     ...session,
     must_change_pin: false,
   };
-  const token = await signSessionJwt(updatedUser, c.env.JWT_SECRET);
-  setSessionCookie(c, c.env.COOKIE_NAME, token, c.req.url, c.env.ENVIRONMENT);
+  const ttlSeconds =
+    session.role === 'employee' ? EMPLOYEE_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
+  const token = await signSessionJwt(updatedUser, c.env.JWT_SECRET, ttlSeconds);
+  setSessionCookie(c, c.env.COOKIE_NAME, token, c.req.url, c.env.ENVIRONMENT, ttlSeconds);
 
   return c.json({ ok: true, user: updatedUser });
 });
@@ -696,6 +701,22 @@ authRoutes.get(
           : null,
       }
     : session;
+
+  if (session.role === 'employee' && !session.must_change_pin) {
+    const refreshedToken = await signSessionJwt(
+      session,
+      c.env.JWT_SECRET,
+      EMPLOYEE_SESSION_TTL_SECONDS
+    );
+    setSessionCookie(
+      c,
+      c.env.COOKIE_NAME,
+      refreshedToken,
+      c.req.url,
+      c.env.ENVIRONMENT,
+      EMPLOYEE_SESSION_TTL_SECONDS
+    );
+  }
 
   return c.json({ user: enriched });
 });

@@ -9,7 +9,8 @@ export function setSessionCookie(
   cookieName: string,
   token: string,
   requestUrl: string,
-  environment: string
+  environment: string,
+  maxAgeSeconds = 12 * 60 * 60
 ): void {
   const isHttps = requestUrl.startsWith('https://') || environment === 'production';
   setCookie(c, cookieName, token, {
@@ -17,7 +18,7 @@ export function setSessionCookie(
     secure: isHttps,
     sameSite: 'Strict',
     path: '/',
-    maxAge: 12 * 60 * 60,
+    maxAge: maxAgeSeconds,
   });
 }
 

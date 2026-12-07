@@ -50,6 +50,7 @@ export default function LoginPage() {
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [installMode, setInstallMode] = useState(false);
   const [hasNativePrompt, setHasNativePrompt] = useState(false);
   const [installedNotice, setInstalledNotice] = useState(false);
@@ -79,6 +80,16 @@ export default function LoginPage() {
     if (initial) {
       setTenantSlug(initial);
       resolveTenant(initial);
+      const savedPhone = (
+        window.localStorage.getItem(`att_last_phone_${initial}`) ||
+        window.localStorage.getItem('att_last_phone') ||
+        ''
+      )
+        .replace(/\D/g, '')
+        .slice(0, 10);
+      if (savedPhone.length === 10) {
+        setPhone(savedPhone);
+      }
     }
 
     setPlatform(detectDevicePlatform());
@@ -90,11 +101,42 @@ export default function LoginPage() {
       }
     };
     syncInstall();
-    if (qInstall && !isStandalonePwa()) {
+    const showInstallLanding = qInstall && !isStandalonePwa();
+    if (showInstallLanding) {
       setInstallMode(true);
+      setCheckingSession(false);
+    } else {
+      let active = true;
+      apiRequest<{ user: SessionUser }>('/api/auth/me')
+        .then(({ user: me }) => {
+          if (!active) return;
+          const matchesTenant = !qTenant || (me.tenant_slug || '').toLowerCase() === qTenant;
+          const matchesRole = qRole !== 'admin' || me.role === 'admin' || me.role === 'superadmin';
+          if (matchesTenant && matchesRole) {
+            if (me.must_change_pin) {
+              router.replace('/change-pin');
+            } else if (me.role === 'superadmin') {
+              router.replace('/superadmin');
+            } else if (me.role === 'admin') {
+              router.replace('/admin');
+            } else {
+              router.replace('/employee');
+            }
+            return;
+          }
+          setCheckingSession(false);
+        })
+        .catch(() => {
+          if (active) setCheckingSession(false);
+        });
+      const unsub = subscribeInstallState(syncInstall);
+      return () => {
+        active = false;
+        unsub();
+      };
     }
     return subscribeInstallState(syncInstall);
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     syncTenantPwaHead({
@@ -165,6 +207,8 @@ export default function LoginPage() {
       });
 
       window.localStorage.setItem('att_last_tenant', cleanSlug);
+      window.localStorage.setItem(`att_last_phone_${cleanSlug}`, cleanPhone);
+      window.localStorage.setItem('att_last_phone', cleanPhone);
       await ensureDeviceId();
       await requestPersistentStorage();
 
@@ -223,6 +267,14 @@ export default function LoginPage() {
     : null;
   const appDisplayName = resolvedTenant?.app_name?.trim() || 'AttendX';
   const isAdminRole = role === 'admin';
+
+  if (checkingSession && !installMode) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
+        Checking session...
+      </div>
+    );
+  }
 
   if (installMode) {
     return (
