@@ -442,12 +442,8 @@ export function DashboardTab({
                   </div>
                   <div className="text-center">
                     <p className="text-[11px] font-semibold text-slate-700">{d.label}</p>
-                    {d.is_weekly_off ? (
-                      <p className="text-[10px] font-medium text-indigo-600">W-Off</p>
-                    ) : (
-                      d.late_count > 0 && (
-                        <p className="text-[10px] text-amber-600">{d.late_count} late</p>
-                      )
+                    {!d.is_weekly_off && d.late_count > 0 && (
+                      <p className="text-[10px] text-amber-600">{d.late_count} late</p>
                     )}
                   </div>
                 </div>

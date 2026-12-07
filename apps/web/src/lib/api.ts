@@ -21,11 +21,47 @@ export function resolveFileUrl(pathOrUrl: string | null | undefined): string {
   return `${getApiBase()}${pathOrUrl}`;
 }
 
+const SA_TENANT_STORAGE_KEY = 'sa_admin_tenant_id';
+
+export function setSuperadminTenantScope(tenantId: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (tenantId) {
+      window.sessionStorage.setItem(SA_TENANT_STORAGE_KEY, tenantId);
+    } else {
+      window.sessionStorage.removeItem(SA_TENANT_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
+
+export function getSuperadminAdminTenantId(): string | null {
+  if (typeof window === 'undefined') return null;
+  if (!window.location.pathname.startsWith('/admin')) return null;
+  try {
+    const fromQuery = new URLSearchParams(window.location.search).get('tenant')?.trim();
+    if (fromQuery) {
+      window.sessionStorage.setItem(SA_TENANT_STORAGE_KEY, fromQuery);
+      return fromQuery;
+    }
+    return window.sessionStorage.getItem(SA_TENANT_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
 export async function apiRequest<T>(
   path: string,
   init: RequestInit = {}
 ): Promise<T> {
   const headers = new Headers(init.headers);
+  if (!headers.has('X-Tenant-Id')) {
+    const saTenantId = getSuperadminAdminTenantId();
+    if (saTenantId) {
+      headers.set('X-Tenant-Id', saTenantId);
+    }
+  }
   if (
     init.body &&
     typeof init.body === 'string' &&

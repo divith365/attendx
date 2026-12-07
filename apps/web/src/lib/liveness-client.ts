@@ -8,6 +8,7 @@ export interface LivenessMetrics {
   ear: number;
   yawRatio: number;
   faceDetected: boolean;
+  isFrontal: boolean;
 }
 
 let landmarkerInstance: FaceLandmarker | null = null;
@@ -78,11 +79,12 @@ export function getChallengeLabel(challenge: LivenessChallengeType): string {
 
 export interface LivenessTrackerState {
   sawBlinkDip: boolean;
+  baselineEar: number | null;
   baselineYaw: number | null;
 }
 
 export function createLivenessTracker(): LivenessTrackerState {
-  return { sawBlinkDip: false, baselineYaw: null };
+  return { sawBlinkDip: false, baselineEar: null, baselineYaw: null };
 }
 
 export function evaluateLivenessFrame(
@@ -98,7 +100,7 @@ export function evaluateLivenessFrame(
   if (!landmarks || landmarks.length < 460) {
     return {
       passed: false,
-      metrics: { ear: 0, yawRatio: 0.5, faceDetected: false },
+      metrics: { ear: 0, yawRatio: 0.5, faceDetected: false, isFrontal: false },
     };
   }
 
@@ -112,30 +114,40 @@ export function evaluateLivenessFrame(
   const rightEdge = landmarks[454];
   const span = Math.abs(rightEdge.x - leftEdge.x);
   const yawRatio = span > 0.01 ? (nose.x - Math.min(leftEdge.x, rightEdge.x)) / span : 0.5;
+  const isFrontal = yawRatio >= 0.41 && yawRatio <= 0.59;
 
-  if (tracker.baselineYaw === null && yawRatio > 0.38 && yawRatio < 0.62) {
+  if (tracker.baselineYaw === null && yawRatio > 0.34 && yawRatio < 0.66) {
     tracker.baselineYaw = yawRatio;
+  }
+  if (!tracker.sawBlinkDip && ear > 0.18) {
+    tracker.baselineEar =
+      tracker.baselineEar === null ? ear : Math.max(tracker.baselineEar, ear);
   }
 
   let passed = false;
   if (challenge === 'blink') {
-    if (ear < 0.23) {
+    const refEar = tracker.baselineEar ?? ear;
+    const dipThreshold = Math.min(0.24, Math.max(0.16, refEar * 0.78));
+    const reopenThreshold = Math.min(0.26, Math.max(0.19, refEar * 0.88));
+    if (ear < dipThreshold) {
       tracker.sawBlinkDip = true;
-    } else if (tracker.sawBlinkDip && ear >= 0.245) {
+    } else if (tracker.sawBlinkDip && ear >= reopenThreshold) {
       passed = true;
     }
   } else if (challenge === 'turn_left') {
-    if (yawRatio > 0.6) {
+    const baseYaw = tracker.baselineYaw ?? 0.5;
+    if (yawRatio > Math.min(0.62, baseYaw + 0.08)) {
       passed = true;
     }
   } else if (challenge === 'turn_right') {
-    if (yawRatio < 0.4) {
+    const baseYaw = tracker.baselineYaw ?? 0.5;
+    if (yawRatio < Math.max(0.38, baseYaw - 0.08)) {
       passed = true;
     }
   }
 
   return {
     passed,
-    metrics: { ear, yawRatio, faceDetected: true },
+    metrics: { ear, yawRatio, faceDetected: true, isFrontal },
   };
 }

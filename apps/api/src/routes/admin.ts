@@ -22,7 +22,7 @@ import { requireAuth } from '../middleware/auth.js';
 
 const adminRoutes = new Hono<AppEnv>();
 
-adminRoutes.use('*', requireAuth({ roles: ['admin'] }));
+adminRoutes.use('*', requireAuth({ roles: ['admin'], allowSuperadminTenantScope: true }));
 
 const createEmployeeSchema = z.object({
   emp_code: z.string().trim().min(1).max(32),
@@ -207,7 +207,7 @@ adminRoutes.post('/employees', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'create_employee',
     employeeId: id,
@@ -348,7 +348,7 @@ adminRoutes.patch('/employees/:id', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: data.active === 0 ? 'deactivate_employee' : 'update_employee',
     employeeId: empId,
@@ -395,7 +395,7 @@ adminRoutes.delete('/employees/:id', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'deactivate_employee',
     employeeId: empId,
@@ -452,7 +452,7 @@ adminRoutes.post('/employees/bulk-status', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: active === 1 ? 'bulk_activate_employees' : 'bulk_deactivate_employees',
     newValue: { employee_ids, active },
@@ -593,7 +593,7 @@ adminRoutes.post('/employees/:id/faces', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'register_faces',
     employeeId: empId,
@@ -626,7 +626,7 @@ adminRoutes.delete('/employees/:id/faces', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'delete_faces',
     employeeId: empId,
@@ -666,7 +666,7 @@ adminRoutes.post('/employees/:id/reset-pin', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'reset_pin',
     employeeId: empId,
@@ -735,7 +735,7 @@ adminRoutes.post('/locations', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'create_location',
     newValue: d,
@@ -779,7 +779,7 @@ adminRoutes.patch('/locations/:id', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'update_location',
     oldValue: existing,
@@ -799,7 +799,7 @@ adminRoutes.delete('/locations/:id', async (c) => {
     .run();
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'delete_location',
     oldValue: { location_id: locId },
@@ -853,7 +853,7 @@ adminRoutes.post('/shifts', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'create_shift',
     newValue: d,
@@ -911,7 +911,7 @@ adminRoutes.patch('/shifts/:id', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'update_shift',
     oldValue: existing,
@@ -1029,7 +1029,7 @@ adminRoutes.put('/settings', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'update_settings',
     oldValue: oldSettings,
@@ -1152,7 +1152,7 @@ adminRoutes.post('/punches/:id/approve', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'approve',
     punchId,
@@ -1193,7 +1193,7 @@ adminRoutes.post('/punches/:id/reject', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'reject',
     punchId,
@@ -1263,7 +1263,7 @@ adminRoutes.post('/punches', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'manual_punch',
     punchId,
@@ -1310,7 +1310,7 @@ adminRoutes.patch('/punches/:id', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'edit_time',
     punchId,
@@ -1352,7 +1352,7 @@ adminRoutes.delete('/punches/:id', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'delete_punch',
     punchId,
@@ -1415,7 +1415,7 @@ adminRoutes.post('/punches/bulk-delete', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     tenantId,
-    actorType: 'admin',
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'bulk_delete_punches',
     oldValue: { punch_ids: existingRows.map((r) => r.id), count: existingRows.length },

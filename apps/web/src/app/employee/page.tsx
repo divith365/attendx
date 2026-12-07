@@ -65,10 +65,36 @@ type FlowStep =
   | 'idle'
   | 'gps'
   | 'models'
+  | 'capturing'
   | 'liveness'
   | 'matching'
   | 'submitting'
   | 'result';
+
+const LIVENESS_MAX_ATTEMPTS = 2;
+const LIVENESS_ATTEMPT_MS = 6_000;
+const FRONTAL_SETTLE_MAX_MS = 1_200;
+const FAST_PUNCH_WARMUP_MS = 450;
+const FAST_PUNCH_TIMEOUT_MS = 4_000;
+
+function getTelemetryQualityIssue(
+  telemetry: PunchFaceTelemetry,
+  settings: TenantSettings
+): string | null {
+  if (telemetry.detScore < settings.min_face_det_score) {
+    return 'Face not clearly visible. Face the camera directly and retry.';
+  }
+  if (telemetry.faceSizePx < settings.min_face_size_px) {
+    return 'Move closer to the camera so your face fills more of the frame, then retry.';
+  }
+  if (telemetry.brightness < settings.min_brightness) {
+    return 'Lighting is too dark. Move to a brighter area and retry.';
+  }
+  if (telemetry.blurScore > settings.max_blur) {
+    return 'Photo is too blurry. Hold the phone steady and retry.';
+  }
+  return null;
+}
 
 export default function EmployeePage() {
   const { user, loading, logout } = useAuthSession('employee');
@@ -84,7 +110,7 @@ export default function EmployeePage() {
   const [punchType, setPunchType] = useState<PunchType>('in');
   const [challenge, setChallenge] = useState<LivenessChallengeType>('blink');
   const [attempt, setAttempt] = useState(1);
-  const [secondsLeft, setSecondsLeft] = useState(10);
+  const [secondsLeft, setSecondsLeft] = useState(6);
   const [liveHint, setLiveHint] = useState<string>('');
   const [resultPunch, setResultPunch] = useState<Punch | null>(null);
 
@@ -332,7 +358,9 @@ export default function EmployeePage() {
       return;
     }
 
-    setStep('liveness');
+    const fastPunch = statusData.settings.liveness_required === 0;
+    setStep(fastPunch ? 'capturing' : 'liveness');
+    setLiveHint(fastPunch ? 'Warming up camera...' : '');
     // Wait for video element to mount & play
     await new Promise((r) => setTimeout(r, 150));
     const video = videoRef.current;
@@ -344,28 +372,57 @@ export default function EmployeePage() {
     video.srcObject = stream;
     await video.play();
 
-    const livenessStartMs = Date.now();
-    let livenessPassed = statusData.settings.liveness_required === 0;
+    // Ensure the camera stream has produced a real frame before running detection
+    const frameReadyDeadline = performance.now() + 2_000;
+    while (
+      (video.readyState < 2 || video.videoWidth === 0) &&
+      performance.now() < frameReadyDeadline &&
+      !cancelFlowRef.current
+    ) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
 
-    if (!livenessPassed) {
+    if (cancelFlowRef.current) {
+      setStep('idle');
+      return;
+    }
+
+    const livenessStartMs = Date.now();
+    let livenessPassed = fastPunch;
+    let passedTurnChallenge = false;
+
+    if (!fastPunch) {
       try {
         const landmarker = await getFaceLandmarker();
+        let prevChallenge: LivenessChallengeType | null = null;
 
-        // Up to 3 attempts, 10 seconds each per spec section 8
-        for (let att = 1; att <= 3 && !livenessPassed && !cancelFlowRef.current; att++) {
-          const ch = pickRandomChallenge();
+        for (
+          let att = 1;
+          att <= LIVENESS_MAX_ATTEMPTS && !livenessPassed && !cancelFlowRef.current;
+          att++
+        ) {
+          let ch = pickRandomChallenge();
+          if (prevChallenge && ch === prevChallenge) {
+            const alt = (['blink', 'turn_left', 'turn_right'] as const).filter(
+              (c) => c !== prevChallenge
+            );
+            ch = alt[Math.floor(Math.random() * alt.length)];
+          }
+          prevChallenge = ch;
+
           setAttempt(att);
           setChallenge(ch);
-          setSecondsLeft(10);
+          setSecondsLeft(Math.ceil(LIVENESS_ATTEMPT_MS / 1000));
           setLiveHint(getChallengeLabel(ch));
 
           const tracker = createLivenessTracker();
-          const deadline = performance.now() + 10_000;
+          const deadline = performance.now() + LIVENESS_ATTEMPT_MS;
 
           while (performance.now() < deadline && !cancelFlowRef.current) {
             const remaining = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
             setSecondsLeft(remaining);
 
+            const frameStart = performance.now();
             if (video.readyState >= 2) {
               const { passed, metrics } = evaluateLivenessFrame(
                 landmarker,
@@ -374,17 +431,41 @@ export default function EmployeePage() {
                 ch,
                 tracker
               );
-              if (!metrics.faceDetected) {
-                setLiveHint('Position your face clearly in the oval');
-              } else {
-                setLiveHint(getChallengeLabel(ch));
-              }
+              setLiveHint(
+                metrics.faceDetected
+                  ? getChallengeLabel(ch)
+                  : 'Position your face clearly in the oval'
+              );
               if (passed) {
                 livenessPassed = true;
+                passedTurnChallenge = ch === 'turn_left' || ch === 'turn_right';
                 break;
               }
             }
-            await new Promise((r) => setTimeout(r, 40));
+            const elapsed = performance.now() - frameStart;
+            await new Promise((r) => setTimeout(r, Math.max(16, 40 - elapsed)));
+          }
+        }
+
+        // Wait briefly for a frontal face after a head-turn challenge before snapping the selfie
+        if (livenessPassed && passedTurnChallenge && !cancelFlowRef.current) {
+          setLiveHint('Great! Look straight at the camera...');
+          const settleDeadline = performance.now() + FRONTAL_SETTLE_MAX_MS;
+          const settleTracker = createLivenessTracker();
+          while (performance.now() < settleDeadline && !cancelFlowRef.current) {
+            const frameStart = performance.now();
+            if (video.readyState >= 2) {
+              const { metrics } = evaluateLivenessFrame(
+                landmarker,
+                video,
+                performance.now(),
+                'blink',
+                settleTracker
+              );
+              if (metrics.faceDetected && metrics.isFrontal) break;
+            }
+            const elapsed = performance.now() - frameStart;
+            await new Promise((r) => setTimeout(r, Math.max(16, 40 - elapsed)));
           }
         }
       } catch {
@@ -393,56 +474,102 @@ export default function EmployeePage() {
         setError('Liveness models failed to load. Check network or retry.');
         return;
       }
+
+      if (cancelFlowRef.current) {
+        setStep('idle');
+        return;
+      }
+
+      if (!livenessPassed) {
+        stopCamera();
+        setStep('idle');
+        setError(
+          'Liveness check timed out. Keep your face centered in good lighting and try again.'
+        );
+        return;
+      }
+    } else {
+      // Allow camera auto-exposure and focus to settle before auto-capturing
+      await new Promise((r) => setTimeout(r, FAST_PUNCH_WARMUP_MS));
+      if (cancelFlowRef.current) {
+        setStep('idle');
+        return;
+      }
+      setLiveHint('Look into the oval...');
     }
 
-    if (cancelFlowRef.current) {
-      setStep('idle');
-      return;
+    const livenessMs = fastPunch ? 0 : Math.max(0, Date.now() - livenessStartMs);
+    if (!fastPunch) {
+      setStep('matching');
     }
 
-    const livenessMs =
-      statusData.settings.liveness_required === 0 ? 0 : Math.max(0, Date.now() - livenessStartMs);
-    setStep('matching');
     let selfieBlob: Blob;
     let score = 9.99;
     let telemetry: PunchFaceTelemetry | null = null;
 
     try {
-      const { blob, canvas } = await captureCompressedSelfie(video, 640, 0.7);
-      selfieBlob = blob;
-
+      let faceApiReady = false;
       try {
         await getFaceApi();
-        telemetry = await extractPunchFaceTelemetry(canvas);
-        const s = statusData.settings;
-        if (telemetry.detScore < s.min_face_det_score) {
-          stopCamera();
-          setStep('idle');
-          setError('Face not clearly visible. Face the camera directly and retry.');
-          return;
-        }
-        if (telemetry.faceSizePx < s.min_face_size_px) {
-          stopCamera();
-          setStep('idle');
-          setError('Move closer to the camera so your face fills more of the frame, then retry.');
-          return;
-        }
-        if (telemetry.brightness < s.min_brightness) {
-          stopCamera();
-          setStep('idle');
-          setError('Lighting is too dark. Move to a brighter area and retry.');
-          return;
-        }
-        if (telemetry.blurScore > s.max_blur) {
-          stopCamera();
-          setStep('idle');
-          setError('Photo is too blurry. Hold the phone steady and retry.');
-          return;
-        }
-        score = computeMinFaceDistance(telemetry.descriptor, descriptors);
+        faceApiReady = true;
       } catch {
-        // Keep high distance score if face detection/descriptor fails so server sends to pending review
-        score = 9.99;
+        faceApiReady = false;
+      }
+
+      if (!faceApiReady) {
+        // Keep high distance score if face-api models failed to load so server routes to pending review
+        const { blob } = await captureCompressedSelfie(video, 640, 0.7);
+        selfieBlob = blob;
+      } else {
+        const retryWindowMs = fastPunch ? FAST_PUNCH_TIMEOUT_MS : 700;
+        const captureDeadline = performance.now() + retryWindowMs;
+        let capturedBlob: Blob | null = null;
+        let capturedTelemetry: PunchFaceTelemetry | null = null;
+        let lastIssue: string | null = null;
+
+        do {
+          try {
+            const { blob, canvas } = await captureCompressedSelfie(video, 640, 0.7);
+            const t = await extractPunchFaceTelemetry(canvas);
+            const issue = getTelemetryQualityIssue(t, statusData.settings);
+            if (!issue) {
+              capturedBlob = blob;
+              capturedTelemetry = t;
+              break;
+            }
+            lastIssue = issue;
+            if (fastPunch) setLiveHint(issue);
+          } catch (err) {
+            lastIssue =
+              err instanceof Error ? err.message : 'Face not clearly visible. Retry.';
+            if (fastPunch) setLiveHint(lastIssue);
+          }
+          if (performance.now() >= captureDeadline || cancelFlowRef.current) break;
+          await new Promise((r) => setTimeout(r, 180));
+        } while (performance.now() < captureDeadline && !cancelFlowRef.current);
+
+        if (cancelFlowRef.current) {
+          setStep('idle');
+          return;
+        }
+
+        if (!capturedBlob || !capturedTelemetry) {
+          stopCamera();
+          setStep('idle');
+          setError(
+            lastIssue ||
+              'Could not capture a clear face photo. Center your face in good light and retry.'
+          );
+          return;
+        }
+
+        selfieBlob = capturedBlob;
+        telemetry = capturedTelemetry;
+        score = computeMinFaceDistance(capturedTelemetry.descriptor, descriptors);
+      }
+
+      if (fastPunch) {
+        setStep('matching');
       }
     } catch (err) {
       stopCamera();
@@ -852,7 +979,10 @@ export default function EmployeePage() {
                   </p>
                 )}
 
-                {(step === 'liveness' || step === 'matching' || step === 'submitting') && (
+                {(step === 'capturing' ||
+                  step === 'liveness' ||
+                  step === 'matching' ||
+                  step === 'submitting') && (
                   <div className="space-y-3">
                     <div className="relative mx-auto w-full max-w-[300px] overflow-hidden rounded-2xl bg-black">
                       <video
@@ -866,10 +996,19 @@ export default function EmployeePage() {
                       </div>
                     </div>
 
+                    {step === 'capturing' && (
+                      <div className="rounded-xl bg-slate-800 p-3 text-center">
+                        <p className="text-xs font-semibold text-sky-400">Fast Punch</p>
+                        <p className="mt-1 text-sm font-semibold">
+                          {liveHint || 'Look straight into the oval...'}
+                        </p>
+                      </div>
+                    )}
+
                     {step === 'liveness' && (
                       <div className="rounded-xl bg-slate-800 p-3 text-center">
                         <p className="text-xs font-semibold text-sky-400">
-                          Attempt {attempt} / 3 &middot; {secondsLeft}s
+                          Attempt {attempt} / {LIVENESS_MAX_ATTEMPTS} &middot; {secondsLeft}s
                         </p>
                         <p className="mt-1 text-base font-bold">
                           {liveHint || getChallengeLabel(challenge)}
@@ -879,7 +1018,9 @@ export default function EmployeePage() {
 
                     {step === 'matching' && (
                       <p className="text-center text-sm text-sky-300">
-                        Liveness verified! Matching face descriptor...
+                        {statusData?.settings.liveness_required === 0
+                          ? 'Face captured! Matching face descriptor...'
+                          : 'Liveness verified! Matching face descriptor...'}
                       </p>
                     )}
 

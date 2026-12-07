@@ -23,7 +23,7 @@ app.use(
     },
     credentials: true,
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'X-Device-Id'],
+    allowHeaders: ['Content-Type', 'X-Device-Id', 'X-Tenant-Id'],
   })
 );
 

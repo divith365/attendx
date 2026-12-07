@@ -251,6 +251,7 @@ export interface AuditLog {
 export interface SessionUser {
   sub: string;
   role: UserRole;
+  acting_as_superadmin?: boolean;
   tenant_id: string | null;
   tenant_slug: string | null;
   tenant_name: string | null;

@@ -1031,6 +1031,65 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(cleanupRes.rateLimitsPurged).toBeGreaterThanOrEqual(1);
     expect(cleanupRes.rollupTenants).toBe(0);
 
+    // 12j. Superadmin can open scoped Tenant Admin console via X-Tenant-Id, while non-superadmins cannot spoof it
+    const saMeRes = await apiFetch('/api/auth/me', saJar, {
+      headers: { 'X-Tenant-Id': tAData.tenant.id },
+    });
+    expect(saMeRes.status).toBe(200);
+    const saMeJson = (await saMeRes.json()) as {
+      user: { role: string; acting_as_superadmin?: boolean; tenant_id: string | null };
+    };
+    expect(saMeJson.user.role).toBe('admin');
+    expect(saMeJson.user.acting_as_superadmin).toBe(true);
+    expect(saMeJson.user.tenant_id).toBe(tAData.tenant.id);
+
+    const saGetSet = await apiFetch('/api/admin/settings', saJar, {
+      headers: { 'X-Tenant-Id': tAData.tenant.id },
+    });
+    expect(saGetSet.status).toBe(200);
+    const saSetBody = (await saGetSet.json()) as {
+      settings: {
+        match_threshold: number;
+        min_gps_accuracy_m: number;
+        liveness_required: number;
+        selfie_retention_days: number;
+      };
+    };
+
+    const saPutSet = await apiFetch('/api/admin/settings', saJar, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': tAData.tenant.id },
+      body: JSON.stringify({
+        match_threshold: saSetBody.settings.match_threshold,
+        min_gps_accuracy_m: 75,
+        liveness_required: saSetBody.settings.liveness_required,
+        selfie_retention_days: saSetBody.settings.selfie_retention_days,
+      }),
+    });
+    expect(saPutSet.status).toBe(200);
+    const saAuditRow = await typedEnv.DB.prepare(
+      `SELECT actor_type FROM audit_log WHERE tenant_id = ? AND action = 'update_settings' ORDER BY created_at DESC LIMIT 1`
+    )
+      .bind(tAData.tenant.id)
+      .first<{ actor_type: string }>();
+    expect(saAuditRow?.actor_type).toBe('superadmin');
+
+    // Admin B cannot spoof X-Tenant-Id to view Tenant A's employees
+    const spoofAdminRes = await apiFetch('/api/admin/employees', adminBJar, {
+      headers: { 'X-Tenant-Id': tAData.tenant.id },
+    });
+    expect(spoofAdminRes.status).toBe(200);
+    const spoofAdminJson = (await spoofAdminRes.json()) as {
+      employees: Array<{ id: string }>;
+    };
+    expect(spoofAdminJson.employees.some((e) => e.id === empId)).toBe(false);
+
+    // Superadmin cannot access employee-only routes even with X-Tenant-Id
+    const saEmpBlocked = await apiFetch('/api/me/status', saJar, {
+      headers: { 'X-Tenant-Id': tAData.tenant.id },
+    });
+    expect(saEmpBlocked.status).toBe(403);
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',

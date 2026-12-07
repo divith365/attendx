@@ -1,9 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Building2,
   KeyRound,
+  LayoutDashboard,
   LogOut,
   Pencil,
   Plus,
@@ -20,7 +22,7 @@ import {
   type Tenant,
   type TenantAdmin,
 } from '@attendance/shared';
-import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
+import { ApiError, apiRequest, resolveFileUrl, setSuperadminTenantScope } from '@/lib/api';
 import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { FaceHealthTab } from '@/components/superadmin/FaceHealthTab';
@@ -63,6 +65,7 @@ function summarizeAuditDetails(log: SuperadminAuditRow): string {
 }
 
 export default function SuperadminDashboard() {
+  const router = useRouter();
   const { user, loading, logout } = useAuthSession('superadmin');
   const [tenants, setTenants] = useState<TenantRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<SuperadminAuditRow[]>([]);
@@ -554,7 +557,7 @@ export default function SuperadminDashboard() {
           </form>
         )}
 
-        {tab === 'tenants' ? (
+        {tab === 'tenants' && (
           <div className="overflow-hidden rounded-2xl bg-white shadow-sm">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
@@ -622,6 +625,15 @@ export default function SuperadminDashboard() {
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex gap-2">
                           <button
+                            onClick={() => {
+                              setSuperadminTenantScope(t.id);
+                              router.push(`/admin?tenant=${encodeURIComponent(t.id)}`);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                          >
+                            <LayoutDashboard className="h-3.5 w-3.5" /> Open Admin
+                          </button>
+                          <button
                             onClick={() => openEditTenantModal(t)}
                             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
                           >
@@ -658,7 +670,9 @@ export default function SuperadminDashboard() {
               </table>
             </div>
           </div>
-        ) : (
+        )}
+
+        {tab === 'audit' && (
           <div className="space-y-3 rounded-2xl bg-white p-4 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">

@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
+  ArrowLeft,
   ClipboardCheck,
   FileBarChart,
   LayoutDashboard,
@@ -18,7 +20,7 @@ import {
   type Shift,
   type TenantSettings,
 } from '@attendance/shared';
-import { apiRequest, resolveFileUrl } from '@/lib/api';
+import { apiRequest, resolveFileUrl, setSuperadminTenantScope } from '@/lib/api';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { useAuthSession } from '@/components/useAuthSession';
 import { DashboardTab } from '@/components/admin/DashboardTab';
@@ -31,6 +33,7 @@ import { ReportsAuditTab } from '@/components/admin/ReportsAuditTab';
 type AdminTab = 'dashboard' | 'punches' | 'employees' | 'locations' | 'rules' | 'reports';
 
 export default function AdminDashboardPage() {
+  const router = useRouter();
   const { user, loading, logout } = useAuthSession('admin');
   const [tab, setTab] = useState<AdminTab>('dashboard');
   const [preselectManualEmpId, setPreselectManualEmpId] = useState<string | null>(null);
@@ -121,6 +124,24 @@ export default function AdminDashboardPage() {
       </header>
 
       <div className="mx-auto max-w-6xl px-4 py-5">
+        {user.acting_as_superadmin && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs text-indigo-900">
+            <span>
+              Super Admin Mode &mdash; Managing <strong>{user.tenant_name}</strong> (
+              <span className="font-mono">{user.tenant_slug}</span>)
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSuperadminTenantScope(null);
+                router.push('/superadmin');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Super Admin
+            </button>
+          </div>
+        )}
         <nav className="mb-5 flex flex-wrap gap-2">
           {tabs.map((t) => (
             <button

@@ -39,6 +39,7 @@ export function clearSessionCookie(
 export interface AuthMiddlewareOptions {
   allowMustChangePin?: boolean;
   roles?: UserRole[];
+  allowSuperadminTenantScope?: boolean;
 }
 
 export function requireAuth(options: AuthMiddlewareOptions = {}): MiddlewareHandler<AppEnv> {
@@ -64,16 +65,43 @@ export function requireAuth(options: AuthMiddlewareOptions = {}): MiddlewareHand
       if (!sa || sa.active !== 1) {
         return c.json({ error: 'Account inactive or not found' }, 401);
       }
-      liveSession = {
-        sub: sa.id,
-        role: 'superadmin',
-        tenant_id: null,
-        tenant_slug: null,
-        tenant_name: null,
-        timezone: payload.timezone || 'Asia/Kolkata',
-        name: sa.name,
-        must_change_pin: false,
-      };
+
+      const actTenantId = options.allowSuperadminTenantScope
+        ? c.req.header('X-Tenant-Id')?.trim() || ''
+        : '';
+
+      if (actTenantId) {
+        const tenant = await c.env.DB.prepare(
+          'SELECT id, slug, name, timezone FROM tenants WHERE id = ?'
+        )
+          .bind(actTenantId)
+          .first<{ id: string; slug: string; name: string; timezone: string }>();
+        if (!tenant) {
+          return c.json({ error: 'Tenant not found' }, 404);
+        }
+        liveSession = {
+          sub: sa.id,
+          role: 'admin',
+          acting_as_superadmin: true,
+          tenant_id: tenant.id,
+          tenant_slug: tenant.slug,
+          tenant_name: tenant.name,
+          timezone: tenant.timezone,
+          name: `${sa.name} (Super Admin)`,
+          must_change_pin: false,
+        };
+      } else {
+        liveSession = {
+          sub: sa.id,
+          role: 'superadmin',
+          tenant_id: null,
+          tenant_slug: null,
+          tenant_name: null,
+          timezone: payload.timezone || 'Asia/Kolkata',
+          name: sa.name,
+          must_change_pin: false,
+        };
+      }
     } else if (payload.tenant_id) {
       const tenant = await c.env.DB.prepare(
         'SELECT id, slug, name, status, timezone FROM tenants WHERE id = ?'

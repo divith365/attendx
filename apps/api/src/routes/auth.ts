@@ -484,7 +484,10 @@ authRoutes.post('/auth/logout', (c) => {
   return c.json({ ok: true });
 });
 
-authRoutes.get('/auth/me', requireAuth({ allowMustChangePin: true }), async (c) => {
+authRoutes.get(
+  '/auth/me',
+  requireAuth({ allowMustChangePin: true, allowSuperadminTenantScope: true }),
+  async (c) => {
   const session = c.get('session');
   if (!session.tenant_id) {
     return c.json({ user: session });

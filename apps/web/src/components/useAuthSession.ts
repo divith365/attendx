@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { SessionUser, UserRole } from '@attendance/shared';
-import { apiRequest } from '@/lib/api';
+import { apiRequest, setSuperadminTenantScope } from '@/lib/api';
 
 interface UseAuthResult {
   user: SessionUser | null;
@@ -44,8 +44,11 @@ export function useAuthSession(requiredRole?: UserRole): UseAuthResult {
   }, [requiredRole]);
 
   const logout = async () => {
+    setSuperadminTenantScope(null);
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
-    router.replace(user?.role === 'superadmin' ? '/superadmin/login' : '/login');
+    router.replace(
+      user?.role === 'superadmin' || user?.acting_as_superadmin ? '/superadmin/login' : '/login'
+    );
   };
 
   return { user, loading, logout, refresh: load };
