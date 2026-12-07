@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   History,
+  Home,
   LogOut,
   MapPin,
   RefreshCw,
@@ -25,6 +26,7 @@ import {
   type TenantSettings,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
+import { PunchLocationBadge } from '@/components/PunchLocationBadge';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { ensureDeviceId, getDeviceFingerprint } from '@/lib/device-id';
 import { syncTenantPwaHead } from '@/lib/pwa-branding';
@@ -58,6 +60,7 @@ interface StatusPayload {
     face_count: number;
     pending_face_count?: number;
     rereg_requested?: number;
+    wfh_allowed?: number;
   };
   open_punch: Punch | null;
   daily_completed?: boolean;
@@ -315,15 +318,39 @@ export default function EmployeePage() {
     }
   };
 
-  const validateCoords = async (minAccuracyM: number) => {
-    const pos = await getLiveAccurateGps(minAccuracyM);
+  const validateCoords = async (minAccuracyM: number, isWfh: boolean) => {
+    let pos: GeolocationPosition;
+    if (isWfh) {
+      const cached = cachedGpsRef.current;
+      if (cached && Date.now() - cached.at < 15_000) {
+        pos = cached.pos;
+      } else {
+        try {
+          pos = await requestGps({
+            enableHighAccuracy: true,
+            timeout: 5000,
+            maximumAge: 15000,
+          });
+        } catch {
+          // Fallback to coarse network/Wi-Fi location indoors for WFH devices
+          pos = await requestGps({
+            enableHighAccuracy: false,
+            timeout: 5000,
+            maximumAge: 60000,
+          });
+        }
+        recordGpsFix(pos);
+      }
+    } else {
+      pos = await getLiveAccurateGps(minAccuracyM);
+    }
     setPermState((prev) => ({ ...prev, geo: 'granted' }));
     const coords = {
       lat: pos.coords.latitude,
       lng: pos.coords.longitude,
       accuracy: Math.round(pos.coords.accuracy),
     };
-    if (coords.accuracy > minAccuracyM) {
+    if (!isWfh && coords.accuracy > minAccuracyM) {
       throw new Error(
         `GPS accuracy is ${coords.accuracy}m (required <= ${minAccuracyM}m). Move outdoors or near a window and retry.`
       );
@@ -338,20 +365,21 @@ export default function EmployeePage() {
     setResultPunch(null);
     setPunchType(type);
 
+    const isWfh = statusData.employee.wfh_allowed === 1;
     const bothGranted = permState.geo === 'granted' && permState.cam === 'granted';
     let coords: { lat: number; lng: number; accuracy: number } | null = null;
     let parallelGpsPromise: Promise<{ lat: number; lng: number; accuracy: number }> | null = null;
 
     if (bothGranted) {
       // Run live GPS in parallel while opening camera & verifying face (0ms wait, live fix, zero idle battery drain)
-      parallelGpsPromise = validateCoords(statusData.settings.min_gps_accuracy_m);
+      parallelGpsPromise = validateCoords(statusData.settings.min_gps_accuracy_m, isWfh);
       parallelGpsPromise.catch(() => {});
       setStep('models');
     } else {
       // Sequential when browser prompts may still appear so OS dialogs don't collide
       setStep('gps');
       try {
-        coords = await validateCoords(statusData.settings.min_gps_accuracy_m);
+        coords = await validateCoords(statusData.settings.min_gps_accuracy_m, isWfh);
       } catch (err) {
         setStep('idle');
         setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
@@ -741,7 +769,32 @@ export default function EmployeePage() {
                   </div>
                 )}
 
-                {statusData.locations.length === 0 ? (
+                {statusData.employee.wfh_allowed === 1 && !fenceStatus?.inside ? (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Home className="h-4 w-4 shrink-0 text-indigo-600" />
+                      <span className="truncate">
+                        WFH Allowed &middot;{' '}
+                        {gpsPreview
+                          ? `Remote GPS ready (${gpsPreview.lat.toFixed(4)}, ${gpsPreview.lng.toFixed(4)})`
+                          : 'Remote GPS will be captured on punch'}
+                      </span>
+                    </div>
+                    {permState.geo !== 'denied' && (
+                      <button
+                        type="button"
+                        onClick={refreshGpsPreview}
+                        disabled={gpsRefreshing}
+                        title="Refresh GPS coordinates"
+                        className="shrink-0 rounded-lg border border-indigo-300 bg-white/80 p-1 text-indigo-700 hover:bg-white disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${gpsRefreshing ? 'animate-spin' : ''}`}
+                        />
+                      </button>
+                    )}
+                  </div>
+                ) : statusData.locations.length === 0 ? (
                   <div className="mt-2 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
                     <MapPin className="h-4 w-4 shrink-0 text-amber-600" />
                     <span>No work site assigned yet. Contact your admin.</span>
@@ -871,6 +924,9 @@ export default function EmployeePage() {
                         <p className="text-xs">
                           Time: {formatDisplayDateTime(resultPunch.effective_time, tz)}
                         </p>
+                        <div className="mt-1 text-xs">
+                          <PunchLocationBadge punch={resultPunch} />
+                        </div>
                         {resultPunch.reason && (
                           <p className="mt-1 text-xs font-medium">
                             Reason: {resultPunch.reason}
@@ -1183,6 +1239,15 @@ export default function EmployeePage() {
                       <span>{s.inTimeLabel}</span>
                       <span className="text-slate-400">&rarr;</span>
                       <span>{s.outPunch ? s.outTimeLabel : 'Open'}</span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                      <PunchLocationBadge punch={s.inPunch} prefix="In: " compact />
+                      {s.outPunch && (
+                        <>
+                          <span>&middot;</span>
+                          <PunchLocationBadge punch={s.outPunch} prefix="Out: " compact />
+                        </>
+                      )}
                     </div>
                     {(s.flags.length > 0 || s.isManual) && (
                       <p className="mt-0.5 text-[11px] text-slate-500">

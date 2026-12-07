@@ -38,15 +38,28 @@ function buildPunchAuditSummary(params: {
   accuracy: number;
   minGpsAccuracyM: number;
   newDevice: number;
+  isWfh?: boolean;
+  lat?: number;
+  lng?: number;
 }): { action: string; summary: string } {
   const dir = params.type.toUpperCase();
   const scoreTxt = params.score !== null ? params.score.toFixed(2) : 'N/A';
   const threshTxt = params.threshold.toFixed(2);
   const distTxt = params.distanceM !== null ? `${Math.round(params.distanceM)}m` : null;
+  const wfhCoordTxt =
+    params.isWfh && typeof params.lat === 'number' && typeof params.lng === 'number'
+      ? `WFH (${params.lat.toFixed(5)}, ${params.lng.toFixed(5)})`
+      : params.isWfh
+        ? 'WFH'
+        : null;
 
   if (params.status === 'accepted') {
     const parts = [`score ${scoreTxt}`];
-    if (distTxt && params.locationName) parts.push(`${distTxt} from ${params.locationName}`);
+    if (wfhCoordTxt) {
+      parts.push(wfhCoordTxt);
+    } else if (distTxt && params.locationName) {
+      parts.push(`${distTxt} from ${params.locationName}`);
+    }
     if (params.newDevice === 1) parts.push('new device');
     return {
       action: 'punch_accepted',
@@ -273,7 +286,7 @@ employeeRoutes.get('/me/status', async (c) => {
   const tenantId = session.tenant_id!;
 
   const emp = await c.env.DB.prepare(
-    'SELECT id, emp_code, name, phone, shift_id, face_consent_at, active, rereg_requested FROM employees WHERE id = ? AND tenant_id = ?'
+    'SELECT id, emp_code, name, phone, shift_id, face_consent_at, active, rereg_requested, wfh_allowed FROM employees WHERE id = ? AND tenant_id = ?'
   )
     .bind(session.sub, tenantId)
     .first<{
@@ -285,6 +298,7 @@ employeeRoutes.get('/me/status', async (c) => {
       face_consent_at: string | null;
       active: number;
       rereg_requested: number;
+      wfh_allowed: number;
     }>();
 
   if (!emp) {
@@ -454,10 +468,10 @@ employeeRoutes.post('/punch', async (c) => {
   const platformName = deviceMeta.platform || null;
 
   const emp = await c.env.DB.prepare(
-    'SELECT id, shift_id, active FROM employees WHERE id = ? AND tenant_id = ?'
+    'SELECT id, shift_id, active, wfh_allowed FROM employees WHERE id = ? AND tenant_id = ?'
   )
     .bind(session.sub, tenantId)
-    .first<{ id: string; shift_id: string | null; active: number }>();
+    .first<{ id: string; shift_id: string | null; active: number; wfh_allowed: number }>();
 
   if (!emp || emp.active !== 1) {
     return c.json({ error: 'Employee not active' }, 403);
@@ -570,17 +584,24 @@ employeeRoutes.post('/punch', async (c) => {
 
   const effectiveScore = bestDistance ?? matchScore;
 
+  const isWfhEnabled = emp.wfh_allowed === 1;
+  let isWfhPunch = false;
+
   // Evaluate rules in server-authoritative order per spec section 8
-  if (accuracy > settings.min_gps_accuracy_m) {
+  if (!isWfhEnabled && accuracy > settings.min_gps_accuracy_m) {
     status = 'rejected';
     reason = 'poor_gps_accuracy';
-  } else if (allowedLocations.length === 0) {
+  } else if (!isWfhEnabled && allowedLocations.length === 0) {
     status = 'rejected';
     reason = 'no_assigned_location';
-  } else if (!geofence.inside) {
+  } else if (!isWfhEnabled && !geofence.inside) {
     status = 'rejected';
     reason = 'outside_fence';
   } else {
+    if (isWfhEnabled && !geofence.inside) {
+      isWfhPunch = true;
+      flags = appendFlag(flags, 'wfh');
+    }
     // Shift rules (weekly off days allow flexible OT timing and are tagged 'weekly_off')
     const punchLocalDate = getLocalParts(serverTime, session.timezone).dateStr;
     const isWeeklyOff = isWeeklyOffDate(punchLocalDate, settings.weekly_off_days);
@@ -745,7 +766,7 @@ employeeRoutes.post('/punch', async (c) => {
       serverTime,
       status,
       reason,
-      geofence.location?.id ?? null,
+      isWfhPunch ? null : (geofence.location?.id ?? null),
       lat,
       lng,
       accuracy,
@@ -779,10 +800,13 @@ employeeRoutes.post('/punch', async (c) => {
     score: effectiveScore,
     threshold: settings.match_threshold,
     distanceM: geofence.distance_m,
-    locationName: geofence.location?.name ?? null,
+    locationName: isWfhPunch ? null : (geofence.location?.name ?? null),
     accuracy,
     minGpsAccuracyM: settings.min_gps_accuracy_m,
     newDevice,
+    isWfh: isWfhPunch,
+    lat,
+    lng,
   });
 
   await writeAuditLog(c.env.DB, {
@@ -800,7 +824,11 @@ employeeRoutes.post('/punch', async (c) => {
       threshold: settings.match_threshold,
       distance_m: geofence.distance_m !== null ? Math.round(geofence.distance_m) : null,
       accuracy: Math.round(accuracy),
-      location: geofence.location?.name ?? null,
+      location: isWfhPunch
+        ? `WFH (${lat.toFixed(5)}, ${lng.toFixed(5)})`
+        : (geofence.location?.name ?? null),
+      lat: isWfhPunch ? lat : undefined,
+      lng: isWfhPunch ? lng : undefined,
       new_device: newDevice === 1,
       flags,
     },

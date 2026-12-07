@@ -6,6 +6,7 @@ import {
   formatDateTimeDDMMYYYY12Hr,
   formatDurationMs,
   formatMonthLabel,
+  formatPunchLocationText,
   formatTenantAppName,
   formatTime12Hour,
   getLocalParts,
@@ -40,6 +41,7 @@ const createEmployeeSchema = z.object({
   pin: z.string().regex(/^\d{6}$/, 'Temporary PIN must be 6 digits'),
   shift_id: z.string().uuid().nullable().optional(),
   location_ids: z.array(z.string().uuid()).optional().default([]),
+  wfh_allowed: z.number().int().min(0).max(1).optional().default(0),
 });
 
 const updateEmployeeSchema = z.object({
@@ -48,6 +50,7 @@ const updateEmployeeSchema = z.object({
   phone: z.string().trim().min(6).max(20).optional(),
   shift_id: z.string().uuid().nullable().optional(),
   location_ids: z.array(z.string().uuid()).optional(),
+  wfh_allowed: z.number().int().min(0).max(1).optional(),
   active: z.number().int().min(0).max(1).optional(),
 });
 
@@ -118,7 +121,7 @@ adminRoutes.get('/employees', async (c) => {
   const rows = await c.env.DB.prepare(
     `SELECT e.id, e.tenant_id, e.emp_code, e.name, e.phone, e.must_change_pin,
             e.failed_pin_count, e.locked_until, e.shift_id, e.face_consent_at,
-            e.rereg_requested, e.active, e.created_at,
+            e.rereg_requested, e.wfh_allowed, e.active, e.created_at,
             s.name as shift_name,
             COALESCE(h.rereg_flag, 0) as rereg_flag,
             h.rereg_reason as rereg_reason,
@@ -200,9 +203,20 @@ adminRoutes.post('/employees', async (c) => {
 
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
-      `INSERT INTO employees (id, tenant_id, emp_code, name, phone, pin_hash, pin_salt, must_change_pin, shift_id, active, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?)`
-    ).bind(id, tenantId, data.emp_code, data.name, data.phone, hash, salt, data.shift_id ?? null, now),
+      `INSERT INTO employees (id, tenant_id, emp_code, name, phone, pin_hash, pin_salt, must_change_pin, shift_id, wfh_allowed, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 1, ?)`
+    ).bind(
+      id,
+      tenantId,
+      data.emp_code,
+      data.name,
+      data.phone,
+      hash,
+      salt,
+      data.shift_id ?? null,
+      data.wfh_allowed,
+      now
+    ),
   ];
 
   let targetLocationIds = data.location_ids;
@@ -232,7 +246,12 @@ adminRoutes.post('/employees', async (c) => {
     actorId: session.sub,
     action: 'create_employee',
     employeeId: id,
-    newValue: { emp_code: data.emp_code, name: data.name, phone: data.phone },
+    newValue: {
+      emp_code: data.emp_code,
+      name: data.name,
+      phone: data.phone,
+      wfh_allowed: data.wfh_allowed,
+    },
     reason: 'Admin created employee',
   });
 
@@ -245,7 +264,7 @@ adminRoutes.get('/employees/:id', async (c) => {
 
   const emp = await c.env.DB.prepare(
     `SELECT id, tenant_id, emp_code, name, phone, must_change_pin, failed_pin_count,
-            locked_until, shift_id, face_consent_at, active, created_at
+            locked_until, shift_id, face_consent_at, wfh_allowed, active, created_at
      FROM employees WHERE id = ? AND tenant_id = ?`
   )
     .bind(empId, tenantId)
@@ -310,7 +329,7 @@ adminRoutes.patch('/employees/:id', async (c) => {
   }
 
   const existing = await c.env.DB.prepare(
-    'SELECT id, emp_code, name, phone, shift_id, active FROM employees WHERE id = ? AND tenant_id = ?'
+    'SELECT id, emp_code, name, phone, shift_id, wfh_allowed, active FROM employees WHERE id = ? AND tenant_id = ?'
   )
     .bind(empId, tenantId)
     .first<Record<string, unknown>>();
@@ -326,6 +345,7 @@ adminRoutes.patch('/employees/:id', async (c) => {
            name = COALESCE(?, name),
            phone = COALESCE(?, phone),
            shift_id = CASE WHEN ? THEN ? ELSE shift_id END,
+           wfh_allowed = COALESCE(?, wfh_allowed),
            active = COALESCE(?, active)
        WHERE id = ? AND tenant_id = ?`
     ).bind(
@@ -334,6 +354,7 @@ adminRoutes.patch('/employees/:id', async (c) => {
       data.phone ?? null,
       data.shift_id !== undefined ? 1 : 0,
       data.shift_id ?? null,
+      data.wfh_allowed ?? null,
       data.active ?? null,
       empId,
       tenantId
@@ -546,8 +567,44 @@ const bulkStatusSchema = z.object({
   active: z.number().int().min(0).max(1),
 });
 
+const bulkWfhSchema = z.object({
+  employee_ids: z.array(z.string().uuid()).min(1).max(200),
+  wfh_allowed: z.number().int().min(0).max(1),
+});
+
 const bulkDeleteSchema = z.object({
   employee_ids: z.array(z.string().uuid()).min(1).max(200),
+});
+
+adminRoutes.post('/employees/bulk-wfh', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = bulkWfhSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid bulk WFH payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const { employee_ids, wfh_allowed } = parsed.data;
+  const stmts = employee_ids.map((empId) =>
+    c.env.DB.prepare(
+      'UPDATE employees SET wfh_allowed = ? WHERE id = ? AND tenant_id = ?'
+    ).bind(wfh_allowed, empId, tenantId)
+  );
+  if (stmts.length > 0) {
+    await c.env.DB.batch(stmts);
+  }
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: wfh_allowed === 1 ? 'bulk_enable_wfh' : 'bulk_disable_wfh',
+    newValue: { employee_ids, wfh_allowed },
+    reason: `Admin ${wfh_allowed === 1 ? 'enabled' : 'disabled'} WFH for ${employee_ids.length} employee(s)`,
+  });
+
+  return c.json({ ok: true, count: employee_ids.length });
 });
 
 adminRoutes.post('/employees/bulk-delete', async (c) => {
@@ -2056,8 +2113,8 @@ adminRoutes.get('/reports', async (c) => {
       duration: s.durationLabel,
       duration_minutes: s.durationMs !== null ? Math.round(s.durationMs / 60_000) : null,
       status: s.outPunch && s.inPunch ? 'completed' : 'open',
-      in_location: s.inPunch?.location_name ?? '—',
-      out_location: s.outPunch?.location_name ?? '—',
+      in_location: formatPunchLocationText(s.inPunch),
+      out_location: formatPunchLocationText(s.outPunch),
       in_distance_m: s.inPunch?.distance_m ?? null,
       out_distance_m: s.outPunch?.distance_m ?? null,
       in_match_score: s.inPunch?.match_score ?? null,
@@ -2082,7 +2139,7 @@ adminRoutes.get('/reports', async (c) => {
       type: p.type,
       status: p.status,
       reason: p.reason ?? '',
-      location_name: p.location_name ?? '—',
+      location_name: formatPunchLocationText(p),
       distance_m: p.distance_m ?? null,
       match_score: p.match_score ?? null,
       new_device: p.new_device === 1 ? 'Yes' : 'No',
@@ -2108,7 +2165,7 @@ adminRoutes.get('/reports', async (c) => {
       source: p.source,
       manual_entry: isManual,
       flags: p.flags ?? '',
-      location_name: p.location_name ?? '',
+      location_name: p.location_name || formatPunchLocationText(p) !== '—' ? formatPunchLocationText(p) : '',
       distance_m: p.distance_m ?? null,
       match_score: p.match_score ?? null,
       new_device: p.new_device === 1 ? 'Yes' : 'No',

@@ -1,0 +1,1 @@
+ALTER TABLE employees ADD COLUMN wfh_allowed INTEGER NOT NULL DEFAULT 0;

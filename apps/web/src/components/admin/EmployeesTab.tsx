@@ -6,6 +6,7 @@ import {
   Clock,
   FileSpreadsheet,
   FileText,
+  Home,
   KeyRound,
   Pencil,
   Plus,
@@ -63,6 +64,7 @@ type EmployeeOnboardingFilter =
   | 'pin_set'
   | 'pending_approval'
   | 'needs_faces'
+  | 'wfh'
   | 'inactive';
 
 function matchesOnboardingFilter(
@@ -78,6 +80,7 @@ function matchesOnboardingFilter(
       ((emp.face_count || 0) < 3 || emp.rereg_flag === 1 || emp.rereg_requested === 1)
     );
   }
+  if (filter === 'wfh') return emp.active === 1 && emp.wfh_allowed === 1;
   if (filter === 'inactive') return emp.active === 0;
   return true;
 }
@@ -112,6 +115,7 @@ export function EmployeesTab({
   const [onboardingFilter, setOnboardingFilter] = useState<EmployeeOnboardingFilter>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkWorking, setBulkWorking] = useState(false);
+  const [togglingWfhId, setTogglingWfhId] = useState<string | null>(null);
   const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
   const [form, setForm] = useState({
     emp_code: '',
@@ -120,6 +124,7 @@ export function EmployeesTab({
     pin: '123456',
     shift_id: shifts[0]?.id || '',
     location_ids: [] as string[],
+    wfh_allowed: 0 as 0 | 1,
   });
 
   // Edit employee modal
@@ -130,6 +135,7 @@ export function EmployeesTab({
     phone: '',
     shift_id: '',
     location_ids: [] as string[],
+    wfh_allowed: 0 as 0 | 1,
     active: 1,
   });
   const [savingEdit, setSavingEdit] = useState(false);
@@ -185,6 +191,7 @@ export function EmployeesTab({
         pin: '123456',
         shift_id: shifts[0]?.id || '',
         location_ids: [],
+        wfh_allowed: 0,
       });
       await onReload();
     } catch (err) {
@@ -210,6 +217,7 @@ export function EmployeesTab({
       phone: emp.phone,
       shift_id: emp.shift_id || '',
       location_ids: emp.location_ids || [],
+      wfh_allowed: emp.wfh_allowed === 1 ? 1 : 0,
       active: emp.active,
     });
   };
@@ -237,6 +245,7 @@ export function EmployeesTab({
           phone: editForm.phone,
           shift_id: editForm.shift_id || null,
           location_ids: editForm.location_ids,
+          wfh_allowed: editForm.wfh_allowed,
           active: editForm.active,
         }),
       });
@@ -640,6 +649,7 @@ export function EmployeesTab({
     pin_set: employees.filter((e) => matchesOnboardingFilter(e, 'pin_set')).length,
     pending_approval: employees.filter((e) => matchesOnboardingFilter(e, 'pending_approval')).length,
     needs_faces: employees.filter((e) => matchesOnboardingFilter(e, 'needs_faces')).length,
+    wfh: employees.filter((e) => matchesOnboardingFilter(e, 'wfh')).length,
     inactive: employees.filter((e) => matchesOnboardingFilter(e, 'inactive')).length,
   };
 
@@ -679,6 +689,41 @@ export function EmployeesTab({
     }
   };
 
+  const handleBulkWfh = async (wfhAllowed: 0 | 1) => {
+    if (selectedIds.length === 0) return;
+    setBulkWorking(true);
+    setError(null);
+    try {
+      await apiRequest('/api/admin/employees/bulk-wfh', {
+        method: 'POST',
+        body: JSON.stringify({ employee_ids: selectedIds, wfh_allowed: wfhAllowed }),
+      });
+      setSelectedIds([]);
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Bulk WFH update failed');
+    } finally {
+      setBulkWorking(false);
+    }
+  };
+
+  const handleToggleWfh = async (emp: Employee) => {
+    setError(null);
+    setTogglingWfhId(emp.id);
+    try {
+      const next = emp.wfh_allowed === 1 ? 0 : 1;
+      await apiRequest(`/api/admin/employees/${emp.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ wfh_allowed: next }),
+      });
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to update WFH setting');
+    } finally {
+      setTogglingWfhId(null);
+    }
+  };
+
   const handleBulkDelete = () => {
     if (selectedIds.length === 0) return;
     setError(null);
@@ -708,6 +753,7 @@ export function EmployeesTab({
       count: onboardingCounts.pending_approval,
     },
     { key: 'needs_faces', label: 'Needs Faces / Re-reg', count: onboardingCounts.needs_faces },
+    { key: 'wfh', label: 'WFH Allowed', count: onboardingCounts.wfh },
     ...(onboardingCounts.inactive > 0
       ? [{ key: 'inactive' as const, label: 'Inactive', count: onboardingCounts.inactive }]
       : []),
@@ -734,6 +780,7 @@ export function EmployeesTab({
         phone: emp.phone,
         shift: emp.shift_name || 'No shift',
         sites: assignedNames.length > 0 ? assignedNames.join(', ') : 'None',
+        wfh: emp.wfh_allowed === 1 ? 'Allowed' : 'No',
         loginStatus: emp.must_change_pin === 1 ? 'Waiting Login' : 'PIN Set',
         faceStatus: faceParts.join(' · '),
         avgQuality:
@@ -768,6 +815,7 @@ export function EmployeesTab({
           'Phone',
           'Shift',
           'Assigned Sites',
+          'WFH',
           'Login Status',
           'Face Status',
           'Avg Quality',
@@ -779,6 +827,7 @@ export function EmployeesTab({
           r.phone,
           r.shift,
           r.sites,
+          r.wfh,
           r.loginStatus,
           r.faceStatus,
           r.avgQuality,
@@ -835,6 +884,7 @@ export function EmployeesTab({
           'Phone',
           'Shift',
           'Assigned Sites',
+          'WFH',
           'Login Status',
           'Face Status',
           'Avg Q',
@@ -846,6 +896,7 @@ export function EmployeesTab({
           r.phone,
           r.shift,
           r.sites,
+          r.wfh,
           r.loginStatus,
           r.faceStatus,
           r.avgQuality,
@@ -959,6 +1010,22 @@ export function EmployeesTab({
                 className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
               >
                 <UserX className="h-3.5 w-3.5" /> Deactivate Selected
+              </button>
+              <button
+                type="button"
+                disabled={bulkWorking}
+                onClick={() => handleBulkWfh(1)}
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                <Home className="h-3.5 w-3.5" /> Enable WFH
+              </button>
+              <button
+                type="button"
+                disabled={bulkWorking}
+                onClick={() => handleBulkWfh(0)}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+              >
+                <Home className="h-3.5 w-3.5" /> Disable WFH
               </button>
               <button
                 type="button"
@@ -1128,6 +1195,18 @@ export function EmployeesTab({
             </div>
           </div>
 
+          <label className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2 text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={form.wfh_allowed === 1}
+              onChange={(e) => setForm({ ...form, wfh_allowed: e.target.checked ? 1 : 0 })}
+            />
+            <Home className="h-3.5 w-3.5 text-indigo-600" />
+            <span>
+              Allow Work From Home (WFH) — skip office geofence checks and capture remote GPS
+            </span>
+          </label>
+
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -1196,6 +1275,11 @@ export function EmployeesTab({
                       {emp.must_change_pin === 1 ? 'Waiting Login' : 'PIN Set'}
                     </span>
                   )}
+                  {emp.wfh_allowed === 1 && (
+                    <span className="inline-flex items-center gap-0.5 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                      <Home className="h-2.5 w-2.5" /> WFH
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -1223,6 +1307,24 @@ export function EmployeesTab({
                   title="Edit employee and assigned sites"
                 >
                   <Pencil className="h-3.5 w-3.5" /> Edit
+                </button>
+                <button
+                  type="button"
+                  disabled={togglingWfhId === emp.id}
+                  onClick={() => handleToggleWfh(emp)}
+                  aria-label={emp.wfh_allowed === 1 ? 'Disable WFH' : 'Enable WFH'}
+                  title={
+                    emp.wfh_allowed === 1
+                      ? 'WFH Enabled — Tap to disable'
+                      : 'WFH Disabled — Tap to enable'
+                  }
+                  className={`inline-flex items-center justify-center rounded-lg p-2 disabled:opacity-50 ${
+                    emp.wfh_allowed === 1
+                      ? 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200'
+                      : 'border border-slate-200 text-slate-400 hover:bg-slate-50 hover:text-indigo-600'
+                  }`}
+                >
+                  <Home className="h-4 w-4" />
                 </button>
                 {onManualPunch && (
                   <button
@@ -1371,6 +1473,11 @@ export function EmployeesTab({
                         >
                           {emp.must_change_pin === 1 ? 'Waiting Login' : 'PIN Set'}
                         </span>
+                        {emp.wfh_allowed === 1 && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                            <Home className="h-2.5 w-2.5" /> WFH
+                          </span>
+                        )}
                       </div>
                     ) : (
                       <span className="text-slate-400">Inactive</span>
@@ -1383,6 +1490,24 @@ export function EmployeesTab({
                         className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2 py-1 font-semibold text-blue-700 hover:bg-blue-100"
                       >
                         <Pencil className="h-3.5 w-3.5" /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={togglingWfhId === emp.id}
+                        onClick={() => handleToggleWfh(emp)}
+                        aria-label={emp.wfh_allowed === 1 ? 'Disable WFH' : 'Enable WFH'}
+                        title={
+                          emp.wfh_allowed === 1
+                            ? 'WFH Enabled — Click to disable'
+                            : 'WFH Disabled — Click to enable'
+                        }
+                        className={`inline-flex items-center justify-center rounded-lg px-2 py-1 disabled:opacity-50 ${
+                          emp.wfh_allowed === 1
+                            ? 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200'
+                            : 'border border-slate-200 text-slate-400 hover:bg-slate-100 hover:text-indigo-600'
+                        }`}
+                      >
+                        <Home className="h-3.5 w-3.5" />
                       </button>
                       {onManualPunch && (
                         <button
@@ -1543,6 +1668,20 @@ export function EmployeesTab({
                 )}
               </div>
             </div>
+
+            <label className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={editForm.wfh_allowed === 1}
+                onChange={(e) =>
+                  setEditForm({ ...editForm, wfh_allowed: e.target.checked ? 1 : 0 })
+                }
+              />
+              <Home className="h-3.5 w-3.5 text-indigo-600" />
+              <span>
+                Allow Work From Home (WFH) — skip office geofence checks and capture remote GPS
+              </span>
+            </label>
 
             <div className="flex justify-end gap-2 pt-2">
               <button

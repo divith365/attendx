@@ -63,6 +63,7 @@ export interface Employee {
   face_count?: number;
   pending_face_count?: number;
   rereg_requested?: number;
+  wfh_allowed?: number;
   avg_face_quality?: number | null;
 }
 

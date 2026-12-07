@@ -75,3 +75,36 @@ export function checkGeofence(
     distance_m: nearestOverall?.distance_m ?? null,
   };
 }
+
+export function isWfhPunchFlags(flags?: string | null): boolean {
+  return (flags ?? '')
+    .split(',')
+    .map((f) => f.trim())
+    .includes('wfh');
+}
+
+export function formatPunchLocationText(punch?: {
+  location_name?: string | null;
+  flags?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+} | null): string {
+  if (!punch) return '—';
+  const isWfh = isWfhPunchFlags(punch.flags);
+  if (punch.location_name) {
+    return isWfh ? `${punch.location_name} (WFH)` : punch.location_name;
+  }
+  if (isWfh) {
+    if (
+      typeof punch.lat === 'number' &&
+      typeof punch.lng === 'number' &&
+      Number.isFinite(punch.lat) &&
+      Number.isFinite(punch.lng)
+    ) {
+      return `WFH (${punch.lat.toFixed(5)}, ${punch.lng.toFixed(5)})`;
+    }
+    return 'WFH';
+  }
+  return '—';
+}
+

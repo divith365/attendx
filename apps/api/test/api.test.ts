@@ -1429,6 +1429,106 @@ describe('Multi-tenant SaaS Attendance API', () => {
     });
     expect(fallbackIconRes.status).toBe(302);
 
+    // 12h-2. Work From Home (WFH) single toggle, bulk WFH, & remote punch GPS capture
+    const remotePunchBlocked = await apiFetch('/api/punch', emp4Jar, {
+      method: 'POST',
+      body: (() => {
+        const fd = new FormData();
+        fd.append('type', 'in');
+        fd.append('lat', '28.6139');
+        fd.append('lng', '77.2090');
+        fd.append('accuracy', '15');
+        fd.append('liveness', 'true');
+        fd.append('descriptor', JSON.stringify(makeDescriptor(0.25)));
+        fd.append('selfie', makeFakeJpeg(), 'remote.jpg');
+        return fd;
+      })(),
+    });
+    expect(remotePunchBlocked.status).toBe(201);
+    const blockedJson = (await remotePunchBlocked.json()) as {
+      punch: { status: string; reason: string | null };
+    };
+    expect(blockedJson.punch.status).toBe('rejected');
+    expect(blockedJson.punch.reason).toBe('outside_fence');
+
+    // Enable WFH for EMP004 (simulating single Home icon toggle)
+    expect(
+      (
+        await apiFetch(`/api/admin/employees/${emp4Id}`, adminAJar, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ wfh_allowed: 1 }),
+        })
+      ).status
+    ).toBe(200);
+
+    const wfhStatus = (await (await apiFetch('/api/me/status', emp4Jar)).json()) as {
+      employee: { wfh_allowed: number };
+    };
+    expect(wfhStatus.employee.wfh_allowed).toBe(1);
+
+    // WFH punch skips fence & accuracy check and still captures exact remote GPS + 'wfh' flag
+    const remotePunchOk = await apiFetch('/api/punch', emp4Jar, {
+      method: 'POST',
+      body: (() => {
+        const fd = new FormData();
+        fd.append('type', 'in');
+        fd.append('lat', '28.6139');
+        fd.append('lng', '77.2090');
+        fd.append('accuracy', '850');
+        fd.append('liveness', 'true');
+        fd.append('descriptor', JSON.stringify(makeDescriptor(0.25)));
+        fd.append('selfie', makeFakeJpeg(), 'remote-wfh.jpg');
+        return fd;
+      })(),
+    });
+    expect(remotePunchOk.status).toBe(201);
+    const remoteOkJson = (await remotePunchOk.json()) as {
+      punch: {
+        status: string;
+        location_id: string | null;
+        lat: number;
+        lng: number;
+        flags: string | null;
+      };
+    };
+    expect(remoteOkJson.punch.status).toBe('accepted');
+    expect(remoteOkJson.punch.location_id).toBeNull();
+    expect(remoteOkJson.punch.lat).toBeCloseTo(28.6139, 4);
+    expect(remoteOkJson.punch.lng).toBeCloseTo(77.209, 4);
+    expect((remoteOkJson.punch.flags ?? '').split(',')).toContain('wfh');
+
+    // Admin report includes WFH coordinates
+    const todayDate = getLocalParts(new Date().toISOString(), 'Asia/Kolkata').dateStr;
+    const wfhReportRes = await apiFetch(
+      `/api/admin/reports?date=${todayDate}`,
+      adminAJar
+    );
+    expect(wfhReportRes.status).toBe(200);
+    const wfhReportJson = (await wfhReportRes.json()) as {
+      sessions: Array<{ in_location: string; flags: string }>;
+    };
+    expect(
+      wfhReportJson.sessions.some(
+        (s) => s.in_location.includes('WFH (28.61390, 77.20900)') && s.flags.includes('wfh')
+      )
+    ).toBe(true);
+
+    // Bulk WFH enable/disable endpoint
+    expect(
+      (
+        await apiFetch('/api/admin/employees/bulk-wfh', adminAJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ employee_ids: [emp4Id], wfh_allowed: 0 }),
+        })
+      ).status
+    ).toBe(200);
+    const afterBulkDisable = (await (await apiFetch('/api/me/status', emp4Jar)).json()) as {
+      employee: { wfh_allowed: number };
+    };
+    expect(afterBulkDisable.employee.wfh_allowed).toBe(0);
+
     // 12i. Single & bulk permanent delete of employees
     const tempDel1 = await apiFetch('/api/admin/employees', adminAJar, {
       method: 'POST',
