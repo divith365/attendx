@@ -566,56 +566,94 @@ export default function EmployeePage() {
       }
 
       if (!faceApiReady) {
-        // Keep high distance score if face-api models failed to load so server routes to pending review
-        const { blob } = await captureCompressedSelfie(video, 640, 0.7);
-        selfieBlob = blob;
-      } else {
-        const retryWindowMs = fastPunch ? FAST_PUNCH_TIMEOUT_MS : 700;
-        const captureDeadline = performance.now() + retryWindowMs;
-        let capturedBlob: Blob | null = null;
-        let capturedTelemetry: PunchFaceTelemetry | null = null;
-        let lastIssue: string | null = null;
+        stopCamera();
+        setStep('idle');
+        setError('Face verification models failed to load. Check network and retry.');
+        return;
+      }
 
-        do {
-          try {
-            const { blob, canvas } = await captureCompressedSelfie(video, 640, 0.7);
-            const t = await extractPunchFaceTelemetry(canvas);
-            const issue = getTelemetryQualityIssue(t, statusData.settings);
-            if (!issue) {
+      const retryWindowMs = fastPunch ? FAST_PUNCH_TIMEOUT_MS : 900;
+      const captureDeadline = performance.now() + retryWindowMs;
+      let capturedBlob: Blob | null = null;
+      let capturedTelemetry: PunchFaceTelemetry | null = null;
+      let capturedScore: number | null = null;
+      let fallbackBlob: Blob | null = null;
+      let fallbackTelemetry: PunchFaceTelemetry | null = null;
+      let fallbackScore = Infinity;
+      let mismatchDeadline: number | null = null;
+      let lastIssue: string | null = null;
+
+      do {
+        try {
+          const { blob, canvas } = await captureCompressedSelfie(video, 640, 0.7);
+          const t = await extractPunchFaceTelemetry(canvas);
+          const issue = getTelemetryQualityIssue(t, statusData.settings);
+          if (!issue) {
+            if (descriptors.length === 0) {
               capturedBlob = blob;
               capturedTelemetry = t;
+              capturedScore = 9.99;
               break;
             }
+            const dist = computeMinFaceDistance(t.descriptor, descriptors);
+            if (dist <= statusData.settings.match_threshold) {
+              capturedBlob = blob;
+              capturedTelemetry = t;
+              capturedScore = dist;
+              break;
+            }
+            if (dist < fallbackScore) {
+              fallbackBlob = blob;
+              fallbackTelemetry = t;
+              fallbackScore = dist;
+            }
+            if (mismatchDeadline === null) {
+              mismatchDeadline = Math.min(captureDeadline, performance.now() + 900);
+            }
+            lastIssue = 'Face did not match. Look straight at the camera.';
+            if (fastPunch) setLiveHint('Face not matched yet — look straight at camera');
+          } else {
             lastIssue = issue;
             if (fastPunch) setLiveHint(issue);
-          } catch (err) {
-            lastIssue =
-              err instanceof Error ? err.message : 'Face not clearly visible. Retry.';
-            if (fastPunch) setLiveHint(lastIssue);
           }
-          if (performance.now() >= captureDeadline || cancelFlowRef.current) break;
-          await new Promise((r) => setTimeout(r, 180));
-        } while (performance.now() < captureDeadline && !cancelFlowRef.current);
-
-        if (cancelFlowRef.current) {
-          setStep('idle');
-          return;
+        } catch (err) {
+          lastIssue =
+            err instanceof Error ? err.message : 'Face not clearly visible. Retry.';
+          if (fastPunch) setLiveHint(lastIssue);
         }
+        const effectiveDeadline =
+          mismatchDeadline !== null ? Math.min(captureDeadline, mismatchDeadline) : captureDeadline;
+        if (performance.now() >= effectiveDeadline || cancelFlowRef.current) break;
+        await new Promise((r) => setTimeout(r, 180));
+      } while (
+        performance.now() <
+          (mismatchDeadline !== null ? Math.min(captureDeadline, mismatchDeadline) : captureDeadline) &&
+        !cancelFlowRef.current
+      );
 
-        if (!capturedBlob || !capturedTelemetry) {
-          stopCamera();
-          setStep('idle');
-          setError(
-            lastIssue ||
-              'Could not capture a clear face photo. Center your face in good light and retry.'
-          );
-          return;
-        }
-
-        selfieBlob = capturedBlob;
-        telemetry = capturedTelemetry;
-        score = computeMinFaceDistance(capturedTelemetry.descriptor, descriptors);
+      if (cancelFlowRef.current) {
+        setStep('idle');
+        return;
       }
+
+      const finalBlob = capturedBlob ?? fallbackBlob;
+      const finalTelemetry = capturedTelemetry ?? fallbackTelemetry;
+      const finalScore =
+        capturedScore ?? (Number.isFinite(fallbackScore) ? fallbackScore : null);
+
+      if (!finalBlob || !finalTelemetry || finalScore === null) {
+        stopCamera();
+        setStep('idle');
+        setError(
+          lastIssue ||
+            'Could not capture a clear face photo. Center your face in good light and retry.'
+        );
+        return;
+      }
+
+      selfieBlob = finalBlob;
+      telemetry = finalTelemetry;
+      score = finalScore;
 
       if (fastPunch) {
         setStep('matching');

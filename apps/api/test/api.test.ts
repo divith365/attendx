@@ -360,7 +360,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(liveFailJson.punch.status).toBe('rejected');
     expect(liveFailJson.punch.reason).toBe('liveness_failed');
 
-    // 10. Punch with face mismatch from a second device -> pending + new_device = 1
+    // 10. Punch with face mismatch from a second device -> strictly rejected + new_device = 1 + no open shift
     const mismatchForm = new FormData();
     mismatchForm.append('type', 'in');
     mismatchForm.append('lat', '19.0761');
@@ -377,25 +377,39 @@ describe('Multi-tenant SaaS Attendance API', () => {
     const mismatchJson = (await mismatchRes.json()) as {
       punch: { id: string; status: string; reason: string; new_device: number };
     };
-    expect(mismatchJson.punch.status).toBe('pending');
+    expect(mismatchJson.punch.status).toBe('rejected');
     expect(mismatchJson.punch.reason).toBe('face_mismatch');
     expect(mismatchJson.punch.new_device).toBe(1);
 
-    // Admin approves pending punch
-    const approveRes = await apiFetch(
-      `/api/admin/punches/${mismatchJson.punch.id}/approve`,
-      adminAJar,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ note: 'Verified lighting difference' }),
-      }
-    );
-    expect(approveRes.status).toBe(200);
+    // Rejected face_mismatch must not open a shift or block retrying Punch IN
+    const statusAfterMismatch = (await (await apiFetch('/api/me/status', empAJar)).json()) as {
+      open_punch: unknown;
+    };
+    expect(statusAfterMismatch.open_punch).toBeNull();
+
+    // Valid retry Punch IN succeeds immediately
+    const validInForm = new FormData();
+    validInForm.append('type', 'in');
+    validInForm.append('lat', '19.0761');
+    validInForm.append('lng', '72.8777');
+    validInForm.append('accuracy', '12');
+    validInForm.append('score', '0.20');
+    validInForm.append('liveness', 'true');
+    validInForm.append('selfie', makeFakeJpeg(), 'selfie.jpg');
+    const validInRes = await apiFetch('/api/punch', empAJar, {
+      method: 'POST',
+      headers: { 'X-Device-Id': 'dev-uuid-2' },
+      body: validInForm,
+    });
+    expect(validInRes.status).toBe(201);
+    const validInJson = (await validInRes.json()) as {
+      punch: { id: string; status: string };
+    };
+    expect(validInJson.punch.status).toBe('accepted');
 
     // 11. Admin edits punch time -> keeps server_time unchanged, marks manual, writes audit log
     const newEffTime = '2026-12-06T04:05:00.000Z';
-    const editRes = await apiFetch(`/api/admin/punches/${mismatchJson.punch.id}`, adminAJar, {
+    const editRes = await apiFetch(`/api/admin/punches/${validInJson.punch.id}`, adminAJar, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ effective_time: newEffTime, reason: 'Corrected network delay' }),
@@ -713,6 +727,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
     const lookalikeJson = (await lookalikeRes.json()) as {
       punch: {
         status: string;
+        id: string;
         reason: string | null;
         flags: string | null;
         best_distance: number | null;
@@ -920,6 +935,55 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(dashJson.last_5_days.length).toBe(5);
     expect(dashJson.monthly_daily.length).toBeGreaterThanOrEqual(28);
     expect(dashJson.monthly_employees.length).toBe(3);
+
+    // Admin approves pending lookalike punch after dashboard pending_review check
+    const approveLookalikeRes = await apiFetch(
+      `/api/admin/punches/${lookalikeJson.punch.id}/approve`,
+      adminAJar,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: 'Verified employee identity' }),
+      }
+    );
+    expect(approveLookalikeRes.status).toBe(200);
+
+    // Fast Punch (liveness_required = 0) with face_mismatch still strictly rejects
+    expect(
+      (
+        await apiFetch('/api/admin/settings', adminAJar, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            match_threshold: 0.5,
+            min_gps_accuracy_m: 50,
+            liveness_required: 0,
+            selfie_retention_days: 90,
+            one_punch_per_day: 0,
+            weekly_off_days: '',
+          }),
+        })
+      ).status
+    ).toBe(200);
+    const fastMismatchForm = new FormData();
+    fastMismatchForm.append('type', 'out');
+    fastMismatchForm.append('lat', '19.0761');
+    fastMismatchForm.append('lng', '72.8777');
+    fastMismatchForm.append('accuracy', '10');
+    fastMismatchForm.append('liveness', 'true');
+    fastMismatchForm.append('descriptor', JSON.stringify(makeDescriptor(0.1))); // EMP002 is at 0.8
+    fastMismatchForm.append('selfie', makeFakeJpeg(), 'fast-mismatch.jpg');
+    const fastMismatchRes = await apiFetch('/api/punch', emp2Jar, {
+      method: 'POST',
+      headers: { 'X-Device-Id': 'emp2-dev-1' },
+      body: fastMismatchForm,
+    });
+    expect(fastMismatchRes.status).toBe(201);
+    const fastMismatchJson = (await fastMismatchRes.json()) as {
+      punch: { status: string; reason: string | null };
+    };
+    expect(fastMismatchJson.punch.status).toBe('rejected');
+    expect(fastMismatchJson.punch.reason).toBe('face_mismatch');
 
     // Configure today's weekday as Weekly Off -> EMP003 is NOT marked absent; OT punch is tagged weekly_off
     const todayWeekday = String(getLocalDayOfWeek(dashJson.today));

@@ -636,7 +636,7 @@ employeeRoutes.post('/punch', async (c) => {
         status = 'pending';
         reason = 'no_registered_faces';
       } else if (effectiveScore === null || effectiveScore > settings.match_threshold) {
-        status = 'pending';
+        status = 'rejected';
         reason = 'face_mismatch';
       } else if (
         settings.lookalike_margin > 0 &&
