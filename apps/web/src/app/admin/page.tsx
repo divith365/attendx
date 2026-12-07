@@ -157,6 +157,8 @@ export default function AdminDashboardPage() {
         {tab === 'dashboard' && (
           <DashboardTab
             timezone={user.timezone}
+            tenantSlug={user.tenant_slug}
+            tenantName={user.tenant_name}
             locations={locations}
             settings={settings}
             onOpenPunches={() => setTab('punches')}
