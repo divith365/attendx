@@ -131,17 +131,28 @@ export default function LoginPage() {
   const tenantIconUrl = resolvedTenant?.logo_url
     ? resolveFileUrl(resolvedTenant.logo_url)
     : null;
+  const isAdminRole = role === 'admin';
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-900">
+    <div
+      className={`flex min-h-screen flex-col transition-colors duration-200 ${
+        isAdminRole
+          ? 'bg-gradient-to-br from-emerald-950 via-teal-900 to-slate-900'
+          : 'bg-gradient-to-br from-sky-50 via-blue-50 to-indigo-100'
+      }`}
+    >
       <div className="flex flex-1 flex-col items-center justify-center px-4 py-10">
       <InstallAppBanner
         className="mb-4 w-full max-w-md"
         appName={resolvedTenant?.app_name}
         iconUrl={tenantIconUrl}
       />
-      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl sm:p-8">
-        <div className="mb-6 text-center">
+      <div
+        className={`w-full max-w-md rounded-2xl border-2 bg-white p-6 shadow-xl sm:p-8 ${
+          isAdminRole ? 'border-emerald-400/70' : 'border-blue-200'
+        }`}
+      >
+        <div className="mb-5 text-center">
           {tenantIconUrl ? (
             <img
               src={tenantIconUrl}
@@ -149,51 +160,75 @@ export default function LoginPage() {
               className="mx-auto mb-3 h-14 w-14 rounded-xl border border-slate-200 bg-white object-contain p-1 shadow-sm"
             />
           ) : (
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600 text-white">
-              <ShieldCheck className="h-7 w-7" />
+            <div
+              className={`mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl text-white ${
+                isAdminRole ? 'bg-emerald-700' : 'bg-blue-600'
+              }`}
+            >
+              {isAdminRole ? (
+                <ShieldCheck className="h-7 w-7" />
+              ) : (
+                <UserCheck className="h-7 w-7" />
+              )}
             </div>
           )}
           <h1 className="text-xl font-bold text-slate-900">
-            {resolvedTenant ? displayOrgTitle : 'Attendx'}
+            {resolvedTenant ? displayOrgTitle : 'AttendX'}
           </h1>
           {resolvedTenant && (
-            <p className="mt-0.5 text-xs font-medium text-slate-400">Attendx</p>
+            <p className="mt-0.5 text-xs font-medium text-slate-400">AttendX</p>
           )}
-          {hideSlugInput && role === 'admin' && (
-            <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-blue-50 px-3 py-0.5 text-xs font-semibold text-blue-700">
-              <ShieldCheck className="h-3.5 w-3.5" /> Admin Sign In
-            </span>
-          )}
+          <span
+            className={`mt-2 inline-flex items-center gap-1 rounded-full px-3 py-0.5 text-xs font-semibold ${
+              isAdminRole
+                ? 'bg-emerald-100 text-emerald-800'
+                : 'bg-blue-50 text-blue-700'
+            }`}
+          >
+            {isAdminRole ? (
+              <>
+                <ShieldCheck className="h-3.5 w-3.5" /> Tenant Admin Login
+              </>
+            ) : (
+              <>
+                <UserCheck className="h-3.5 w-3.5" /> Employee Attendance Login
+              </>
+            )}
+          </span>
         </div>
 
-        {!hideSlugInput && (
-          <div className="mb-5 grid grid-cols-2 rounded-xl bg-slate-100 p-1">
-            <button
-              type="button"
-              onClick={() => setRole('employee')}
-              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-medium transition ${
-                role === 'employee'
-                  ? 'bg-white text-blue-600 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <UserCheck className="h-4 w-4" />
-              Employee
-            </button>
-            <button
-              type="button"
-              onClick={() => setRole('admin')}
-              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-medium transition ${
-                role === 'admin'
-                  ? 'bg-white text-blue-600 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ShieldCheck className="h-4 w-4" />
-              Tenant Admin
-            </button>
-          </div>
-        )}
+        <div className="mb-5 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setRole('employee');
+              setError(null);
+            }}
+            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-semibold transition ${
+              !isAdminRole
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <UserCheck className="h-4 w-4" />
+            Employee
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRole('admin');
+              setError(null);
+            }}
+            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-semibold transition ${
+              isAdminRole
+                ? 'bg-emerald-700 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ShieldCheck className="h-4 w-4" />
+            Tenant Admin
+          </button>
+        </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {!hideSlugInput && (
@@ -210,7 +245,11 @@ export default function LoginPage() {
                   onChange={(e) => setTenantSlug(e.target.value.toLowerCase())}
                   onBlur={() => resolveTenant(tenantSlug)}
                   placeholder="e.g. acme-corp"
-                  className="w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                  className={`w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:ring-2 ${
+                    isAdminRole
+                      ? 'focus:border-emerald-600 focus:ring-emerald-100'
+                      : 'focus:border-blue-500 focus:ring-blue-100'
+                  }`}
                 />
               </div>
               {resolvedTenant && (
@@ -233,7 +272,11 @@ export default function LoginPage() {
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="10-digit mobile number"
-                className="w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                className={`w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:ring-2 ${
+                  isAdminRole
+                    ? 'focus:border-emerald-600 focus:ring-emerald-100'
+                    : 'focus:border-blue-500 focus:ring-blue-100'
+                }`}
               />
             </div>
           </div>
@@ -259,33 +302,30 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-xl bg-blue-600 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60"
+            className={`w-full rounded-xl py-2.5 text-sm font-semibold text-white transition disabled:opacity-60 ${
+              isAdminRole
+                ? 'bg-emerald-700 hover:bg-emerald-800'
+                : 'bg-blue-600 hover:bg-blue-700'
+            }`}
           >
-            {submitting ? 'Signing in...' : 'Sign In'}
+            {submitting
+              ? 'Signing in...'
+              : isAdminRole
+                ? 'Sign In as Tenant Admin'
+                : 'Sign In as Employee'}
           </button>
         </form>
 
-        <div className="mt-6 border-t border-slate-100 pt-4 text-center">
-          {hideSlugInput ? (
-            <button
-              type="button"
-              onClick={() => {
-                setRole((prev) => (prev === 'employee' ? 'admin' : 'employee'));
-                setError(null);
-              }}
-              className="text-xs font-semibold text-slate-500 hover:text-blue-600"
-            >
-              {role === 'employee' ? 'Admin Login →' : '← Employee Login'}
-            </button>
-          ) : (
+        {!hideSlugInput && (
+          <div className="mt-6 border-t border-slate-100 pt-4 text-center">
             <Link
               href="/superadmin/login"
-              className="text-xs font-medium text-slate-500 hover:text-blue-600"
+              className="text-xs font-medium text-slate-500 hover:text-purple-700"
             >
               Platform Superadmin Portal &rarr;
             </Link>
-          )}
-        </div>
+          </div>
+        )}
       </div>
       <div className="mt-5">
         <TrustWorkLogoButton align="center" />

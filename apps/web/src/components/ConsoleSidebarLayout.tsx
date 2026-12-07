@@ -41,11 +41,14 @@ export function ConsoleSidebarLayout({
 
   const activeItem = navItems.find((n) => n.id === activeId);
   const isSuper = theme === 'superadmin';
-  const sidebarBg = isSuper ? 'bg-slate-950' : 'bg-slate-900';
+  const sidebarBg = isSuper ? 'bg-slate-950' : 'bg-emerald-950';
+  const sidebarBorder = isSuper ? 'border-slate-800' : 'border-emerald-900';
   const activeClass = isSuper
-    ? 'bg-indigo-600 text-white shadow-sm'
-    : 'bg-blue-600 text-white shadow-sm';
-  const hoverClass = 'text-slate-300 hover:bg-slate-800 hover:text-white';
+    ? 'bg-purple-600 text-white shadow-sm'
+    : 'bg-emerald-600 text-white shadow-sm';
+  const hoverClass = isSuper
+    ? 'text-slate-300 hover:bg-slate-800 hover:text-white'
+    : 'text-emerald-100/80 hover:bg-emerald-900/70 hover:text-white';
 
   const handleSelectItem = (id: string) => {
     onSelect(id);
@@ -54,7 +57,7 @@ export function ConsoleSidebarLayout({
 
   const renderSidebarContent = (collapsed: boolean, isMobile: boolean) => (
     <div className={`flex h-full flex-col ${sidebarBg} text-white`}>
-      <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-3 py-3.5">
+      <div className={`flex items-center justify-between gap-2 border-b ${sidebarBorder} px-3 py-3.5`}>
         {(!collapsed || isMobile) && (
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="shrink-0">{brandIcon}</div>

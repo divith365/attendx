@@ -33,15 +33,18 @@ export default function SuperadminLoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-950">
+    <div className="flex min-h-screen flex-col bg-gradient-to-br from-slate-950 via-indigo-950 to-purple-950">
       <div className="flex flex-1 flex-col items-center justify-center px-4 py-10">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 text-slate-100 shadow-2xl sm:p-8">
+      <div className="w-full max-w-md rounded-2xl border-2 border-purple-500/40 bg-slate-900/95 p-6 text-slate-100 shadow-2xl sm:p-8">
         <div className="mb-6 text-center">
-          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-600 text-white">
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-purple-600 text-white shadow-md">
             <ShieldAlert className="h-7 w-7" />
           </div>
           <h1 className="text-xl font-bold">AttendX Superadmin</h1>
-          <p className="mt-1 text-sm text-slate-400">
+          <span className="mt-1.5 inline-block rounded-full border border-purple-400/30 bg-purple-500/20 px-3 py-0.5 text-[11px] font-semibold text-purple-200">
+            Platform Superadmin Portal
+          </span>
+          <p className="mt-1.5 text-sm text-slate-400">
             Manage SaaS tenants, admins, and platform status
           </p>
         </div>
@@ -59,7 +62,7 @@ export default function SuperadminLoginPage() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="support@trustwork.co.in"
-                className="w-full rounded-xl border border-slate-700 bg-slate-800 py-2.5 pl-9 pr-3 text-sm text-white outline-none focus:border-indigo-500"
+                className="w-full rounded-xl border border-slate-700 bg-slate-800 py-2.5 pl-9 pr-3 text-sm text-white outline-none focus:border-purple-500"
               />
             </div>
           </div>
@@ -74,7 +77,7 @@ export default function SuperadminLoginPage() {
               allowNonNumeric
               placeholder="Password"
               leftIcon={<Lock className="h-4 w-4 text-slate-500" />}
-              inputClassName="w-full rounded-xl border border-slate-700 bg-slate-800 py-2.5 px-3 text-sm text-white outline-none focus:border-indigo-500"
+              inputClassName="w-full rounded-xl border border-slate-700 bg-slate-800 py-2.5 px-3 text-sm text-white outline-none focus:border-purple-500"
             />
           </div>
 
@@ -87,7 +90,7 @@ export default function SuperadminLoginPage() {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-60"
+            className="w-full rounded-xl bg-purple-600 py-2.5 text-sm font-semibold text-white hover:bg-purple-500 disabled:opacity-60"
           >
             {submitting ? 'Signing in...' : 'Sign In as Superadmin'}
           </button>
