@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Clock,
+  FileSpreadsheet,
+  FileText,
   KeyRound,
   Pencil,
   Plus,
@@ -14,6 +16,7 @@ import {
   UserX,
 } from 'lucide-react';
 import {
+  formatDateTimeDDMMYYYY12Hr,
   formatDisplayDateTime,
   MIN_REGISTRATION_QUALITY_SCORE,
   type DeviceRecord,
@@ -24,7 +27,14 @@ import {
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
 import { FaceGuideAvatar } from '@/components/FaceGuideAvatar';
 import { PinInput } from '@/components/PinInput';
+import { TRUSTWORK_BRAND } from '@/components/TrustWorkBrandBar';
 import { getQualityBadge, REGISTRATION_POSE_STEPS } from '@/lib/face-quality-ui';
+import {
+  addCompanyPdfHeader,
+  addTrustWorkPdfFooter,
+  loadTenantLogoForPdf,
+  loadTrustWorkLogoDataUrl,
+} from '@/lib/pdf-branding';
 import {
   checkLiveRegistrationQuality,
   extractVerifiedRegistrationFace,
@@ -77,6 +87,10 @@ export function EmployeesTab({
   shifts,
   locations,
   timezone,
+  tenantName = 'Organization',
+  tenantAddress,
+  tenantGst,
+  tenantLogoUrl,
   onReload,
   onManualPunch,
 }: {
@@ -86,6 +100,10 @@ export function EmployeesTab({
   shifts: Shift[];
   locations: Location[];
   timezone: string;
+  tenantName?: string;
+  tenantAddress?: string | null;
+  tenantGst?: string | null;
+  tenantLogoUrl?: string | null;
   onReload: () => Promise<void>;
   onManualPunch?: (employeeId: string) => void;
 }) {
@@ -94,6 +112,7 @@ export function EmployeesTab({
   const [onboardingFilter, setOnboardingFilter] = useState<EmployeeOnboardingFilter>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkWorking, setBulkWorking] = useState(false);
+  const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
   const [form, setForm] = useState({
     emp_code: '',
     name: '',
@@ -138,9 +157,11 @@ export function EmployeesTab({
   const [deviceEmp, setDeviceEmp] = useState<Employee | null>(null);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
 
-  // Type DELETE confirmation modal for employee deactivation/face-deletion
-  const [deleteTarget, setDeleteTarget] = useState<
-    { mode: 'single'; emp: Employee } | { mode: 'bulk'; ids: string[] } | null
+  // Confirmation modal for single/bulk deactivate (Yes/Cancel) and permanent delete (type DELETE)
+  const [confirmAction, setConfirmAction] = useState<
+    | { kind: 'deactivate' | 'delete'; mode: 'single'; emp: Employee }
+    | { kind: 'deactivate' | 'delete'; mode: 'bulk'; ids: string[] }
+    | null
   >(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletingTarget, setDeletingTarget] = useState(false);
@@ -532,30 +553,60 @@ export function EmployeesTab({
   const handleDeactivate = (emp: Employee) => {
     setError(null);
     setDeleteConfirmText('');
-    setDeleteTarget({ mode: 'single', emp });
+    setConfirmAction({ kind: 'deactivate', mode: 'single', emp });
   };
 
-  const confirmDeleteEmployees = async (e: React.FormEvent) => {
+  const handlePermanentDelete = (emp: Employee) => {
+    setError(null);
+    setDeleteConfirmText('');
+    setConfirmAction({ kind: 'delete', mode: 'single', emp });
+  };
+
+  const submitConfirmAction = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!deleteTarget || deleteConfirmText.trim() !== 'DELETE') return;
+    if (!confirmAction) return;
+    if (confirmAction.kind === 'delete' && deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
+      return;
+    }
     setDeletingTarget(true);
     setError(null);
     try {
-      if (deleteTarget.mode === 'single') {
-        await apiRequest(`/api/admin/employees/${deleteTarget.emp.id}`, { method: 'DELETE' });
-        setSelectedIds((prev) => prev.filter((id) => id !== deleteTarget.emp.id));
+      if (confirmAction.kind === 'deactivate') {
+        if (confirmAction.mode === 'single') {
+          await apiRequest(`/api/admin/employees/${confirmAction.emp.id}`, {
+            method: 'DELETE',
+          });
+          setSelectedIds((prev) => prev.filter((id) => id !== confirmAction.emp.id));
+        } else {
+          await apiRequest('/api/admin/employees/bulk-status', {
+            method: 'POST',
+            body: JSON.stringify({ employee_ids: confirmAction.ids, active: 0 }),
+          });
+          setSelectedIds([]);
+        }
       } else {
-        await apiRequest('/api/admin/employees/bulk-status', {
-          method: 'POST',
-          body: JSON.stringify({ employee_ids: deleteTarget.ids, active: 0 }),
-        });
-        setSelectedIds([]);
+        if (confirmAction.mode === 'single') {
+          await apiRequest(`/api/admin/employees/${confirmAction.emp.id}/permanent`, {
+            method: 'DELETE',
+          });
+          setSelectedIds((prev) => prev.filter((id) => id !== confirmAction.emp.id));
+        } else {
+          await apiRequest('/api/admin/employees/bulk-delete', {
+            method: 'POST',
+            body: JSON.stringify({ employee_ids: confirmAction.ids }),
+          });
+          setSelectedIds([]);
+        }
       }
-      setDeleteTarget(null);
+      setConfirmAction(null);
       setDeleteConfirmText('');
       await onReload();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to deactivate employee(s)');
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : `Failed to ${confirmAction.kind === 'delete' ? 'delete' : 'deactivate'} employee(s)`
+      );
     } finally {
       setDeletingTarget(false);
     }
@@ -609,7 +660,7 @@ export function EmployeesTab({
     if (active === 0) {
       setError(null);
       setDeleteConfirmText('');
-      setDeleteTarget({ mode: 'bulk', ids: [...selectedIds] });
+      setConfirmAction({ kind: 'deactivate', mode: 'bulk', ids: [...selectedIds] });
       return;
     }
     setBulkWorking(true);
@@ -626,6 +677,13 @@ export function EmployeesTab({
     } finally {
       setBulkWorking(false);
     }
+  };
+
+  const handleBulkDelete = () => {
+    if (selectedIds.length === 0) return;
+    setError(null);
+    setDeleteConfirmText('');
+    setConfirmAction({ kind: 'delete', mode: 'bulk', ids: [...selectedIds] });
   };
 
   const openDevices = async (emp: Employee) => {
@@ -654,6 +712,155 @@ export function EmployeesTab({
       ? [{ key: 'inactive' as const, label: 'Inactive', count: onboardingCounts.inactive }]
       : []),
   ];
+
+  const activeFilterLabel =
+    filterOptions.find((f) => f.key === onboardingFilter)?.label ?? 'All';
+
+  const buildRosterExportRows = () =>
+    filteredEmployees.map((emp) => {
+      const assignedNames = (emp.location_ids || [])
+        .map((id) => locations.find((l) => l.id === id)?.name)
+        .filter(Boolean);
+      const faceParts = [`${emp.face_count || 0} approved`];
+      if ((emp.pending_face_count || 0) > 0) {
+        faceParts.push(`${emp.pending_face_count} pending`);
+      }
+      if (emp.rereg_requested === 1 || emp.rereg_flag === 1) {
+        faceParts.push('Re-reg requested');
+      }
+      return {
+        empCode: emp.emp_code,
+        name: emp.name,
+        phone: emp.phone,
+        shift: emp.shift_name || 'No shift',
+        sites: assignedNames.length > 0 ? assignedNames.join(', ') : 'None',
+        loginStatus: emp.must_change_pin === 1 ? 'Waiting Login' : 'PIN Set',
+        faceStatus: faceParts.join(' · '),
+        avgQuality:
+          typeof emp.avg_face_quality === 'number' && (emp.face_count || 0) > 0
+            ? `${Math.round(emp.avg_face_quality)}/100`
+            : '—',
+        accountStatus: emp.active === 1 ? 'Active' : 'Inactive',
+      };
+    });
+
+  const handleExportExcel = async () => {
+    setExporting('excel');
+    try {
+      const XLSX = await import('xlsx');
+      const rows = buildRosterExportRows();
+      const generatedAt = formatDateTimeDDMMYYYY12Hr(new Date().toISOString(), timezone);
+      const companyInfo = [
+        tenantAddress || null,
+        tenantGst ? `GSTIN: ${tenantGst}` : null,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+
+      const sheetData: Array<Array<string | number>> = [
+        [tenantName],
+        ...(companyInfo ? [[companyInfo]] : []),
+        [`Employee Roster (${activeFilterLabel})`, `Total: ${rows.length}`, `Generated: ${generatedAt}`],
+        [],
+        [
+          'Emp Code',
+          'Name',
+          'Phone',
+          'Shift',
+          'Assigned Sites',
+          'Login Status',
+          'Face Status',
+          'Avg Quality',
+          'Account Status',
+        ],
+        ...rows.map((r) => [
+          r.empCode,
+          r.name,
+          r.phone,
+          r.shift,
+          r.sites,
+          r.loginStatus,
+          r.faceStatus,
+          r.avgQuality,
+          r.accountStatus,
+        ]),
+        [],
+        [
+          `Powered by TrustWork (${TRUSTWORK_BRAND.website})`,
+          TRUSTWORK_BRAND.email,
+          TRUSTWORK_BRAND.phone,
+          TRUSTWORK_BRAND.confidential,
+        ],
+      ];
+
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.aoa_to_sheet(sheetData);
+      XLSX.utils.book_append_sheet(wb, ws, 'Employees');
+      XLSX.writeFile(wb, `employees-${onboardingFilter}.xlsx`);
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    setExporting('pdf');
+    try {
+      const { jsPDF } = await import('jspdf');
+      const autoTableModule = await import('jspdf-autotable');
+      const autoTable = autoTableModule.default;
+
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+      const [logoDataUrl, tenantLogo] = await Promise.all([
+        loadTrustWorkLogoDataUrl(),
+        loadTenantLogoForPdf(tenantLogoUrl ? resolveFileUrl(tenantLogoUrl) : null),
+      ]);
+      const rows = buildRosterExportRows();
+      const generatedAt = formatDateTimeDDMMYYYY12Hr(new Date().toISOString(), timezone);
+
+      const startY = addCompanyPdfHeader(doc, {
+        companyName: tenantName,
+        reportTitle: `Employee Onboarding & Roster (${activeFilterLabel})`,
+        metaLine: `Total: ${rows.length} | Timezone: ${timezone} | Generated: ${generatedAt}`,
+        address: tenantAddress,
+        gstNumber: tenantGst,
+        tenantLogo,
+      });
+
+      autoTable(doc, {
+        startY,
+        margin: { top: 36, bottom: 52 },
+        head: [[
+          'Code',
+          'Employee Name',
+          'Phone',
+          'Shift',
+          'Assigned Sites',
+          'Login Status',
+          'Face Status',
+          'Avg Q',
+          'Account',
+        ]],
+        body: rows.map((r) => [
+          r.empCode,
+          r.name,
+          r.phone,
+          r.shift,
+          r.sites,
+          r.loginStatus,
+          r.faceStatus,
+          r.avgQuality,
+          r.accountStatus,
+        ]),
+        styles: { fontSize: 8 },
+        headStyles: { fillColor: [37, 99, 235] },
+      });
+
+      addTrustWorkPdfFooter(doc, logoDataUrl, tenantName);
+      doc.save(`employees-${onboardingFilter}.pdf`);
+    } finally {
+      setExporting(null);
+    }
+  };
 
   const renderFaceBadges = (
     emp: Employee & { shift_name?: string | null; rereg_flag?: number; rereg_reason?: string | null },
@@ -749,9 +956,17 @@ export function EmployeesTab({
                 type="button"
                 disabled={bulkWorking}
                 onClick={() => handleBulkStatus(0)}
-                className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
               >
                 <UserX className="h-3.5 w-3.5" /> Deactivate Selected
+              </button>
+              <button
+                type="button"
+                disabled={bulkWorking}
+                onClick={handleBulkDelete}
+                className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Delete Selected
               </button>
               <button
                 type="button"
@@ -764,12 +979,34 @@ export function EmployeesTab({
           )}
         </div>
 
-        <button
-          onClick={() => setShowAdd((v) => !v)}
-          className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-        >
-          <Plus className="h-4 w-4" /> Register Employee
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={exporting !== null || filteredEmployees.length === 0}
+            onClick={handleExportExcel}
+            className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+            title={`Export ${activeFilterLabel} employees to Excel`}
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            {exporting === 'excel' ? 'Exporting...' : 'Excel'}
+          </button>
+          <button
+            type="button"
+            disabled={exporting !== null || filteredEmployees.length === 0}
+            onClick={handleExportPdf}
+            className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+            title={`Export ${activeFilterLabel} employees to PDF`}
+          >
+            <FileText className="h-4 w-4" />
+            {exporting === 'pdf' ? 'Exporting...' : 'PDF'}
+          </button>
+          <button
+            onClick={() => setShowAdd((v) => !v)}
+            className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" /> Register Employee
+          </button>
+        </div>
       </div>
 
       {employees.length > 0 && (
@@ -1025,7 +1262,7 @@ export function EmployeesTab({
                     onClick={() => handleDeactivate(emp)}
                     aria-label="Deactivate employee"
                     title="Deactivate"
-                    className="inline-flex items-center justify-center rounded-lg bg-red-50 p-2 text-red-700 hover:bg-red-100"
+                    className="inline-flex items-center justify-center rounded-lg bg-amber-50 p-2 text-amber-800 hover:bg-amber-100"
                   >
                     <UserX className="h-4 w-4" />
                   </button>
@@ -1039,6 +1276,14 @@ export function EmployeesTab({
                     <UserCheck className="h-4 w-4" />
                   </button>
                 )}
+                <button
+                  onClick={() => handlePermanentDelete(emp)}
+                  aria-label="Delete employee permanently"
+                  title="Delete permanently"
+                  className="inline-flex items-center justify-center rounded-lg bg-red-50 p-2 text-red-700 hover:bg-red-100"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
               </div>
             </div>
           );
@@ -1168,7 +1413,7 @@ export function EmployeesTab({
                       {emp.active === 1 ? (
                         <button
                           onClick={() => handleDeactivate(emp)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2 py-1 font-medium text-red-700 hover:bg-red-100"
+                          className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-1 font-medium text-amber-800 hover:bg-amber-100"
                         >
                           <UserX className="h-3.5 w-3.5" /> Deactivate
                         </button>
@@ -1180,6 +1425,13 @@ export function EmployeesTab({
                           <UserCheck className="h-3.5 w-3.5" /> Activate
                         </button>
                       )}
+                      <button
+                        onClick={() => handlePermanentDelete(emp)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2 py-1 font-semibold text-red-700 hover:bg-red-100"
+                        title="Permanently delete employee and all history"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Delete
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -1682,22 +1934,27 @@ export function EmployeesTab({
           </form>
         </div>
       )}
-      {deleteTarget && (
+      {confirmAction && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <form
-            onSubmit={confirmDeleteEmployees}
+            onSubmit={submitConfirmAction}
             className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-6 shadow-xl"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-red-700">
-                {deleteTarget.mode === 'single'
-                  ? `Deactivate ${deleteTarget.emp.name}`
-                  : `Deactivate ${deleteTarget.ids.length} Employee(s)`}
+              <h3
+                className={`text-base font-bold ${
+                  confirmAction.kind === 'delete' ? 'text-red-700' : 'text-amber-800'
+                }`}
+              >
+                {confirmAction.kind === 'delete' ? 'Permanently Delete ' : 'Deactivate '}
+                {confirmAction.mode === 'single'
+                  ? confirmAction.emp.name
+                  : `${confirmAction.ids.length} Employee(s)`}
               </h3>
               <button
                 type="button"
                 onClick={() => {
-                  setDeleteTarget(null);
+                  setConfirmAction(null);
                   setDeleteConfirmText('');
                 }}
                 className="text-xs font-semibold text-slate-500 hover:text-slate-900"
@@ -1706,28 +1963,34 @@ export function EmployeesTab({
               </button>
             </div>
             <p className="text-xs text-slate-600">
-              {deleteTarget.mode === 'single'
-                ? `This will deactivate ${deleteTarget.emp.name} (${deleteTarget.emp.emp_code}) and permanently delete their registered face photos.`
-                : `This will deactivate ${deleteTarget.ids.length} selected employee(s) and permanently delete their registered face photos.`}
+              {confirmAction.kind === 'deactivate'
+                ? confirmAction.mode === 'single'
+                  ? `Temporarily disable ${confirmAction.emp.name} (${confirmAction.emp.emp_code}) and clear their stored face photos? Attendance history stays intact and you can Activate again anytime.`
+                  : `Temporarily disable ${confirmAction.ids.length} selected employee(s) and clear their stored face photos? Attendance history stays intact and you can Activate again anytime.`
+                : confirmAction.mode === 'single'
+                  ? `This permanently deletes ${confirmAction.emp.name} (${confirmAction.emp.emp_code}) along with their profile, face photos, devices, and all punch history. This cannot be undone.`
+                  : `This permanently deletes ${confirmAction.ids.length} selected employee(s) along with their profiles, face photos, devices, and all punch history. This cannot be undone.`}
             </p>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Type <span className="font-mono font-bold text-red-600">DELETE</span> to confirm
-              </label>
-              <input
-                type="text"
-                autoFocus
-                value={deleteConfirmText}
-                onChange={(e) => setDeleteConfirmText(e.target.value.toUpperCase())}
-                placeholder="DELETE"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm uppercase outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
-              />
-            </div>
+            {confirmAction.kind === 'delete' && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Type <span className="font-mono font-bold text-red-600">DELETE</span> to confirm
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value.toUpperCase())}
+                  placeholder="DELETE"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm uppercase outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
+                />
+              </div>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
-                  setDeleteTarget(null);
+                  setConfirmAction(null);
                   setDeleteConfirmText('');
                 }}
                 className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-600"
@@ -1736,10 +1999,23 @@ export function EmployeesTab({
               </button>
               <button
                 type="submit"
-                disabled={deletingTarget || deleteConfirmText.trim() !== 'DELETE'}
-                className="rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                disabled={
+                  deletingTarget ||
+                  (confirmAction.kind === 'delete' && deleteConfirmText.trim().toUpperCase() !== 'DELETE')
+                }
+                className={`rounded-xl px-4 py-2 text-xs font-semibold text-white disabled:opacity-50 ${
+                  confirmAction.kind === 'delete'
+                    ? 'bg-red-600 hover:bg-red-700'
+                    : 'bg-amber-600 hover:bg-amber-700'
+                }`}
               >
-                {deletingTarget ? 'Deactivating...' : 'Confirm Deactivate'}
+                {deletingTarget
+                  ? confirmAction.kind === 'delete'
+                    ? 'Deleting...'
+                    : 'Deactivating...'
+                  : confirmAction.kind === 'delete'
+                    ? 'Delete Permanently'
+                    : 'Yes, Deactivate'}
               </button>
             </div>
           </form>

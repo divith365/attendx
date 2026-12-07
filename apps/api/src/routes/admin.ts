@@ -389,6 +389,113 @@ adminRoutes.patch('/employees/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+async function permanentlyDeleteEmployees(
+  db: D1Database,
+  bucket: R2Bucket,
+  tenantId: string,
+  employeeIds: string[]
+): Promise<Array<{ id: string; emp_code: string; name: string }>> {
+  if (employeeIds.length === 0) return [];
+  const placeholders = employeeIds.map(() => '?').join(', ');
+
+  const existingRes = await db
+    .prepare(
+      `SELECT id, emp_code, name FROM employees WHERE tenant_id = ? AND id IN (${placeholders})`
+    )
+    .bind(tenantId, ...employeeIds)
+    .all<{ id: string; emp_code: string; name: string }>();
+
+  const targetIds = existingRes.results.map((r) => r.id);
+  if (targetIds.length === 0) return [];
+  const idPlaceholders = targetIds.map(() => '?').join(', ');
+
+  const [faceKeys, selfieKeys] = await Promise.all([
+    db
+      .prepare(
+        `SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id IN (${idPlaceholders})`
+      )
+      .bind(tenantId, ...targetIds)
+      .all<{ photo_r2_key: string }>(),
+    db
+      .prepare(
+        `SELECT selfie_r2_key FROM punches WHERE tenant_id = ? AND employee_id IN (${idPlaceholders}) AND selfie_r2_key IS NOT NULL`
+      )
+      .bind(tenantId, ...targetIds)
+      .all<{ selfie_r2_key: string }>(),
+  ]);
+
+  const r2Keys: string[] = [];
+  for (const r of faceKeys.results) {
+    if (r.photo_r2_key) r2Keys.push(r.photo_r2_key);
+  }
+  for (const r of selfieKeys.results) {
+    if (r.selfie_r2_key) r2Keys.push(r.selfie_r2_key);
+  }
+  if (r2Keys.length > 0) {
+    await Promise.allSettled(r2Keys.map((k) => bucket.delete(k)));
+  }
+
+  await db.batch([
+    db
+      .prepare(
+        `DELETE FROM employee_face_health WHERE tenant_id = ? AND employee_id IN (${idPlaceholders})`
+      )
+      .bind(tenantId, ...targetIds),
+    db
+      .prepare(
+        `DELETE FROM employee_locations WHERE tenant_id = ? AND employee_id IN (${idPlaceholders})`
+      )
+      .bind(tenantId, ...targetIds),
+    db
+      .prepare(
+        `DELETE FROM employee_faces WHERE tenant_id = ? AND employee_id IN (${idPlaceholders})`
+      )
+      .bind(tenantId, ...targetIds),
+    db
+      .prepare(
+        `DELETE FROM devices WHERE tenant_id = ? AND employee_id IN (${idPlaceholders})`
+      )
+      .bind(tenantId, ...targetIds),
+    db
+      .prepare(
+        `DELETE FROM punches WHERE tenant_id = ? AND employee_id IN (${idPlaceholders})`
+      )
+      .bind(tenantId, ...targetIds),
+    db
+      .prepare(
+        `DELETE FROM audit_log WHERE tenant_id = ? AND employee_id IN (${idPlaceholders})`
+      )
+      .bind(tenantId, ...targetIds),
+    db
+      .prepare(`DELETE FROM employees WHERE tenant_id = ? AND id IN (${idPlaceholders})`)
+      .bind(tenantId, ...targetIds),
+  ]);
+
+  return existingRes.results;
+}
+
+adminRoutes.delete('/employees/:id/permanent', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const empId = c.req.param('id');
+
+  const deleted = await permanentlyDeleteEmployees(c.env.DB, c.env.SELFIE_BUCKET, tenantId, [empId]);
+  if (deleted.length === 0) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'permanent_delete_employee',
+    oldValue: deleted[0],
+    reason: `Admin permanently deleted ${deleted[0].name} (${deleted[0].emp_code})`,
+  });
+
+  return c.json({ ok: true, count: 1 });
+});
+
 adminRoutes.delete('/employees/:id', async (c) => {
   const session = c.get('session');
   const tenantId = session.tenant_id!;
@@ -437,6 +544,38 @@ adminRoutes.delete('/employees/:id', async (c) => {
 const bulkStatusSchema = z.object({
   employee_ids: z.array(z.string().uuid()).min(1).max(200),
   active: z.number().int().min(0).max(1),
+});
+
+const bulkDeleteSchema = z.object({
+  employee_ids: z.array(z.string().uuid()).min(1).max(200),
+});
+
+adminRoutes.post('/employees/bulk-delete', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = bulkDeleteSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid bulk delete payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const deleted = await permanentlyDeleteEmployees(
+    c.env.DB,
+    c.env.SELFIE_BUCKET,
+    tenantId,
+    parsed.data.employee_ids
+  );
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'bulk_permanent_delete_employees',
+    oldValue: { employees: deleted },
+    reason: `Admin permanently deleted ${deleted.length} employee(s)`,
+  });
+
+  return c.json({ ok: true, count: deleted.length });
 });
 
 adminRoutes.post('/employees/bulk-status', async (c) => {

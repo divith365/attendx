@@ -196,6 +196,10 @@ export default function AdminDashboardPage() {
             shifts={shifts}
             locations={locations}
             timezone={user.timezone}
+            tenantName={user.tenant_name || 'Organization'}
+            tenantAddress={user.tenant_address}
+            tenantGst={user.tenant_gst}
+            tenantLogoUrl={user.tenant_logo_url}
             onReload={loadWorkspace}
             onManualPunch={(empId) => {
               setPreselectManualEmpId(empId);

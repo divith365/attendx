@@ -1429,6 +1429,45 @@ describe('Multi-tenant SaaS Attendance API', () => {
     });
     expect(fallbackIconRes.status).toBe(302);
 
+    // 12i. Single & bulk permanent delete of employees
+    const tempDel1 = await apiFetch('/api/admin/employees', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emp_code: 'DEL001',
+        name: 'Temp Delete One',
+        phone: '9876543901',
+        pin: '123456',
+      }),
+    });
+    const tempDel2 = await apiFetch('/api/admin/employees', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emp_code: 'DEL002',
+        name: 'Temp Delete Two',
+        phone: '9876543902',
+        pin: '123456',
+      }),
+    });
+    const del1Id = ((await tempDel1.json()) as { id: string }).id;
+    const del2Id = ((await tempDel2.json()) as { id: string }).id;
+
+    expect(
+      (await apiFetch(`/api/admin/employees/${del1Id}/permanent`, adminAJar, { method: 'DELETE' }))
+        .status
+    ).toBe(200);
+    expect((await apiFetch(`/api/admin/employees/${del1Id}`, adminAJar)).status).toBe(404);
+
+    const empBulkDelRes = await apiFetch('/api/admin/employees/bulk-delete', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ employee_ids: [del2Id, emp4Id] }),
+    });
+    expect(empBulkDelRes.status).toBe(200);
+    expect(((await empBulkDelRes.json()) as { count: number }).count).toBe(2);
+    expect((await apiFetch(`/api/admin/employees/${emp4Id}`, adminAJar)).status).toBe(404);
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',
