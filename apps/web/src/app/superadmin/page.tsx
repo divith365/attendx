@@ -267,8 +267,8 @@ export default function SuperadminDashboard() {
   const handleConfirmDeleteTenant = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deleteTenantTarget) return;
-    if (deleteSlugConfirm.trim().toLowerCase() !== deleteTenantTarget.slug.toLowerCase()) {
-      setError(`Type "${deleteTenantTarget.slug}" to confirm permanent deletion.`);
+    if (deleteSlugConfirm.trim().toUpperCase() !== 'DELETE') {
+      setError('Type DELETE to confirm permanent deletion.');
       return;
     }
     setError(null);
@@ -1158,16 +1158,15 @@ export default function SuperadminDashboard() {
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Type <span className="font-mono text-red-700">{deleteTenantTarget.slug}</span> to
-                  confirm
+                  Type <span className="font-mono font-bold text-red-700">DELETE</span> to confirm
                 </label>
                 <input
                   required
                   autoFocus
                   value={deleteSlugConfirm}
-                  onChange={(e) => setDeleteSlugConfirm(e.target.value)}
-                  placeholder={deleteTenantTarget.slug}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-sm"
+                  onChange={(e) => setDeleteSlugConfirm(e.target.value.toUpperCase())}
+                  placeholder="DELETE"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-sm uppercase"
                 />
               </div>
 
@@ -1185,9 +1184,7 @@ export default function SuperadminDashboard() {
                 <button
                   type="submit"
                   disabled={
-                    deletingTenant ||
-                    deleteSlugConfirm.trim().toLowerCase() !==
-                      deleteTenantTarget.slug.toLowerCase()
+                    deletingTenant || deleteSlugConfirm.trim().toUpperCase() !== 'DELETE'
                   }
                   className="rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
                 >

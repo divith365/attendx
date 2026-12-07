@@ -82,9 +82,6 @@ export function InstallAppBanner({
           />
           <div className="min-w-0">
             <p className="truncate font-bold text-slate-900">Install {displayAppName}</p>
-            <p className="truncate text-[11px] text-slate-600">
-              Quick punch access from your home screen
-            </p>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
