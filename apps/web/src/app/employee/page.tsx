@@ -7,6 +7,7 @@ import {
   Clock,
   History,
   Home,
+  Hourglass,
   LogOut,
   MapPin,
   RefreshCw,
@@ -951,23 +952,9 @@ export default function EmployeePage() {
                   if (approvedCount === 0) {
                     if (pendingCount > 0) {
                       return (
-                        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 space-y-2">
-                          <p className="font-bold">
-                            Waiting for Admin Approval ({pendingCount} photos submitted)
-                          </p>
-                          <p>
-                            Your self-registered face photos are pending Admin review. Punch In and
-                            Punch Out will unlock as soon as your Admin approves them.
-                          </p>
-                          {allowSelfReg && (
-                            <button
-                              type="button"
-                              onClick={() => setSelfRegOpen(true)}
-                              className="rounded-xl border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
-                            >
-                              Retake Photos
-                            </button>
-                          )}
+                        <div className="flex items-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
+                          <Hourglass className="h-4 w-4 shrink-0 text-amber-600" />
+                          <span>Waiting for Approval</span>
                         </div>
                       );
                     }
@@ -976,7 +963,7 @@ export default function EmployeePage() {
                         <div className="rounded-2xl border border-blue-200 bg-blue-50 p-4 text-xs text-blue-900 space-y-2.5">
                           <p className="font-bold">Face Registration Required</p>
                           <p>
-                            Complete a quick liveness check and capture 3–5 clear photos to activate
+                            Complete a quick liveness check and capture 5 clear photos to activate
                             attendance punching.
                           </p>
                           <button
@@ -1000,13 +987,17 @@ export default function EmployeePage() {
                   }
 
                   if (reregReq) {
+                    if (pendingCount > 0) {
+                      return (
+                        <div className="flex items-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
+                          <Hourglass className="h-4 w-4 shrink-0 text-amber-600" />
+                          <span>Waiting for Approval</span>
+                        </div>
+                      );
+                    }
                     return (
                       <div className="rounded-2xl border border-purple-200 bg-purple-50 p-4 text-xs text-purple-900 space-y-2">
-                        <p className="font-bold">
-                          {pendingCount > 0
-                            ? `Updated Photos Submitted (${pendingCount}) — Awaiting Approval`
-                            : 'Face Photo Update Requested by Admin'}
-                        </p>
+                        <p className="font-bold">Face Photo Update Requested by Admin</p>
                         <p>
                           Your daily Punch In / Punch Out continues to work normally while your new
                           photos are submitted and approved.
@@ -1017,7 +1008,7 @@ export default function EmployeePage() {
                             onClick={() => setSelfRegOpen(true)}
                             className="rounded-xl bg-purple-600 px-3 py-1.5 font-semibold text-white hover:bg-purple-700"
                           >
-                            {pendingCount > 0 ? 'Retake Photos' : 'Update Face Photos'}
+                            Update Face Photos
                           </button>
                         )}
                       </div>
