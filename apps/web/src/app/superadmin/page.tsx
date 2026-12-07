@@ -4,12 +4,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Building2,
+  FileSearch,
   KeyRound,
   LayoutDashboard,
-  LogOut,
   Pencil,
   Plus,
   RefreshCw,
+  ScanFace,
   Shield,
   Trash2,
   Users,
@@ -23,6 +24,7 @@ import {
   type TenantAdmin,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl, setSuperadminTenantScope } from '@/lib/api';
+import { ConsoleSidebarLayout } from '@/components/ConsoleSidebarLayout';
 import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { FaceHealthTab } from '@/components/superadmin/FaceHealthTab';
@@ -352,30 +354,25 @@ export default function SuperadminDashboard() {
     );
   }
 
-  return (
-    <div className="min-h-screen bg-slate-100">
-      <header className="bg-slate-950 text-white shadow">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
-          <div className="flex items-center gap-3">
-            <Shield className="h-6 w-6 text-indigo-400" />
-            <div>
-              <h1 className="text-base font-bold">AttendX SaaS Control Plane</h1>
-              <p className="text-xs text-slate-400">{user.name}</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <TrustWorkLogoButton align="right" />
-            <button
-              onClick={logout}
-              className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-            >
-              <LogOut className="h-4 w-4" /> Logout
-            </button>
-          </div>
-        </div>
-      </header>
+  const saNavItems = [
+    { id: 'tenants', label: 'Tenants', icon: <Building2 className="h-4 w-4" /> },
+    { id: 'audit', label: 'Platform Audit Log', icon: <FileSearch className="h-4 w-4" /> },
+    { id: 'face', label: 'Face Quality & Tuning', icon: <ScanFace className="h-4 w-4" /> },
+  ];
 
-      <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
+  return (
+    <ConsoleSidebarLayout
+      brandTitle="AttendX SaaS"
+      brandSubtitle={user.name}
+      brandIcon={<Shield className="h-6 w-6 text-indigo-400" />}
+      theme="superadmin"
+      navItems={saNavItems}
+      activeId={tab}
+      onSelect={(id) => setTab(id as 'tenants' | 'audit' | 'face')}
+      onLogout={logout}
+      headerRight={<TrustWorkLogoButton align="right" />}
+    >
+      <div className="space-y-6">
         {error && (
           <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             {error}
@@ -407,47 +404,19 @@ export default function SuperadminDashboard() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex gap-2">
+        {tab === 'tenants' && (
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-bold text-slate-800">Tenants ({tenants.length})</h2>
             <button
-              onClick={() => setTab('tenants')}
-              className={`rounded-xl px-4 py-2 text-sm font-semibold ${
-                tab === 'tenants'
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-white text-slate-700 hover:bg-slate-50'
-              }`}
+              onClick={() => setShowCreate((v) => !v)}
+              title="Create Tenant"
+              aria-label="Create Tenant"
+              className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
             >
-              Tenants
-            </button>
-            <button
-              onClick={() => setTab('audit')}
-              className={`rounded-xl px-4 py-2 text-sm font-semibold ${
-                tab === 'audit'
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              Platform Audit Log
-            </button>
-            <button
-              onClick={() => setTab('face')}
-              className={`rounded-xl px-4 py-2 text-sm font-semibold ${
-                tab === 'face'
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              Face Quality &amp; Tuning
+              <Plus className="h-4 w-4" /> Create Tenant
             </button>
           </div>
-
-          <button
-            onClick={() => setShowCreate((v) => !v)}
-            className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
-          >
-            <Plus className="h-4 w-4" /> Create Tenant
-          </button>
-        </div>
+        )}
 
         {showCreate && (
           <form
@@ -1194,7 +1163,7 @@ export default function SuperadminDashboard() {
             </form>
           </div>
         )}
-      </main>
-    </div>
+      </div>
+    </ConsoleSidebarLayout>
   );
 }

@@ -2,11 +2,14 @@
 
 import { useEffect, useRef, useState } from 'react';
 import {
+  Ban,
   Camera,
+  Check,
   Clock,
   FileSpreadsheet,
   FileText,
   Home,
+  Hourglass,
   KeyRound,
   Pencil,
   Plus,
@@ -970,6 +973,158 @@ export function EmployeesTab({
     </>
   );
 
+  const renderStatusIcons = (emp: Employee) => (
+    <div className="inline-flex flex-wrap items-center gap-1">
+      {emp.active === 1 ? (
+        <span
+          title="Active"
+          aria-label="Active"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-50 text-emerald-700"
+        >
+          <Check className="h-3.5 w-3.5" />
+        </span>
+      ) : (
+        <span
+          title="Inactive"
+          aria-label="Inactive"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-slate-500"
+        >
+          <Ban className="h-3.5 w-3.5" />
+        </span>
+      )}
+      {emp.active === 1 && (
+        <span
+          title={
+            emp.must_change_pin === 1
+              ? 'Waiting Login (temporary PIN not changed yet)'
+              : 'Logged In (PIN Set)'
+          }
+          aria-label={emp.must_change_pin === 1 ? 'Waiting Login' : 'PIN Set'}
+          className={`inline-flex h-6 w-6 items-center justify-center rounded-full ${
+            emp.must_change_pin === 1
+              ? 'bg-amber-50 text-amber-700'
+              : 'bg-sky-50 text-sky-700'
+          }`}
+        >
+          {emp.must_change_pin === 1 ? (
+            <Hourglass className="h-3.5 w-3.5" />
+          ) : (
+            <KeyRound className="h-3.5 w-3.5" />
+          )}
+        </span>
+      )}
+      {emp.wfh_allowed === 1 && (
+        <span
+          title="WFH Allowed"
+          aria-label="WFH Allowed"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-indigo-50 text-indigo-700"
+        >
+          <Home className="h-3.5 w-3.5" />
+        </span>
+      )}
+    </div>
+  );
+
+  const renderActionButtons = (emp: Employee) => (
+    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+      <button
+        type="button"
+        onClick={() => openEditModal(emp)}
+        aria-label="Edit employee and assigned sites"
+        title="Edit employee & assigned sites"
+        className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100"
+      >
+        <Pencil className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        disabled={togglingWfhId === emp.id}
+        onClick={() => handleToggleWfh(emp)}
+        aria-label={emp.wfh_allowed === 1 ? 'Disable WFH' : 'Enable WFH'}
+        title={
+          emp.wfh_allowed === 1
+            ? 'WFH Enabled — Click to disable'
+            : 'WFH Disabled — Click to enable'
+        }
+        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-50 ${
+          emp.wfh_allowed === 1
+            ? 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200'
+            : 'border border-slate-200 text-slate-400 hover:bg-slate-100 hover:text-indigo-600'
+        }`}
+      >
+        <Home className="h-3.5 w-3.5" />
+      </button>
+      {onManualPunch && (
+        <button
+          type="button"
+          onClick={() => onManualPunch(emp.id)}
+          aria-label="Record manual punch"
+          title="Manual Punch"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
+        >
+          <Clock className="h-3.5 w-3.5" />
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => openFaceModal(emp)}
+        aria-label="Manage face photos"
+        title="Faces"
+        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
+      >
+        <Camera className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => openDevices(emp)}
+        aria-label="View registered devices"
+        title="Devices"
+        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
+      >
+        <Smartphone className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => handleResetPin(emp)}
+        aria-label="Reset PIN"
+        title="Reset PIN"
+        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
+      >
+        <KeyRound className="h-3.5 w-3.5" />
+      </button>
+      {emp.active === 1 ? (
+        <button
+          type="button"
+          onClick={() => handleDeactivate(emp)}
+          aria-label="Deactivate employee"
+          title="Deactivate"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100"
+        >
+          <UserX className="h-3.5 w-3.5" />
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => handleActivate(emp)}
+          aria-label="Activate employee"
+          title="Activate"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+        >
+          <UserCheck className="h-3.5 w-3.5" />
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => handlePermanentDelete(emp)}
+        aria-label="Permanently delete employee"
+        title="Delete permanently"
+        className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-red-50 text-red-700 hover:bg-red-100"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+
   return (
     <div className="space-y-4">
       {error && (
@@ -1068,10 +1223,13 @@ export function EmployeesTab({
             {exporting === 'pdf' ? 'Exporting...' : 'PDF'}
           </button>
           <button
+            type="button"
             onClick={() => setShowAdd((v) => !v)}
-            className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+            aria-label="Register Employee"
+            title="Register Employee"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white hover:bg-blue-700"
           >
-            <Plus className="h-4 w-4" /> Register Employee
+            <Plus className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -1254,33 +1412,7 @@ export function EmployeesTab({
                     </p>
                   </div>
                 </label>
-                <div className="flex flex-col items-end gap-1">
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                      emp.active === 1
-                        ? 'bg-emerald-50 text-emerald-700'
-                        : 'bg-slate-100 text-slate-500'
-                    }`}
-                  >
-                    {emp.active === 1 ? 'Active' : 'Inactive'}
-                  </span>
-                  {emp.active === 1 && (
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                        emp.must_change_pin === 1
-                          ? 'bg-amber-50 text-amber-700'
-                          : 'bg-sky-50 text-sky-700'
-                      }`}
-                    >
-                      {emp.must_change_pin === 1 ? 'Waiting Login' : 'PIN Set'}
-                    </span>
-                  )}
-                  {emp.wfh_allowed === 1 && (
-                    <span className="inline-flex items-center gap-0.5 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
-                      <Home className="h-2.5 w-2.5" /> WFH
-                    </span>
-                  )}
-                </div>
+                {renderStatusIcons(emp)}
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1300,92 +1432,8 @@ export function EmployeesTab({
                 {renderFaceBadges(emp, 'faces')}
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
-                <button
-                  onClick={() => openEditModal(emp)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 font-semibold text-blue-700"
-                  title="Edit employee and assigned sites"
-                >
-                  <Pencil className="h-3.5 w-3.5" /> Edit
-                </button>
-                <button
-                  type="button"
-                  disabled={togglingWfhId === emp.id}
-                  onClick={() => handleToggleWfh(emp)}
-                  aria-label={emp.wfh_allowed === 1 ? 'Disable WFH' : 'Enable WFH'}
-                  title={
-                    emp.wfh_allowed === 1
-                      ? 'WFH Enabled — Tap to disable'
-                      : 'WFH Disabled — Tap to enable'
-                  }
-                  className={`inline-flex items-center justify-center rounded-lg p-2 disabled:opacity-50 ${
-                    emp.wfh_allowed === 1
-                      ? 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200'
-                      : 'border border-slate-200 text-slate-400 hover:bg-slate-50 hover:text-indigo-600'
-                  }`}
-                >
-                  <Home className="h-4 w-4" />
-                </button>
-                {onManualPunch && (
-                  <button
-                    onClick={() => onManualPunch(emp.id)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 font-semibold text-slate-700"
-                    title="Record manual punch"
-                  >
-                    <Clock className="h-3.5 w-3.5" /> Punch
-                  </button>
-                )}
-                <button
-                  onClick={() => openFaceModal(emp)}
-                  aria-label="Register face photos"
-                  title="Faces"
-                  className="inline-flex items-center justify-center rounded-lg border border-slate-200 p-2 text-slate-700 hover:bg-slate-50"
-                >
-                  <Camera className="h-4 w-4" />
-                </button>
-                <button
-                  onClick={() => openDevices(emp)}
-                  aria-label="View devices"
-                  title="Devices"
-                  className="inline-flex items-center justify-center rounded-lg border border-slate-200 p-2 text-slate-700 hover:bg-slate-50"
-                >
-                  <Smartphone className="h-4 w-4" />
-                </button>
-                <button
-                  onClick={() => handleResetPin(emp)}
-                  aria-label="Reset PIN"
-                  title="Reset PIN"
-                  className="inline-flex items-center justify-center rounded-lg border border-slate-200 p-2 text-slate-700 hover:bg-slate-50"
-                >
-                  <KeyRound className="h-4 w-4" />
-                </button>
-                {emp.active === 1 ? (
-                  <button
-                    onClick={() => handleDeactivate(emp)}
-                    aria-label="Deactivate employee"
-                    title="Deactivate"
-                    className="inline-flex items-center justify-center rounded-lg bg-amber-50 p-2 text-amber-800 hover:bg-amber-100"
-                  >
-                    <UserX className="h-4 w-4" />
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => handleActivate(emp)}
-                    aria-label="Activate employee"
-                    title="Activate"
-                    className="inline-flex items-center justify-center rounded-lg bg-emerald-50 p-2 text-emerald-700 hover:bg-emerald-100"
-                  >
-                    <UserCheck className="h-4 w-4" />
-                  </button>
-                )}
-                <button
-                  onClick={() => handlePermanentDelete(emp)}
-                  aria-label="Delete employee permanently"
-                  title="Delete permanently"
-                  className="inline-flex items-center justify-center rounded-lg bg-red-50 p-2 text-red-700 hover:bg-red-100"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+              <div className="flex justify-start pt-1 text-xs">
+                {renderActionButtons(emp)}
               </div>
             </div>
           );
@@ -1460,105 +1508,8 @@ export function EmployeesTab({
                       {renderFaceBadges(emp, 'photos')}
                     </div>
                   </td>
-                  <td className="px-4 py-3">
-                    {emp.active === 1 ? (
-                      <div className="flex flex-col items-start gap-1">
-                        <span className="font-semibold text-emerald-700">Active</span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            emp.must_change_pin === 1
-                              ? 'bg-amber-50 text-amber-700'
-                              : 'bg-sky-50 text-sky-700'
-                          }`}
-                        >
-                          {emp.must_change_pin === 1 ? 'Waiting Login' : 'PIN Set'}
-                        </span>
-                        {emp.wfh_allowed === 1 && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
-                            <Home className="h-2.5 w-2.5" /> WFH
-                          </span>
-                        )}
-                      </div>
-                    ) : (
-                      <span className="text-slate-400">Inactive</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="inline-flex flex-wrap justify-end gap-1.5">
-                      <button
-                        onClick={() => openEditModal(emp)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2 py-1 font-semibold text-blue-700 hover:bg-blue-100"
-                      >
-                        <Pencil className="h-3.5 w-3.5" /> Edit
-                      </button>
-                      <button
-                        type="button"
-                        disabled={togglingWfhId === emp.id}
-                        onClick={() => handleToggleWfh(emp)}
-                        aria-label={emp.wfh_allowed === 1 ? 'Disable WFH' : 'Enable WFH'}
-                        title={
-                          emp.wfh_allowed === 1
-                            ? 'WFH Enabled — Click to disable'
-                            : 'WFH Disabled — Click to enable'
-                        }
-                        className={`inline-flex items-center justify-center rounded-lg px-2 py-1 disabled:opacity-50 ${
-                          emp.wfh_allowed === 1
-                            ? 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200'
-                            : 'border border-slate-200 text-slate-400 hover:bg-slate-100 hover:text-indigo-600'
-                        }`}
-                      >
-                        <Home className="h-3.5 w-3.5" />
-                      </button>
-                      {onManualPunch && (
-                        <button
-                          onClick={() => onManualPunch(emp.id)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
-                        >
-                          <Clock className="h-3.5 w-3.5" /> Manual Punch
-                        </button>
-                      )}
-                      <button
-                        onClick={() => openFaceModal(emp)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
-                      >
-                        <Camera className="h-3.5 w-3.5" /> Faces
-                      </button>
-                      <button
-                        onClick={() => openDevices(emp)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
-                      >
-                        <Smartphone className="h-3.5 w-3.5" /> Devices
-                      </button>
-                      <button
-                        onClick={() => handleResetPin(emp)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
-                      >
-                        <KeyRound className="h-3.5 w-3.5" /> Reset PIN
-                      </button>
-                      {emp.active === 1 ? (
-                        <button
-                          onClick={() => handleDeactivate(emp)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-1 font-medium text-amber-800 hover:bg-amber-100"
-                        >
-                          <UserX className="h-3.5 w-3.5" /> Deactivate
-                        </button>
-                      ) : (
-                        <button
-                          onClick={() => handleActivate(emp)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 font-semibold text-emerald-700 hover:bg-emerald-100"
-                        >
-                          <UserCheck className="h-3.5 w-3.5" /> Activate
-                        </button>
-                      )}
-                      <button
-                        onClick={() => handlePermanentDelete(emp)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2 py-1 font-semibold text-red-700 hover:bg-red-100"
-                        title="Permanently delete employee and all history"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" /> Delete
-                      </button>
-                    </div>
-                  </td>
+                  <td className="px-4 py-3">{renderStatusIcons(emp)}</td>
+                  <td className="px-4 py-3 text-right">{renderActionButtons(emp)}</td>
                 </tr>
                 );
               })}
