@@ -184,9 +184,14 @@ export function EmployeeFaceSelfRegModal({
     };
   }, [open, phase, livenessRunId]);
 
-  // Live quality monitor during photo capture step
+  const allCaptured = captured.length >= 5;
+
+  // Live quality monitor during photo capture step (stops once all 5 photos are captured; resumes if one is deleted)
   useEffect(() => {
-    if (!open || phase !== 'capture') return;
+    if (!open || phase !== 'capture' || allCaptured) {
+      if (allCaptured) setLiveQuality(null);
+      return;
+    }
     let active = true;
     const timer = window.setInterval(async () => {
       if (!active || !videoRef.current || videoRef.current.readyState < 2) return;
@@ -201,7 +206,7 @@ export function EmployeeFaceSelfRegModal({
       active = false;
       window.clearInterval(timer);
     };
-  }, [open, phase]);
+  }, [open, phase, allCaptured]);
 
   // Ensure video stream remains attached across phase transitions
   useEffect(() => {
@@ -218,7 +223,7 @@ export function EmployeeFaceSelfRegModal({
   };
 
   const capturePhoto = async () => {
-    if (!videoRef.current || captured.length >= 5) return;
+    if (!videoRef.current || captured.length >= 5 || !liveQuality?.ok) return;
     setError(null);
     setCapturing(true);
     try {
@@ -262,7 +267,7 @@ export function EmployeeFaceSelfRegModal({
   };
 
   const handleSubmit = async () => {
-    if (!livenessPassed || captured.length < 3) return;
+    if (!livenessPassed || captured.length < 5) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -295,7 +300,7 @@ export function EmployeeFaceSelfRegModal({
               {isRereg ? 'Update Your Face Photos' : 'Self-Register Your Face'}
             </h3>
             <p className="text-xs text-slate-500">
-              Step 1: Live face check &bull; Step 2: Capture 3–5 clear photos (score &ge;{' '}
+              Step 1: Live face check &bull; Step 2: Capture 5 clear photos (score &ge;{' '}
               {MIN_REGISTRATION_QUALITY_SCORE}).
             </p>
           </div>
@@ -318,7 +323,9 @@ export function EmployeeFaceSelfRegModal({
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <div
               className={`h-44 w-36 rounded-full border-2 border-dashed ${
-                phase === 'capture' && liveQuality?.ok ? 'border-emerald-400' : 'border-amber-400/90'
+                phase === 'capture' && (allCaptured || liveQuality?.ok)
+                  ? 'border-emerald-400'
+                  : 'border-amber-400/90'
               }`}
             />
           </div>
@@ -336,7 +343,7 @@ export function EmployeeFaceSelfRegModal({
             </div>
           )}
 
-          {phase === 'capture' && captured.length < 5 && (
+          {phase === 'capture' && !allCaptured && (
             <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex items-center justify-center gap-2.5 rounded-lg bg-black/75 px-3 py-1.5 text-[11px] font-semibold text-white">
               <FaceGuideAvatar pose={REGISTRATION_POSE_STEPS[captured.length].pose} size={34} />
               <span>{REGISTRATION_POSE_STEPS[captured.length].label}</span>
@@ -368,10 +375,12 @@ export function EmployeeFaceSelfRegModal({
           <>
             <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
               <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              Liveness verified! Now capture 3–5 clear photos.
+              {allCaptured
+                ? 'All 5 photos captured! Review thumbnails below and submit, or delete any photo to retake.'
+                : 'Liveness verified! Capture 5 clear photos.'}
             </div>
 
-            {liveQuality && (
+            {!allCaptured && liveQuality && (
               <div
                 className={`rounded-xl border px-3 py-2 text-xs font-medium ${
                   liveQuality.ok
@@ -386,18 +395,32 @@ export function EmployeeFaceSelfRegModal({
               </div>
             )}
 
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-600">
-                Captured: {captured.length} / 5 (min 3, score &ge; {MIN_REGISTRATION_QUALITY_SCORE})
+                Captured: {captured.length} / 5 (5 required, score &ge;{' '}
+                {MIN_REGISTRATION_QUALITY_SCORE})
               </span>
               <button
                 type="button"
-                disabled={capturing || captured.length >= 5}
+                disabled={capturing || allCaptured || !liveQuality?.ok}
                 onClick={capturePhoto}
-                className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                title={
+                  !allCaptured && !liveQuality?.ok
+                    ? `Quality score must be at least ${MIN_REGISTRATION_QUALITY_SCORE}/100 to capture`
+                    : undefined
+                }
+                className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Camera className="h-4 w-4" />
-                {capturing ? 'Checking...' : 'Capture Photo'}
+                {allCaptured
+                  ? '5 / 5 Captured'
+                  : capturing
+                    ? 'Checking...'
+                    : !liveQuality
+                      ? 'Checking Camera...'
+                      : !liveQuality.ok
+                        ? 'Low Quality'
+                        : 'Capture Photo'}
               </button>
             </div>
 
@@ -441,11 +464,15 @@ export function EmployeeFaceSelfRegModal({
 
             <button
               type="button"
-              disabled={submitting || !livenessPassed || captured.length < 3}
+              disabled={submitting || !livenessPassed || !allCaptured}
               onClick={handleSubmit}
               className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
             >
-              {submitting ? 'Submitting...' : 'Submit for Admin Approval'}
+              {submitting
+                ? 'Submitting...'
+                : !allCaptured
+                  ? `Capture ${5 - captured.length} More Photo${5 - captured.length === 1 ? '' : 's'} to Submit`
+                  : 'Submit for Admin Approval'}
             </button>
           </>
         )}

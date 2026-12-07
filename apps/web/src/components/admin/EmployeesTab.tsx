@@ -349,8 +349,13 @@ export function EmployeesTab({
     }
   };
 
+  const allFacesCaptured = captured.length >= 5;
+
   useEffect(() => {
-    if (!faceEmp) return;
+    if (!faceEmp || allFacesCaptured) {
+      if (allFacesCaptured) setLiveQuality(null);
+      return;
+    }
     let active = true;
     const timer = window.setInterval(async () => {
       if (!active || !videoRef.current || videoRef.current.readyState < 2) return;
@@ -366,7 +371,7 @@ export function EmployeesTab({
       active = false;
       window.clearInterval(timer);
     };
-  }, [faceEmp]);
+  }, [faceEmp, allFacesCaptured]);
 
   const refreshModalFaces = async (employeeId: string) => {
     const res = await apiRequest<{ faces: ExistingFaceItem[] }>(
@@ -462,7 +467,7 @@ export function EmployeesTab({
   };
 
   const capturePhoto = async () => {
-    if (!videoRef.current || captured.length >= 5) return;
+    if (!videoRef.current || captured.length >= 5 || !liveQuality?.ok) return;
     setError(null);
     setCaptureWarning(null);
     setCapturing(true);
@@ -508,8 +513,8 @@ export function EmployeesTab({
 
   const saveFaces = async () => {
     if (!faceEmp) return;
-    if (captured.length < 3 || captured.length > 5) {
-      setError('Capture 3 to 5 valid face photos before saving.');
+    if (captured.length !== 5) {
+      setError('Capture 5 valid face photos before saving.');
       return;
     }
     setSavingFaces(true);
@@ -1663,7 +1668,7 @@ export function EmployeesTab({
                   Face Photos &middot; {faceEmp.name}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  View registered photos or capture 3 to 5 new photos (front, left, right).
+                  View registered photos or capture 5 new photos (front, left, right, up, down).
                 </p>
               </div>
               <button onClick={closeFaceModal} className="text-xs font-semibold text-slate-500">
@@ -1827,11 +1832,13 @@ export function EmployeesTab({
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <div
                   className={`h-44 w-36 rounded-full border-2 border-dashed ${
-                    liveQuality?.ok ? 'border-emerald-400' : 'border-amber-400/90'
+                    allFacesCaptured || liveQuality?.ok
+                      ? 'border-emerald-400'
+                      : 'border-amber-400/90'
                   }`}
                 />
               </div>
-              {captured.length < 5 && (
+              {!allFacesCaptured && (
                 <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex items-center justify-center gap-2.5 rounded-lg bg-black/70 px-3 py-1.5 text-[11px] font-semibold text-white">
                   <FaceGuideAvatar
                     pose={REGISTRATION_POSE_STEPS[captured.length].pose}
@@ -1842,7 +1849,11 @@ export function EmployeesTab({
               )}
             </div>
 
-            {liveQuality && (
+            {allFacesCaptured ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+                All 5 photos captured! Review thumbnails below and save, or delete any photo to retake.
+              </div>
+            ) : liveQuality ? (
               <div
                 className={`rounded-xl border px-3 py-2 text-xs font-medium ${
                   liveQuality.ok
@@ -1857,7 +1868,7 @@ export function EmployeesTab({
                   ? `Good lighting & pose (min ${MIN_REGISTRATION_QUALITY_SCORE}) — ready to capture.`
                   : `Alert: ${liveQuality.issues.join(' ')}`}
               </div>
-            )}
+            ) : null}
 
             {captureWarning && (
               <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
@@ -1865,18 +1876,31 @@ export function EmployeesTab({
               </div>
             )}
 
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-600">
-                Captured: {captured.length} / 5 (minimum 3, score &ge; {MIN_REGISTRATION_QUALITY_SCORE})
+                Captured: {captured.length} / 5 (5 required, score &ge; {MIN_REGISTRATION_QUALITY_SCORE})
               </span>
               <button
                 type="button"
-                disabled={capturing || captured.length >= 5}
+                disabled={capturing || allFacesCaptured || !liveQuality?.ok}
                 onClick={capturePhoto}
-                className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                title={
+                  !allFacesCaptured && !liveQuality?.ok
+                    ? `Quality score must be at least ${MIN_REGISTRATION_QUALITY_SCORE}/100 to capture`
+                    : undefined
+                }
+                className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Camera className="h-4 w-4" />
-                {capturing ? 'Checking Face...' : 'Capture Photo'}
+                {allFacesCaptured
+                  ? '5 / 5 Captured'
+                  : capturing
+                    ? 'Checking Face...'
+                    : !liveQuality
+                      ? 'Checking Camera...'
+                      : !liveQuality.ok
+                        ? 'Low Quality'
+                        : 'Capture Photo'}
               </button>
             </div>
 
@@ -1920,11 +1944,15 @@ export function EmployeesTab({
 
             <button
               type="button"
-              disabled={savingFaces || captured.length < 3}
+              disabled={savingFaces || !allFacesCaptured}
               onClick={saveFaces}
               className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
             >
-              {savingFaces ? 'Uploading...' : 'Save Registered Faces'}
+              {savingFaces
+                ? 'Uploading...'
+                : !allFacesCaptured
+                  ? `Capture ${5 - captured.length} More Photo${5 - captured.length === 1 ? '' : 's'} to Save`
+                  : 'Save Registered Faces'}
             </button>
           </div>
         </div>
