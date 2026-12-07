@@ -352,24 +352,29 @@ export function ShiftsSettingsTab({
               GPS, selfie &amp; face match active.
             </p>
           </div>
-          <div className="flex flex-col justify-end gap-2 pb-1">
-            <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
-              <input
-                type="checkbox"
-                checked={rules.one_punch_per_day}
-                onChange={(e) => setRules({ ...rules, one_punch_per_day: e.target.checked })}
-              />
-              Allow only 1 IN/OUT per day
-            </label>
-            <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
-              <input
-                type="checkbox"
-                checked={rules.allow_self_face_reg}
-                onChange={(e) => setRules({ ...rules, allow_self_face_reg: e.target.checked })}
-              />
+        </div>
+
+        <div className="grid gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2">
+          <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={rules.one_punch_per_day}
+              onChange={(e) => setRules({ ...rules, one_punch_per_day: e.target.checked })}
+            />
+            <span>Allow only 1 IN/OUT per day</span>
+          </label>
+          <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={rules.allow_self_face_reg}
+              onChange={(e) => setRules({ ...rules, allow_self_face_reg: e.target.checked })}
+            />
+            <span>
               Allow employee remote face self-registration (requires liveness + admin approval)
-            </label>
-          </div>
+            </span>
+          </label>
         </div>
 
         <div className="border-t border-slate-100 pt-3">
