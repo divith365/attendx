@@ -319,6 +319,11 @@ export function FaceHealthTab() {
               Monitor match false-rejects, false-accept audit findings, look-alikes, and
               re-registrations across tenants.
             </p>
+            <p className="mt-1 text-[11px] font-medium text-slate-600">
+              Quick guide: <strong>Green</strong> = healthy &middot;{' '}
+              <strong>Pending % &lt; 10%</strong> is good &middot;{' '}
+              <strong>Wrong Person = 0</strong> &middot; Click <strong>Inspect</strong> when amber/red.
+            </p>
           </div>
           <button
             type="button"
@@ -439,30 +444,56 @@ export function FaceHealthTab() {
             <div className="rounded-2xl bg-white p-4 shadow-sm">
               <p className="text-xs font-medium text-slate-500">14d Punches</p>
               <p className="mt-1 text-xl font-bold text-slate-900">{dailyTotals.punches}</p>
+              <p className="mt-1 text-[11px] text-slate-500">Last 14 days total</p>
             </div>
             <div className="rounded-2xl bg-white p-4 shadow-sm">
               <p className="text-xs font-medium text-slate-500">Pending Rate</p>
               <p className="mt-1 text-xl font-bold text-amber-600">{pendingRate}%</p>
+              <p className="mt-1 text-[11px] text-slate-500">Good: &lt; 10% (review rate)</p>
             </div>
             <div className="rounded-2xl bg-white p-4 shadow-sm">
               <p className="text-xs font-medium text-slate-500">Pending Approved</p>
               <p className="mt-1 text-xl font-bold text-indigo-600">{pendingApprovalRate}%</p>
+              <p className="mt-1 text-[11px] text-slate-500">Good: &lt; 30% (high = strict)</p>
             </div>
             <div className="rounded-2xl bg-white p-4 shadow-sm">
-              <p className="text-xs font-medium text-slate-500">Latest p50 / p90</p>
+              <p className="text-xs font-medium text-slate-500">Typical / Hardest (p50/p90)</p>
               <p className="mt-1 text-xl font-bold text-slate-900">
                 {latestDaily?.p50 !== null && latestDaily?.p50 !== undefined
                   ? `${latestDaily.p50.toFixed(2)} / ${(latestDaily.p90 ?? 0).toFixed(2)}`
                   : '—'}
               </p>
+              <p className="mt-1 text-[11px] text-slate-500">
+                {latestDaily?.p90 !== null && latestDaily?.p90 !== undefined ? (
+                  <span
+                    className={`font-semibold ${
+                      latestDaily.p90 <= tuning.match_threshold * 0.8
+                        ? 'text-emerald-700'
+                        : latestDaily.p90 <= tuning.match_threshold
+                          ? 'text-amber-700'
+                          : 'text-red-600'
+                    }`}
+                  >
+                    {latestDaily.p90 <= tuning.match_threshold * 0.8
+                      ? `Strong (Good: < ${(tuning.match_threshold * 0.8).toFixed(2)})`
+                      : latestDaily.p90 <= tuning.match_threshold
+                        ? 'Near threshold limit'
+                        : 'High (> threshold)'}
+                  </span>
+                ) : (
+                  'Lower = better (Good: < 0.40)'
+                )}
+              </p>
             </div>
             <div className="rounded-2xl bg-white p-4 shadow-sm">
               <p className="text-xs font-medium text-slate-500">Look-alike Flags</p>
               <p className="mt-1 text-xl font-bold text-slate-900">{dailyTotals.lookalikes}</p>
+              <p className="mt-1 text-[11px] text-slate-500">Good: 0 (similar coworkers)</p>
             </div>
             <div className="rounded-2xl bg-white p-4 shadow-sm">
               <p className="text-xs font-medium text-slate-500">Audit Wrong Person</p>
               <p className="mt-1 text-xl font-bold text-red-600">{dailyTotals.auditWrong}</p>
+              <p className="mt-1 text-[11px] text-slate-500">Good: 0 (false accepts)</p>
             </div>
           </div>
 
@@ -851,6 +882,9 @@ export function FaceHealthTab() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Good: 0.45–0.55 (lower = stricter)
+                </span>
               </label>
               <label className="block">
                 <span className="font-semibold text-slate-700">Look-alike Margin</span>
@@ -865,6 +899,9 @@ export function FaceHealthTab() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Good: 0 (off) or 0.06–0.10 (flag twins)
+                </span>
               </label>
               <label className="block">
                 <span className="font-semibold text-slate-700">Min Detection Score</span>
@@ -879,6 +916,9 @@ export function FaceHealthTab() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Good: 0.50–0.65 (face clarity 0–1)
+                </span>
               </label>
               <label className="block">
                 <span className="font-semibold text-slate-700">Min Face Size (px)</span>
@@ -893,6 +933,9 @@ export function FaceHealthTab() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Good: 80–120 px (blocks far faces)
+                </span>
               </label>
               <label className="block">
                 <span className="font-semibold text-slate-700">Min Brightness (0-255)</span>
@@ -907,6 +950,9 @@ export function FaceHealthTab() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Good: 45–70 (blocks dark selfies)
+                </span>
               </label>
               <label className="block">
                 <span className="font-semibold text-slate-700">Max Blur Score</span>
@@ -921,6 +967,9 @@ export function FaceHealthTab() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Good: 20–30 (lower = sharper)
+                </span>
               </label>
               <label className="block">
                 <span className="font-semibold text-slate-700">Audit Sample %</span>
@@ -935,6 +984,9 @@ export function FaceHealthTab() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Good: 5%–10% (random spot checks)
+                </span>
               </label>
               <label className="block">
                 <span className="font-semibold text-slate-700">Liveness Required</span>
@@ -948,6 +1000,9 @@ export function FaceHealthTab() {
                   <option value={1}>Enabled (1)</option>
                   <option value={0}>Disabled (0)</option>
                 </select>
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Recommended: Enabled (anti-photo)
+                </span>
               </label>
               <label className="block">
                 <span className="font-semibold text-slate-700">Rereg Avg Dist Limit</span>
@@ -962,6 +1017,9 @@ export function FaceHealthTab() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Good: 0.42–0.48 (flags weak match)
+                </span>
               </label>
               <label className="block">
                 <span className="font-semibold text-slate-700">Rereg Pending Count Limit</span>
@@ -979,6 +1037,9 @@ export function FaceHealthTab() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Good: 3 (flags after N mismatches)
+                </span>
               </label>
               <label className="block">
                 <span className="font-semibold text-slate-700">Rereg Spread Max</span>
@@ -993,6 +1054,9 @@ export function FaceHealthTab() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Good: 0.40 (flags mixed faces)
+                </span>
               </label>
               <label className="block">
                 <span className="font-semibold text-slate-700">Rereg Spread Min</span>
@@ -1007,6 +1071,9 @@ export function FaceHealthTab() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Good: 0.10 (flags identical photos)
+                </span>
               </label>
             </div>
 
