@@ -105,6 +105,11 @@ export default function SuperadminDashboard() {
   const [removeEditLogo, setRemoveEditLogo] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
+  // Delete tenant confirmation modal
+  const [deleteTenantTarget, setDeleteTenantTarget] = useState<TenantRow | null>(null);
+  const [deleteSlugConfirm, setDeleteSlugConfirm] = useState('');
+  const [deletingTenant, setDeletingTenant] = useState(false);
+
   // Manage tenant admins modal
   const [selectedTenant, setSelectedTenant] = useState<TenantRow | null>(null);
   const [tenantAdmins, setTenantAdmins] = useState<TenantAdmin[]>([]);
@@ -257,6 +262,29 @@ export default function SuperadminDashboard() {
       body: JSON.stringify({ status: nextStatus }),
     });
     await loadData();
+  };
+
+  const handleConfirmDeleteTenant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteTenantTarget) return;
+    if (deleteSlugConfirm.trim().toLowerCase() !== deleteTenantTarget.slug.toLowerCase()) {
+      setError(`Type "${deleteTenantTarget.slug}" to confirm permanent deletion.`);
+      return;
+    }
+    setError(null);
+    setDeletingTenant(true);
+    try {
+      await apiRequest(`/api/superadmin/tenants/${deleteTenantTarget.id}`, {
+        method: 'DELETE',
+      });
+      setDeleteTenantTarget(null);
+      setDeleteSlugConfirm('');
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to delete tenant');
+    } finally {
+      setDeletingTenant(false);
+    }
   };
 
   const openAdminsModal = async (t: TenantRow) => {
@@ -649,11 +677,22 @@ export default function SuperadminDashboard() {
                             onClick={() => toggleTenantStatus(t)}
                             className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
                               t.status === 'active'
-                                ? 'bg-red-50 text-red-700 hover:bg-red-100'
+                                ? 'bg-amber-50 text-amber-800 hover:bg-amber-100'
                                 : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                             }`}
                           >
                             {t.status === 'active' ? 'Suspend' : 'Activate'}
+                          </button>
+                          <button
+                            onClick={() => {
+                              setError(null);
+                              setDeleteSlugConfirm('');
+                              setDeleteTenantTarget(t);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100"
+                            title="Permanently delete tenant and all its data"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Delete
                           </button>
                         </div>
                       </td>
@@ -1093,6 +1132,66 @@ export default function SuperadminDashboard() {
                   className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                 >
                   {savingEdit ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {deleteTenantTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+            <form
+              onSubmit={handleConfirmDeleteTenant}
+              className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl"
+            >
+              <div>
+                <h3 className="text-base font-bold text-red-700">
+                  Delete Tenant &middot; {deleteTenantTarget.name}
+                </h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  This permanently deletes all admins, employees, face photos, punch history,
+                  selfies, locations, and audit logs for{' '}
+                  <strong className="font-mono">{deleteTenantTarget.slug}</strong>. This action
+                  cannot be undone.
+                </p>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Type <span className="font-mono text-red-700">{deleteTenantTarget.slug}</span> to
+                  confirm
+                </label>
+                <input
+                  required
+                  autoFocus
+                  value={deleteSlugConfirm}
+                  onChange={(e) => setDeleteSlugConfirm(e.target.value)}
+                  placeholder={deleteTenantTarget.slug}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteTenantTarget(null);
+                    setDeleteSlugConfirm('');
+                  }}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    deletingTenant ||
+                    deleteSlugConfirm.trim().toLowerCase() !==
+                      deleteTenantTarget.slug.toLowerCase()
+                  }
+                  className="rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {deletingTenant ? 'Deleting...' : 'Delete Permanently'}
                 </button>
               </div>
             </form>

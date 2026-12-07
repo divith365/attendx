@@ -1439,5 +1439,14 @@ describe('Multi-tenant SaaS Attendance API', () => {
 
     const afterSuspend = await apiFetch('/api/admin/employees', adminAJar);
     expect(afterSuspend.status).toBe(403);
+
+    // 14. Superadmin permanently deletes Tenant A
+    const delTenantRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
+      method: 'DELETE',
+    });
+    expect(delTenantRes.status).toBe(200);
+    expect(
+      (await apiFetch('/api/tenants/resolve?slug=acme', new CookieJar())).status
+    ).toBe(404);
   }, 25_000);
 });

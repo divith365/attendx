@@ -1,4 +1,4 @@
-const APP_CACHE = 'attendance-app-v27';
+const APP_CACHE = 'attendance-app-v28';
 const MODEL_CACHE = 'attendance-models-v1';
 
 const APP_SHELL_URLS = [

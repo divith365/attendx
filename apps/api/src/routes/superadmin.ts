@@ -344,6 +344,77 @@ superadminRoutes.patch('/tenants/:id', async (c) => {
   return c.json({ tenant: updated });
 });
 
+superadminRoutes.delete('/tenants/:id', async (c) => {
+  const session = c.get('session');
+  const tenantId = c.req.param('id');
+
+  const tenant = await c.env.DB.prepare(
+    'SELECT id, slug, name, logo_r2_key FROM tenants WHERE id = ?'
+  )
+    .bind(tenantId)
+    .first<{ id: string; slug: string; name: string; logo_r2_key: string | null }>();
+
+  if (!tenant) {
+    return c.json({ error: 'Tenant not found' }, 404);
+  }
+
+  const [faceKeys, selfieKeys] = await Promise.all([
+    c.env.DB.prepare(
+      'SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ?'
+    )
+      .bind(tenantId)
+      .all<{ photo_r2_key: string }>(),
+    c.env.DB.prepare(
+      'SELECT selfie_r2_key FROM punches WHERE tenant_id = ? AND selfie_r2_key IS NOT NULL'
+    )
+      .bind(tenantId)
+      .all<{ selfie_r2_key: string }>(),
+  ]);
+
+  const r2Keys: string[] = [];
+  if (tenant.logo_r2_key) r2Keys.push(tenant.logo_r2_key);
+  for (const r of faceKeys.results) {
+    if (r.photo_r2_key) r2Keys.push(r.photo_r2_key);
+  }
+  for (const r of selfieKeys.results) {
+    if (r.selfie_r2_key) r2Keys.push(r.selfie_r2_key);
+  }
+
+  if (r2Keys.length > 0) {
+    await Promise.allSettled(r2Keys.map((k) => c.env.SELFIE_BUCKET.delete(k)));
+  }
+
+  // Delete child rows in dependency order before deleting the tenant row
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM face_stats_daily WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM score_hist_weekly WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM face_stats_breakdown WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM employee_face_health WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM employee_locations WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM employee_faces WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM devices WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM punches WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM shifts WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM locations WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM employees WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM admins WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM settings WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM audit_log WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM tenants WHERE id = ?').bind(tenantId),
+  ]);
+
+  await writeAuditLog(c.env.DB, {
+    tenantId: null,
+    actorType: 'superadmin',
+    actorId: session.sub,
+    action: 'delete_tenant',
+    oldValue: { id: tenant.id, slug: tenant.slug, name: tenant.name, r2_deleted: r2Keys.length },
+    reason: `Superadmin permanently deleted tenant ${tenant.name} (${tenant.slug})`,
+  });
+
+  return c.json({ ok: true, deleted_id: tenantId });
+});
+
 superadminRoutes.get('/tenants/:id/admins', async (c) => {
   const tenantId = c.req.param('id');
   const rows = await c.env.DB.prepare(

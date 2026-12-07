@@ -153,9 +153,11 @@ export default function LoginPage() {
               <ShieldCheck className="h-7 w-7" />
             </div>
           )}
-          <h1 className="text-xl font-bold text-slate-900">{displayOrgTitle}</h1>
-          {!resolvedTenant && (
-            <p className="mt-1 text-sm text-slate-500">Sign in to your organization workspace</p>
+          <h1 className="text-xl font-bold text-slate-900">
+            {resolvedTenant ? displayOrgTitle : 'Attendx'}
+          </h1>
+          {resolvedTenant && (
+            <p className="mt-0.5 text-xs font-medium text-slate-400">Attendx</p>
           )}
           {hideSlugInput && role === 'admin' && (
             <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-blue-50 px-3 py-0.5 text-xs font-semibold text-blue-700">
