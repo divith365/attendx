@@ -91,6 +91,7 @@ export default function SuperadminDashboard() {
     timezone: 'Asia/Kolkata',
     address: '',
     gst_number: '',
+    email: '',
     admin_name: '',
     admin_phone: '',
     admin_pin: '123456',
@@ -106,6 +107,7 @@ export default function SuperadminDashboard() {
     timezone: 'Asia/Kolkata',
     address: '',
     gst_number: '',
+    email: '',
   });
   const [editLogoFile, setEditLogoFile] = useState<File | null>(null);
   const [removeEditLogo, setRemoveEditLogo] = useState(false);
@@ -186,6 +188,7 @@ export default function SuperadminDashboard() {
       fd.append('timezone', form.timezone);
       if (form.address.trim()) fd.append('address', form.address.trim());
       if (form.gst_number.trim()) fd.append('gst_number', form.gst_number.trim());
+      if (form.email.trim()) fd.append('email', form.email.trim());
       fd.append('admin_name', form.admin_name);
       fd.append('admin_phone', form.admin_phone);
       fd.append('admin_pin', form.admin_pin);
@@ -208,6 +211,7 @@ export default function SuperadminDashboard() {
         timezone: 'Asia/Kolkata',
         address: '',
         gst_number: '',
+        email: '',
         admin_name: '',
         admin_phone: '',
         admin_pin: '123456',
@@ -229,6 +233,7 @@ export default function SuperadminDashboard() {
       timezone: t.timezone || 'Asia/Kolkata',
       address: t.address || '',
       gst_number: t.gst_number || '',
+      email: t.email || '',
     });
     setEditLogoFile(null);
     setRemoveEditLogo(false);
@@ -247,6 +252,7 @@ export default function SuperadminDashboard() {
       fd.append('timezone', editForm.timezone);
       fd.append('address', editForm.address.trim());
       fd.append('gst_number', editForm.gst_number.trim());
+      fd.append('email', editForm.email.trim());
       if (editLogoFile) {
         const { blob512, blob192, previewUrl } = await normalizeLogoPair(editLogoFile);
         URL.revokeObjectURL(previewUrl);
@@ -518,7 +524,7 @@ export default function SuperadminDashboard() {
                   ariaLabel="Temporary Admin PIN"
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-600">
                   Address (Optional)
                 </label>
@@ -538,6 +544,18 @@ export default function SuperadminDashboard() {
                   onChange={(e) => setForm({ ...form, gst_number: e.target.value.toUpperCase() })}
                   placeholder="e.g. 27AABCU9603R1ZM"
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm uppercase"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Tenant Email (Optional)
+                </label>
+                <input
+                  type="email"
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  placeholder="accounts@company.com"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
                 />
               </div>
               <div className="sm:col-span-3">
@@ -605,11 +623,15 @@ export default function SuperadminDashboard() {
                           )}
                           <div>
                             <div className="font-semibold text-slate-900">{t.name}</div>
-                            {(t.gst_number || t.address) && (
+                            {(t.gst_number || t.email || t.address) && (
                               <div className="max-w-xs truncate text-[11px] text-slate-500">
-                                {t.gst_number ? `GST: ${t.gst_number}` : ''}
-                                {t.gst_number && t.address ? ' · ' : ''}
-                                {t.address || ''}
+                                {[
+                                  t.gst_number ? `GST: ${t.gst_number}` : '',
+                                  t.email || '',
+                                  t.address || '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
                               </div>
                             )}
                           </div>
@@ -1069,7 +1091,7 @@ export default function SuperadminDashboard() {
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
                   />
                 </div>
-                <div className="sm:col-span-2">
+                <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-600">
                     GST Number (Optional)
                   </label>
@@ -1080,6 +1102,18 @@ export default function SuperadminDashboard() {
                     }
                     placeholder="e.g. 27AABCU9603R1ZM"
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Tenant Email (Optional)
+                  </label>
+                  <input
+                    type="email"
+                    value={editForm.email}
+                    onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                    placeholder="accounts@company.com"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
                   />
                 </div>
                 <div className="sm:col-span-2">

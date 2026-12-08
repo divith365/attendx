@@ -7,31 +7,40 @@ export interface PdfLogoImage {
   height: number;
 }
 
-let cachedLogoDataUrl: string | null | undefined;
+const publicImageCache = new Map<string, string | null>();
 const tenantLogoCache = new Map<string, PdfLogoImage | null>();
 
-/** Loads /trustwork-logo.png once and caches as a base64 PNG data URL for PDF embedding. */
-export async function loadTrustWorkLogoDataUrl(): Promise<string | null> {
-  if (cachedLogoDataUrl !== undefined) return cachedLogoDataUrl;
+async function loadPublicImageDataUrl(publicPath: string): Promise<string | null> {
+  if (publicImageCache.has(publicPath)) return publicImageCache.get(publicPath) ?? null;
   try {
-    const res = await fetch('/trustwork-logo.png');
+    const res = await fetch(publicPath);
     if (!res.ok) {
-      cachedLogoDataUrl = null;
+      publicImageCache.set(publicPath, null);
       return null;
     }
     const blob = await res.blob();
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onloadend = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error('Failed to read logo'));
+      reader.onerror = () => reject(new Error(`Failed to read ${publicPath}`));
       reader.readAsDataURL(blob);
     });
-    cachedLogoDataUrl = dataUrl;
+    publicImageCache.set(publicPath, dataUrl);
     return dataUrl;
   } catch {
-    cachedLogoDataUrl = null;
+    publicImageCache.set(publicPath, null);
     return null;
   }
+}
+
+/** Loads /trustwork-logo.png once and caches as a base64 PNG data URL for PDF embedding. */
+export async function loadTrustWorkLogoDataUrl(): Promise<string | null> {
+  return loadPublicImageDataUrl('/trustwork-logo.png');
+}
+
+/** Loads /trustwork-upi-qr.png once and caches as a base64 PNG data URL for PDF embedding. */
+export async function loadTrustWorkUpiQrDataUrl(): Promise<string | null> {
+  return loadPublicImageDataUrl('/trustwork-upi-qr.png');
 }
 
 /** Loads any tenant logo URL (PNG/JPEG/WebP), normalizes it as PNG via canvas, and caches aspect dimensions. */

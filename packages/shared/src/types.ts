@@ -20,6 +20,7 @@ export interface Tenant {
   timezone: string;
   address?: string | null;
   gst_number?: string | null;
+  email?: string | null;
   logo_r2_key?: string | null;
   logo_url?: string | null;
   created_at: string;

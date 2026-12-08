@@ -17,6 +17,7 @@ import {
   addTrustWorkPdfFooter,
   loadTenantLogoForPdf,
   loadTrustWorkLogoDataUrl,
+  loadTrustWorkUpiQrDataUrl,
 } from '@/lib/pdf-branding';
 
 export interface BillingTenantOption extends Tenant {
@@ -24,6 +25,9 @@ export interface BillingTenantOption extends Tenant {
 }
 
 const TRUSTWORK_COMPANY_NAME = 'TrustWork Solutions';
+const TRUSTWORK_UPI_ID = '9448610107@ybl';
+const TRUSTWORK_UPI_PAYEE = 'Arun Kumar';
+const TRUSTWORK_UPI_NOTE = 'Scan the QR code and enter the total due in your UPI app.';
 
 function buildDefaultBillNumber(): string {
   const d = new Date();
@@ -97,6 +101,10 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
   const [loadingAdmins, setLoadingAdmins] = useState(false);
   const [adminPhoneInput, setAdminPhoneInput] = useState<string>('');
 
+  const [trustworkGstInput, setTrustworkGstInput] = useState<string>('');
+  const [tenantGstInput, setTenantGstInput] = useState<string>('');
+  const [tenantEmailInput, setTenantEmailInput] = useState<string>('');
+
   const [billNumber, setBillNumber] = useState<string>(() => buildDefaultBillNumber());
   const [billTimestamp, setBillTimestamp] = useState<string>(() => new Date().toISOString());
 
@@ -110,12 +118,39 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
   const [monthlyAmount, setMonthlyAmount] = useState<string>('1500');
   const [billingMonth, setBillingMonth] = useState<string>(() => getCurrentMonthLabel());
 
+  const [includeGst, setIncludeGst] = useState<boolean>(false);
+  const [gstRateInput, setGstRateInput] = useState<string>('18');
+  const [includeUpiQr, setIncludeUpiQr] = useState<boolean>(true);
+
   const [thankYouMessage, setThankYouMessage] = useState<string>(
     'Thank you for using our AttendX server and attendance services! We truly appreciate your business.'
   );
   const [error, setError] = useState<string | null>(null);
   const [whatsappTip, setWhatsappTip] = useState<string | null>(null);
   const [generating, setGenerating] = useState<'pdf' | 'whatsapp' | null>(null);
+
+  useEffect(() => {
+    try {
+      const savedTwGst = window.localStorage.getItem('tw_billing_gstin');
+      if (savedTwGst) setTrustworkGstInput(savedTwGst);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleTrustworkGstChange = (value: string) => {
+    const upper = value.toUpperCase();
+    setTrustworkGstInput(upper);
+    try {
+      if (upper.trim()) {
+        window.localStorage.setItem('tw_billing_gstin', upper.trim());
+      } else {
+        window.localStorage.removeItem('tw_billing_gstin');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     if (!selectedTenantId && tenants.length > 0) {
@@ -165,6 +200,11 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
   );
   const employeeCount = selectedTenant?.employee_count ?? 0;
 
+  useEffect(() => {
+    setTenantGstInput(selectedTenant?.gst_number || '');
+    setTenantEmailInput(selectedTenant?.email || '');
+  }, [selectedTenant?.id, selectedTenant?.gst_number, selectedTenant?.email]);
+
   const lineItems = useMemo(() => {
     const items: Array<{ label: string; period: string; amount: number }> = [];
     if (includeOnboarding) {
@@ -193,14 +233,22 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
     billingMonth,
   ]);
 
-  const totalAmount = useMemo(
+  const subtotalAmount = useMemo(
     () => lineItems.reduce((sum, item) => sum + item.amount, 0),
     [lineItems]
   );
+  const parsedGstRate = Number(gstRateInput);
+  const effectiveGstRate =
+    includeGst && Number.isFinite(parsedGstRate) && parsedGstRate > 0 ? parsedGstRate : 0;
+  const gstAmount = effectiveGstRate > 0 ? Math.round(subtotalAmount * effectiveGstRate) / 100 : 0;
+  const totalAmount = subtotalAmount + gstAmount;
 
   const tz = selectedTenant?.timezone || 'Asia/Kolkata';
   const formattedBillDateTime = formatDateTimeDDMMYYYY12Hr(billTimestamp, tz);
   const tenantLogoSrc = selectedTenant?.logo_url ? resolveFileUrl(selectedTenant.logo_url) : null;
+  const effectiveTrustworkGst = trustworkGstInput.trim().toUpperCase();
+  const effectiveTenantGst = tenantGstInput.trim().toUpperCase();
+  const effectiveTenantEmail = tenantEmailInput.trim();
 
   const pdfFileName = useMemo(() => {
     const monthPart = sanitizeFileSegment(
@@ -222,8 +270,12 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
       `Bill No: ${billNumber.trim() || buildDefaultBillNumber()}`,
       `Date: ${formattedBillDateTime}`,
       ...lineItems.map((it) => `• ${it.label} (${it.period}): ${formatMoneyPdf(it.amount)}`),
-      `*Total Amount: ${formatMoneyPdf(totalAmount)}*`,
     ];
+    if (effectiveGstRate > 0) {
+      lines.push(`Subtotal: ${formatMoneyPdf(subtotalAmount)}`);
+      lines.push(`GST (${effectiveGstRate}%): ${formatMoneyPdf(gstAmount)}`);
+    }
+    lines.push(`*Total Amount: ${formatMoneyPdf(totalAmount)}*`);
     if (thankYouMessage.trim()) {
       lines.push('', thankYouMessage.trim());
     }
@@ -234,6 +286,9 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
     billNumber,
     formattedBillDateTime,
     lineItems,
+    effectiveGstRate,
+    subtotalAmount,
+    gstAmount,
     totalAmount,
     thankYouMessage,
   ]);
@@ -266,12 +321,14 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
     const pageWidth = doc.internal.pageSize.getWidth();
     const marginX = 40;
 
-    const [trustWorkLogoDataUrl, tenantLogo] = await Promise.all([
+    const [trustWorkLogoDataUrl, tenantLogo, upiQrDataUrl] = await Promise.all([
       loadTrustWorkLogoDataUrl(),
       loadTenantLogoForPdf(tenantLogoSrc),
+      includeUpiQr ? loadTrustWorkUpiQrDataUrl() : Promise.resolve(null),
     ]);
 
-    const headerBottomY = 92;
+    const hasTwGst = Boolean(effectiveTrustworkGst);
+    const headerBottomY = hasTwGst ? 104 : 92;
     if (trustWorkLogoDataUrl) {
       const logoH = 30;
       const logoW = (179 / 54) * logoH;
@@ -283,11 +340,15 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
     doc.text(TRUSTWORK_COMPANY_NAME, marginX, trustWorkLogoDataUrl ? 72 : 42);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
+    const contactY = trustWorkLogoDataUrl ? 84 : 54;
     doc.text(
       `${TRUSTWORK_BRAND.website}  |  ${TRUSTWORK_BRAND.email}  |  ${TRUSTWORK_BRAND.phone}`,
       marginX,
-      trustWorkLogoDataUrl ? 84 : 54
+      contactY
     );
+    if (hasTwGst) {
+      doc.text(`GSTIN: ${effectiveTrustworkGst}`, marginX, contactY + 11);
+    }
 
     doc.setFontSize(18);
     doc.setTextColor(15, 23, 42);
@@ -307,7 +368,7 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
 
     const billBoxY = headerBottomY + 14;
     let tenantTextX = marginX + 12;
-    const billBoxH = 68;
+    const billBoxH = 76;
 
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(226, 232, 240);
@@ -349,7 +410,8 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
     drawPdfEmployeeBadge(doc, badgeX, billBoxY + 32, empCountStr);
 
     const tenantSubParts: string[] = [`Code: ${selectedTenant.slug}`];
-    if (selectedTenant.gst_number) tenantSubParts.push(`GSTIN: ${selectedTenant.gst_number}`);
+    if (effectiveTenantGst) tenantSubParts.push(`GSTIN: ${effectiveTenantGst}`);
+    if (effectiveTenantEmail) tenantSubParts.push(`Email: ${effectiveTenantEmail}`);
     if (selectedTenant.address) tenantSubParts.push(selectedTenant.address);
     doc.setFontSize(8.5);
     doc.setTextColor(71, 85, 105);
@@ -358,6 +420,15 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
     });
 
     const tableStartY = billBoxY + billBoxH + 20;
+
+    const footRows: string[][] =
+      effectiveGstRate > 0
+        ? [
+            ['', '', 'Subtotal', formatMoneyPdf(subtotalAmount)],
+            ['', '', `GST (${effectiveGstRate}%)`, formatMoneyPdf(gstAmount)],
+            ['', '', 'Total Amount', formatMoneyPdf(totalAmount)],
+          ]
+        : [['', '', 'Total Amount', formatMoneyPdf(totalAmount)]];
 
     autoTable(doc, {
       startY: tableStartY,
@@ -369,7 +440,7 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
         item.period,
         formatMoneyPdf(item.amount),
       ]),
-      foot: [['', '', 'Total Amount', formatMoneyPdf(totalAmount)]],
+      foot: footRows,
       theme: 'grid',
       headStyles: {
         fillColor: [30, 41, 59],
@@ -400,17 +471,64 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
       (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ??
       tableStartY + 120;
 
+    let cursorY = finalY + 20;
+    const pageHeight = doc.internal.pageSize.getHeight();
     const thankText = thankYouMessage.trim();
     if (thankText) {
-      const msgY = finalY + 24;
+      if (cursorY + 54 > pageHeight - 52) {
+        doc.addPage();
+        cursorY = 44;
+      }
       doc.setFillColor(236, 253, 245);
       doc.setDrawColor(167, 243, 208);
-      doc.roundedRect(marginX, msgY, pageWidth - marginX * 2, 54, 6, 6, 'FD');
+      doc.roundedRect(marginX, cursorY, pageWidth - marginX * 2, 50, 6, 6, 'FD');
       doc.setFontSize(9.5);
       doc.setTextColor(6, 95, 70);
-      doc.text(thankText, pageWidth / 2, msgY + 24, {
+      doc.text(thankText, pageWidth / 2, cursorY + 22, {
         align: 'center',
         maxWidth: pageWidth - marginX * 2 - 28,
+      });
+      cursorY += 66;
+    }
+
+    if (includeUpiQr) {
+      const upiBoxH = 92;
+      if (cursorY + upiBoxH > pageHeight - 52) {
+        doc.addPage();
+        cursorY = 44;
+      }
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.roundedRect(marginX, cursorY, pageWidth - marginX * 2, upiBoxH, 6, 6, 'FD');
+
+      let upiTextX = marginX + 14;
+      if (upiQrDataUrl) {
+        const qrSize = 72;
+        const qrX = marginX + 12;
+        const qrY = cursorY + (upiBoxH - qrSize) / 2;
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(qrX - 2, qrY - 2, qrSize + 4, qrSize + 4, 4, 4, 'FD');
+        doc.addImage(upiQrDataUrl, 'PNG', qrX, qrY, qrSize, qrSize);
+        upiTextX = qrX + qrSize + 18;
+      }
+
+      doc.setFontSize(8);
+      doc.setTextColor(100, 116, 139);
+      doc.text('PAY VIA UPI', upiTextX, cursorY + 22);
+
+      doc.setFontSize(10.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(`UPI ID: ${TRUSTWORK_UPI_ID}`, upiTextX, cursorY + 38);
+
+      doc.setFontSize(9.5);
+      doc.setTextColor(51, 65, 85);
+      doc.text(`Payee: ${TRUSTWORK_UPI_PAYEE}`, upiTextX, cursorY + 54);
+
+      doc.setFontSize(8.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text(TRUSTWORK_UPI_NOTE, upiTextX, cursorY + 72, {
+        maxWidth: pageWidth - marginX - upiTextX - 12,
       });
     }
 
@@ -561,6 +679,46 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
           )}
         </div>
 
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Tenant GSTIN (Optional)
+            </label>
+            <input
+              type="text"
+              value={tenantGstInput}
+              onChange={(e) => setTenantGstInput(e.target.value.toUpperCase())}
+              placeholder="Auto-fetched if saved"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs uppercase"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Tenant Email (Optional)
+            </label>
+            <input
+              type="email"
+              value={tenantEmailInput}
+              onChange={(e) => setTenantEmailInput(e.target.value)}
+              placeholder="Auto-fetched if saved"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-slate-700">
+            TrustWork GSTIN (Optional)
+          </label>
+          <input
+            type="text"
+            value={trustworkGstInput}
+            onChange={(e) => handleTrustworkGstChange(e.target.value)}
+            placeholder="Optional — printed in TrustWork bill header"
+            className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs uppercase"
+          />
+        </div>
+
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">Bill Number</label>
@@ -674,6 +832,31 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
               </div>
             )}
           </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5">
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+              <input
+                type="checkbox"
+                checked={includeGst}
+                onChange={(e) => setIncludeGst(e.target.checked)}
+              />
+              <span>Add GST (%)</span>
+            </label>
+            {includeGst && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.5"
+                  value={gstRateInput}
+                  onChange={(e) => setGstRateInput(e.target.value)}
+                  className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-right text-xs font-semibold"
+                />
+                <span className="text-xs text-slate-500">%</span>
+              </div>
+            )}
+          </div>
         </div>
 
         <div>
@@ -687,6 +870,15 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
             className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
           />
         </div>
+
+        <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700">
+          <input
+            type="checkbox"
+            checked={includeUpiQr}
+            onChange={(e) => setIncludeUpiQr(e.target.checked)}
+          />
+          <span>Include UPI QR Payment ({TRUSTWORK_UPI_ID})</span>
+        </label>
 
         <div className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
           PDF file name: <span className="font-mono font-semibold text-slate-800">{pdfFileName}</span>
@@ -751,6 +943,11 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
                 {TRUSTWORK_BRAND.website} &middot; {TRUSTWORK_BRAND.email} &middot;{' '}
                 {TRUSTWORK_BRAND.phone}
               </p>
+              {effectiveTrustworkGst && (
+                <p className="mt-0.5 font-mono text-[11px] font-medium text-slate-600">
+                  GSTIN: {effectiveTrustworkGst}
+                </p>
+              )}
             </div>
             <div className="text-right">
               <p className="text-base font-extrabold tracking-tight text-slate-900">SERVICE BILL</p>
@@ -786,10 +983,15 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
                     {employeeCount}
                   </span>
                 </div>
-                <p className="truncate text-xs text-slate-500">
-                  Code: {selectedTenant.slug}
-                  {selectedTenant.gst_number ? ` · GSTIN: ${selectedTenant.gst_number}` : ''}
-                  {selectedTenant.address ? ` · ${selectedTenant.address}` : ''}
+                <p className="text-xs text-slate-500">
+                  {[
+                    `Code: ${selectedTenant.slug}`,
+                    effectiveTenantGst ? `GSTIN: ${effectiveTenantGst}` : '',
+                    effectiveTenantEmail ? `Email: ${effectiveTenantEmail}` : '',
+                    selectedTenant.address || '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </p>
               </div>
             </div>
@@ -829,6 +1031,26 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
                 )}
               </tbody>
               <tfoot>
+                {effectiveGstRate > 0 && (
+                  <>
+                    <tr className="border-t border-slate-200 bg-slate-50 text-slate-700">
+                      <td colSpan={3} className="px-3 py-2 text-right font-medium">
+                        Subtotal
+                      </td>
+                      <td className="px-3 py-2 text-right font-semibold">
+                        {formatMoneyDisplay(subtotalAmount)}
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-50 text-slate-700">
+                      <td colSpan={3} className="px-3 py-2 text-right font-medium">
+                        GST ({effectiveGstRate}%)
+                      </td>
+                      <td className="px-3 py-2 text-right font-semibold">
+                        {formatMoneyDisplay(gstAmount)}
+                      </td>
+                    </tr>
+                  </>
+                )}
                 <tr className="bg-blue-50 font-bold text-slate-900">
                   <td colSpan={3} className="px-3 py-2.5 text-right">
                     Total Amount
@@ -846,6 +1068,32 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
               {thankYouMessage.trim()}
             </div>
           )}
+
+          {includeUpiQr && (
+            <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <img
+                src="/trustwork-upi-qr.png"
+                alt={`UPI QR for ${TRUSTWORK_UPI_ID}`}
+                className="h-24 w-24 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-1"
+              />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Pay via UPI
+                </p>
+                <p className="font-mono text-xs font-bold text-slate-900">
+                  UPI ID: {TRUSTWORK_UPI_ID}
+                </p>
+                <p className="text-xs font-semibold text-slate-700">
+                  Payee: {TRUSTWORK_UPI_PAYEE}
+                </p>
+                <p className="text-[11px] text-slate-500">{TRUSTWORK_UPI_NOTE}</p>
+              </div>
+            </div>
+          )}
+
+          <div className="border-t border-slate-100 pt-2.5 text-center text-[10px] text-slate-400">
+            Confidential and authorized use only
+          </div>
         </div>
       </div>
     </div>

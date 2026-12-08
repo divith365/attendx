@@ -39,6 +39,11 @@ const mobilePhoneSchema = z
     return normalized;
   });
 
+const optionalEmailSchema = z
+  .union([z.string().trim().email('Invalid tenant email').max(160), z.literal('')])
+  .nullable()
+  .optional();
+
 const createTenantSchema = z.object({
   name: z.string().trim().min(2).max(120),
   slug: z
@@ -50,6 +55,7 @@ const createTenantSchema = z.object({
   timezone: z.string().trim().min(1).max(64).default(DEFAULT_TIMEZONE),
   address: z.string().trim().max(400).nullable().optional(),
   gst_number: z.string().trim().max(30).nullable().optional(),
+  email: optionalEmailSchema,
   admin_name: z.string().trim().min(2).max(100),
   admin_phone: mobilePhoneSchema,
   admin_pin: z.string().regex(/^\d{6}$/, 'Temporary admin PIN must be 6 digits'),
@@ -68,6 +74,7 @@ const updateTenantSchema = z.object({
   timezone: z.string().trim().min(1).max(64).optional(),
   address: z.string().trim().max(400).nullable().optional(),
   gst_number: z.string().trim().max(30).nullable().optional(),
+  email: optionalEmailSchema,
   remove_logo: z.boolean().optional(),
 });
 
@@ -98,6 +105,7 @@ async function parseTenantRequestPayload(req: Request): Promise<{
       'status',
       'address',
       'gst_number',
+      'email',
       'admin_name',
       'admin_phone',
       'admin_pin',
@@ -194,11 +202,12 @@ superadminRoutes.post('/tenants', async (c) => {
 
   const addressVal = data.address && data.address.length > 0 ? data.address : null;
   const gstVal = data.gst_number && data.gst_number.length > 0 ? data.gst_number.toUpperCase() : null;
+  const emailVal = data.email && data.email.length > 0 ? data.email.toLowerCase() : null;
 
   await c.env.DB.batch([
     c.env.DB.prepare(
-      `INSERT INTO tenants (id, slug, name, status, plan, timezone, address, gst_number, logo_r2_key, created_at, updated_at)
-       VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO tenants (id, slug, name, status, plan, timezone, address, gst_number, email, logo_r2_key, created_at, updated_at)
+       VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       tenantId,
       data.slug,
@@ -207,6 +216,7 @@ superadminRoutes.post('/tenants', async (c) => {
       data.timezone,
       addressVal,
       gstVal,
+      emailVal,
       logoR2Key,
       now,
       now
@@ -244,6 +254,7 @@ superadminRoutes.post('/tenants', async (c) => {
       plan: data.plan,
       address: addressVal,
       gst_number: gstVal,
+      email: emailVal,
       has_logo: Boolean(logoR2Key),
       admin_phone: data.admin_phone,
     },
@@ -318,6 +329,12 @@ superadminRoutes.patch('/tenants/:id', async (c) => {
         ? updates.gst_number.toUpperCase()
         : null
       : ((existing.gst_number as string | null) ?? null);
+  const nextEmail =
+    updates.email !== undefined
+      ? updates.email && updates.email.length > 0
+        ? updates.email.toLowerCase()
+        : null
+      : ((existing.email as string | null) ?? null);
 
   const now = new Date().toISOString();
   await c.env.DB.prepare(
@@ -329,6 +346,7 @@ superadminRoutes.patch('/tenants/:id', async (c) => {
          timezone = COALESCE(?, timezone),
          address = ?,
          gst_number = ?,
+         email = ?,
          logo_r2_key = ?,
          updated_at = ?
      WHERE id = ?`
@@ -341,6 +359,7 @@ superadminRoutes.patch('/tenants/:id', async (c) => {
       updates.timezone ?? null,
       nextAddress,
       nextGst,
+      nextEmail,
       nextLogoKey,
       now,
       tenantId
@@ -353,7 +372,13 @@ superadminRoutes.patch('/tenants/:id', async (c) => {
     actorId: session.sub,
     action: 'update_tenant',
     oldValue: existing,
-    newValue: { ...updates, address: nextAddress, gst_number: nextGst, logo_r2_key: nextLogoKey },
+    newValue: {
+      ...updates,
+      address: nextAddress,
+      gst_number: nextGst,
+      email: nextEmail,
+      logo_r2_key: nextLogoKey,
+    },
     reason: 'Superadmin updated tenant',
   });
 
