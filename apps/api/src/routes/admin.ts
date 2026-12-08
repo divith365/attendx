@@ -33,7 +33,7 @@ import {
   getTenantSettings,
   parseFaceRegistrationFormData,
 } from '../lib/punch-helpers.js';
-import { storeTenantLogo } from '../lib/tenant-logo.js';
+import { deleteTenantLogo, storeTenantLogo } from '../lib/tenant-logo.js';
 import { requireAuth } from '../middleware/auth.js';
 
 const adminRoutes = new Hono<AppEnv>();
@@ -1764,6 +1764,7 @@ adminRoutes.post('/branding', async (c) => {
   let nextShortName: string | null = existing.short_name;
   let removeLogo = false;
   let logoFile: { arrayBuffer: () => Promise<ArrayBuffer>; type?: string } | null = null;
+  let logo192File: { arrayBuffer: () => Promise<ArrayBuffer>; type?: string } | null = null;
 
   const ct = c.req.header('content-type') || '';
   if (ct.includes('multipart/form-data')) {
@@ -1784,6 +1785,10 @@ adminRoutes.post('/branding', async (c) => {
     if (typeof rawLogo === 'object' && rawLogo !== null && 'arrayBuffer' in rawLogo) {
       logoFile = rawLogo as { arrayBuffer: () => Promise<ArrayBuffer>; type?: string };
     }
+    const rawLogo192 = form.get('logo_192') as unknown;
+    if (typeof rawLogo192 === 'object' && rawLogo192 !== null && 'arrayBuffer' in rawLogo192) {
+      logo192File = rawLogo192 as { arrayBuffer: () => Promise<ArrayBuffer>; type?: string };
+    }
   } else {
     const body = (await c.req.json().catch(() => null)) as {
       short_name?: string | null;
@@ -1803,18 +1808,18 @@ adminRoutes.post('/branding', async (c) => {
 
   let nextLogoKey = existing.logo_r2_key;
   if (logoFile) {
-    const stored = await storeTenantLogo(c.env.SELFIE_BUCKET, tenantId, logoFile);
+    const stored = await storeTenantLogo(c.env.SELFIE_BUCKET, tenantId, logoFile, logo192File);
     if (stored.error) {
       return c.json({ error: stored.error }, 400);
     }
     if (stored.key) {
       if (nextLogoKey) {
-        await c.env.SELFIE_BUCKET.delete(nextLogoKey).catch(() => {});
+        await deleteTenantLogo(c.env.SELFIE_BUCKET, nextLogoKey);
       }
       nextLogoKey = stored.key;
     }
   } else if (removeLogo && nextLogoKey) {
-    await c.env.SELFIE_BUCKET.delete(nextLogoKey).catch(() => {});
+    await deleteTenantLogo(c.env.SELFIE_BUCKET, nextLogoKey);
     nextLogoKey = null;
   }
 

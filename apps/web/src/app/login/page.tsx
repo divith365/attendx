@@ -144,6 +144,7 @@ export default function LoginPage() {
   }, [router]);
 
   useEffect(() => {
+    if (resolvingTenant && !resolvedTenant) return;
     syncTenantPwaHead({
       slug: resolvedTenant?.slug || (hasSlugFromUrl ? tenantSlug : null),
       appName: resolvedTenant?.app_name,
@@ -151,7 +152,7 @@ export default function LoginPage() {
       iconUrl: resolvedTenant?.logo_url ? resolveFileUrl(resolvedTenant.logo_url) : null,
       logoVersion: resolvedTenant?.logo_version,
     });
-  }, [resolvedTenant, hasSlugFromUrl, tenantSlug]);
+  }, [resolvedTenant, resolvingTenant, hasSlugFromUrl, tenantSlug]);
 
   const resolveTenant = async (slug: string) => {
     const clean = slug.trim().toLowerCase();

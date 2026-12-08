@@ -17,7 +17,7 @@ import type { AppEnv } from '../types.js';
 import { hashSecret, signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { getTenantSettings } from '../lib/punch-helpers.js';
-import { storeTenantLogo } from '../lib/tenant-logo.js';
+import { deleteTenantLogo, deriveLogo192Key, storeTenantLogo } from '../lib/tenant-logo.js';
 import { runTenantFaceRollup } from '../lib/face-rollup.js';
 import { requireAuth } from '../middleware/auth.js';
 
@@ -84,6 +84,7 @@ const resetPinSchema = z.object({
 async function parseTenantRequestPayload(req: Request): Promise<{
   fields: Record<string, unknown>;
   logoFile: File | null;
+  logo192File: File | null;
 }> {
   const ct = req.headers.get('content-type') || '';
   if (ct.includes('multipart/form-data')) {
@@ -115,10 +116,15 @@ async function parseTenantRequestPayload(req: Request): Promise<{
       typeof rawLogo === 'object' && rawLogo !== null && 'arrayBuffer' in rawLogo
         ? (rawLogo as File)
         : null;
-    return { fields, logoFile };
+    const rawLogo192 = form.get('logo_192') as unknown;
+    const logo192File =
+      typeof rawLogo192 === 'object' && rawLogo192 !== null && 'arrayBuffer' in rawLogo192
+        ? (rawLogo192 as File)
+        : null;
+    return { fields, logoFile, logo192File };
   }
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
-  return { fields: body && typeof body === 'object' ? body : {}, logoFile: null };
+  return { fields: body && typeof body === 'object' ? body : {}, logoFile: null, logo192File: null };
 }
 
 async function withTenantLogoUrl<T extends Record<string, unknown>>(
@@ -152,7 +158,7 @@ superadminRoutes.get('/tenants', async (c) => {
 
 superadminRoutes.post('/tenants', async (c) => {
   const session = c.get('session');
-  const { fields, logoFile } = await parseTenantRequestPayload(c.req.raw);
+  const { fields, logoFile, logo192File } = await parseTenantRequestPayload(c.req.raw);
   const parsed = createTenantSchema.safeParse(fields);
   if (!parsed.success) {
     return c.json({ error: 'Invalid tenant payload', details: parsed.error.flatten() }, 400);
@@ -181,7 +187,7 @@ superadminRoutes.post('/tenants', async (c) => {
 
   let logoR2Key: string | null = null;
   if (logoFile) {
-    const stored = await storeTenantLogo(c.env.SELFIE_BUCKET, tenantId, logoFile);
+    const stored = await storeTenantLogo(c.env.SELFIE_BUCKET, tenantId, logoFile, logo192File);
     if (stored.error) return c.json({ error: stored.error }, 400);
     logoR2Key = stored.key ?? null;
   }
@@ -255,7 +261,7 @@ superadminRoutes.post('/tenants', async (c) => {
 superadminRoutes.patch('/tenants/:id', async (c) => {
   const session = c.get('session');
   const tenantId = c.req.param('id');
-  const { fields, logoFile } = await parseTenantRequestPayload(c.req.raw);
+  const { fields, logoFile, logo192File } = await parseTenantRequestPayload(c.req.raw);
   const parsed = updateTenantSchema.safeParse(fields);
   if (!parsed.success) {
     return c.json({ error: 'Invalid update payload', details: parsed.error.flatten() }, 400);
@@ -287,16 +293,16 @@ superadminRoutes.patch('/tenants/:id', async (c) => {
 
   let nextLogoKey = (existing.logo_r2_key as string | null) ?? null;
   if (logoFile) {
-    const stored = await storeTenantLogo(c.env.SELFIE_BUCKET, tenantId, logoFile);
+    const stored = await storeTenantLogo(c.env.SELFIE_BUCKET, tenantId, logoFile, logo192File);
     if (stored.error) return c.json({ error: stored.error }, 400);
     if (stored.key) {
       if (nextLogoKey) {
-        await c.env.SELFIE_BUCKET.delete(nextLogoKey).catch(() => {});
+        await deleteTenantLogo(c.env.SELFIE_BUCKET, nextLogoKey);
       }
       nextLogoKey = stored.key;
     }
   } else if (updates.remove_logo && nextLogoKey) {
-    await c.env.SELFIE_BUCKET.delete(nextLogoKey).catch(() => {});
+    await deleteTenantLogo(c.env.SELFIE_BUCKET, nextLogoKey);
     nextLogoKey = null;
   }
 
@@ -386,7 +392,11 @@ superadminRoutes.delete('/tenants/:id', async (c) => {
   ]);
 
   const r2Keys: string[] = [];
-  if (tenant.logo_r2_key) r2Keys.push(tenant.logo_r2_key);
+  if (tenant.logo_r2_key) {
+    r2Keys.push(tenant.logo_r2_key);
+    const key192 = deriveLogo192Key(tenant.logo_r2_key);
+    if (key192) r2Keys.push(key192);
+  }
   for (const r of faceKeys.results) {
     if (r.photo_r2_key) r2Keys.push(r.photo_r2_key);
   }

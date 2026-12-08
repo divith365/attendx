@@ -19,7 +19,11 @@ import {
   verifySecret,
   verifySessionJwt,
 } from '../lib/crypto.js';
-import { extractLogoVersion, inferImageMimeType } from '../lib/tenant-logo.js';
+import {
+  deriveLogo192Key,
+  extractLogoVersion,
+  inferImageMimeType,
+} from '../lib/tenant-logo.js';
 import { checkRateLimit } from '../lib/rate-limit.js';
 import { ensureBootstrapSuperadmin } from '../lib/bootstrap.js';
 import { writeAuditLog } from '../lib/audit.js';
@@ -162,19 +166,27 @@ authRoutes.get('/tenants/manifest', async (c) => {
   ];
 
   const manifest = tenant
-    ? (() => {
+    ? await (async () => {
         const appName = formatTenantAppName(tenant.name, tenant.short_name);
         const logoVer = extractLogoVersion(tenant.logo_r2_key);
-        const icons = tenant.logo_r2_key
-          ? (() => {
-              const iconType = inferImageMimeType(tenant.logo_r2_key);
-              const iconSrc = `/api/tenants/icon?slug=${encodeURIComponent(tenant.slug)}&v=${encodeURIComponent(logoVer || '1')}`;
-              return [
-                { src: iconSrc, sizes: '192x192', type: iconType, purpose: 'any' },
-                { src: iconSrc, sizes: '512x512', type: iconType, purpose: 'any' },
+        let icons = defaultIcons;
+        if (tenant.logo_r2_key) {
+          const iconType = inferImageMimeType(tenant.logo_r2_key);
+          const key192 = deriveLogo192Key(tenant.logo_r2_key);
+          const has192 = key192
+            ? Boolean(await c.env.SELFIE_BUCKET.head(key192).catch(() => null))
+            : false;
+          const baseSrc = `/api/tenants/icon?slug=${encodeURIComponent(tenant.slug)}&v=${encodeURIComponent(logoVer || '1')}`;
+          icons = has192
+            ? [
+                { src: `${baseSrc}&size=192`, sizes: '192x192', type: iconType, purpose: 'any' },
+                { src: `${baseSrc}&size=512`, sizes: '512x512', type: iconType, purpose: 'any' },
+              ]
+            : [
+                { src: baseSrc, sizes: '192x192', type: iconType, purpose: 'any' },
+                { src: baseSrc, sizes: '512x512', type: iconType, purpose: 'any' },
               ];
-            })()
-          : defaultIcons;
+        }
 
         return {
           id: `/login?tenant=${encodeURIComponent(tenant.slug)}`,
@@ -222,7 +234,10 @@ authRoutes.get('/tenants/icon', async (c) => {
       .bind(slug)
       .first<{ logo_r2_key: string | null }>();
     if (tenant?.logo_r2_key) {
-      const obj = await c.env.SELFIE_BUCKET.get(tenant.logo_r2_key);
+      const key192 = size === '192' ? deriveLogo192Key(tenant.logo_r2_key) : null;
+      const obj =
+        (key192 ? await c.env.SELFIE_BUCKET.get(key192) : null) ||
+        (await c.env.SELFIE_BUCKET.get(tenant.logo_r2_key));
       if (obj) {
         const headers = new Headers();
         headers.set(

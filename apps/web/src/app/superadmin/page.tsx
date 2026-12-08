@@ -25,6 +25,7 @@ import {
   type TenantAdmin,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl, setSuperadminTenantScope } from '@/lib/api';
+import { normalizeLogoPair } from '@/lib/logo-upload-client';
 import { ConsoleSidebarLayout } from '@/components/ConsoleSidebarLayout';
 import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
@@ -186,7 +187,12 @@ export default function SuperadminDashboard() {
       fd.append('admin_name', form.admin_name);
       fd.append('admin_phone', form.admin_phone);
       fd.append('admin_pin', form.admin_pin);
-      if (createLogoFile) fd.append('logo', createLogoFile);
+      if (createLogoFile) {
+        const { blob512, blob192, previewUrl } = await normalizeLogoPair(createLogoFile);
+        URL.revokeObjectURL(previewUrl);
+        fd.append('logo', blob512, 'logo.png');
+        fd.append('logo_192', blob192, 'logo-192.png');
+      }
 
       await apiRequest('/api/superadmin/tenants', {
         method: 'POST',
@@ -240,7 +246,10 @@ export default function SuperadminDashboard() {
       fd.append('address', editForm.address.trim());
       fd.append('gst_number', editForm.gst_number.trim());
       if (editLogoFile) {
-        fd.append('logo', editLogoFile);
+        const { blob512, blob192, previewUrl } = await normalizeLogoPair(editLogoFile);
+        URL.revokeObjectURL(previewUrl);
+        fd.append('logo', blob512, 'logo.png');
+        fd.append('logo_192', blob192, 'logo-192.png');
       } else if (removeEditLogo) {
         fd.append('remove_logo', 'true');
       }

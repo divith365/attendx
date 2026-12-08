@@ -52,3 +52,20 @@ export async function normalizeLogoToPng(
     URL.revokeObjectURL(objectUrl);
   }
 }
+
+export async function normalizeLogoPair(file: File): Promise<{
+  blob512: Blob;
+  blob192: Blob;
+  previewUrl: string;
+}> {
+  const [res512, res192] = await Promise.all([
+    normalizeLogoToPng(file, 512),
+    normalizeLogoToPng(file, 192),
+  ]);
+  URL.revokeObjectURL(res192.previewUrl);
+  return {
+    blob512: res512.blob,
+    blob192: res192.blob,
+    previewUrl: res512.previewUrl,
+  };
+}

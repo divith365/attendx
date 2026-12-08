@@ -13,7 +13,7 @@ import {
   type TenantSettings,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
-import { normalizeLogoToPng } from '@/lib/logo-upload-client';
+import { normalizeLogoPair } from '@/lib/logo-upload-client';
 
 const WEEKDAY_OPTIONS = [
   { value: 0, label: 'Sun' },
@@ -47,6 +47,7 @@ export function ShiftsSettingsTab({
 
   const [shortNameInput, setShortNameInput] = useState(tenantShortName || '');
   const [pendingLogoBlob, setPendingLogoBlob] = useState<Blob | null>(null);
+  const [pendingLogoBlob192, setPendingLogoBlob192] = useState<Blob | null>(null);
   const [pendingLogoPreview, setPendingLogoPreview] = useState<string | null>(null);
   const [removeLogo, setRemoveLogo] = useState(false);
   const [savingBranding, setSavingBranding] = useState(false);
@@ -78,11 +79,12 @@ export function ShiftsSettingsTab({
     if (!file) return;
     setError(null);
     try {
-      const { blob, previewUrl } = await normalizeLogoToPng(file, 512);
+      const { blob512, blob192, previewUrl } = await normalizeLogoPair(file);
       if (pendingLogoPreview) {
         URL.revokeObjectURL(pendingLogoPreview);
       }
-      setPendingLogoBlob(blob);
+      setPendingLogoBlob(blob512);
+      setPendingLogoBlob192(blob192);
       setPendingLogoPreview(previewUrl);
       setRemoveLogo(false);
     } catch (err) {
@@ -100,6 +102,9 @@ export function ShiftsSettingsTab({
       fd.append('short_name', shortNameInput.trim());
       if (pendingLogoBlob) {
         fd.append('logo', pendingLogoBlob, 'logo.png');
+        if (pendingLogoBlob192) {
+          fd.append('logo_192', pendingLogoBlob192, 'logo-192.png');
+        }
       } else if (removeLogo) {
         fd.append('remove_logo', 'true');
       }
@@ -111,6 +116,7 @@ export function ShiftsSettingsTab({
         URL.revokeObjectURL(pendingLogoPreview);
       }
       setPendingLogoBlob(null);
+      setPendingLogoBlob192(null);
       setPendingLogoPreview(null);
       setRemoveLogo(false);
       if (onRefreshUser) {
