@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   Pencil,
   Plus,
+  Receipt,
   RefreshCw,
   ScanFace,
   Shield,
@@ -29,6 +30,7 @@ import { normalizeLogoPair } from '@/lib/logo-upload-client';
 import { ConsoleSidebarLayout } from '@/components/ConsoleSidebarLayout';
 import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
+import { BillingTab } from '@/components/superadmin/BillingTab';
 import { FaceHealthTab } from '@/components/superadmin/FaceHealthTab';
 import { useAuthSession } from '@/components/useAuthSession';
 
@@ -73,7 +75,7 @@ export default function SuperadminDashboard() {
   const { user, loading, logout } = useAuthSession('superadmin');
   const [tenants, setTenants] = useState<TenantRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<SuperadminAuditRow[]>([]);
-  const [tab, setTab] = useState<'tenants' | 'audit' | 'face'>('tenants');
+  const [tab, setTab] = useState<'tenants' | 'billing' | 'audit' | 'face'>('tenants');
   const [auditTenantFilter, setAuditTenantFilter] = useState<string>('all');
   const [auditActorFilter, setAuditActorFilter] = useState<string>('all');
   const [auditActionFilter, setAuditActionFilter] = useState<string>('all');
@@ -366,6 +368,7 @@ export default function SuperadminDashboard() {
 
   const saNavItems = [
     { id: 'tenants', label: 'Tenants', icon: <Building2 className="h-4 w-4" /> },
+    { id: 'billing', label: 'Payment & Billing', icon: <Receipt className="h-4 w-4" /> },
     { id: 'audit', label: 'Platform Audit Log', icon: <FileSearch className="h-4 w-4" /> },
     { id: 'face', label: 'Face Quality & Tuning', icon: <ScanFace className="h-4 w-4" /> },
   ];
@@ -378,7 +381,7 @@ export default function SuperadminDashboard() {
       theme="superadmin"
       navItems={saNavItems}
       activeId={tab}
-      onSelect={(id) => setTab(id as 'tenants' | 'audit' | 'face')}
+      onSelect={(id) => setTab(id as 'tenants' | 'billing' | 'audit' | 'face')}
       onLogout={logout}
       headerRight={<TrustWorkLogoButton align="right" />}
     >
@@ -847,6 +850,8 @@ export default function SuperadminDashboard() {
             </div>
           </div>
         )}
+
+        {tab === 'billing' && <BillingTab tenants={tenants} />}
 
         {tab === 'face' && <FaceHealthTab />}
 
