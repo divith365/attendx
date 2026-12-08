@@ -21,7 +21,7 @@ import {
   type SessionUser,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
-import { ensureDeviceId, requestPersistentStorage } from '@/lib/device-id';
+import { ensureDeviceId, getDeviceFingerprint, requestPersistentStorage } from '@/lib/device-id';
 import { InstallAppBanner } from '@/components/InstallAppBanner';
 import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
@@ -202,20 +202,22 @@ export default function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
+      const devId = await ensureDeviceId().catch(() => '');
       const res = await apiRequest<{ user: SessionUser }>('/api/auth/login', {
         method: 'POST',
+        headers: devId ? { 'X-Device-Id': devId } : undefined,
         body: JSON.stringify({
           tenant_slug: cleanSlug,
           phone: cleanPhone,
           pin: cleanPin,
           role: roleValue,
+          device_meta: getDeviceFingerprint(),
         }),
       });
 
       window.localStorage.setItem('att_last_tenant', cleanSlug);
       window.localStorage.setItem(`att_last_phone_${cleanSlug}`, cleanPhone);
       window.localStorage.setItem('att_last_phone', cleanPhone);
-      await ensureDeviceId();
       await requestPersistentStorage();
 
       if (res.user.must_change_pin) {

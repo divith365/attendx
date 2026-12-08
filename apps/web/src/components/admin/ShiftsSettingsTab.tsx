@@ -61,6 +61,8 @@ export function ShiftsSettingsTab({
     one_punch_per_day: settings.one_punch_per_day !== 0,
     weekly_off_days: parseWeeklyOffDays(settings.weekly_off_days),
     emp_code_start: settings.emp_code_start || DEFAULT_EMP_CODE_START,
+    block_shared_device: settings.block_shared_device !== 0,
+    require_device_approval: settings.require_device_approval !== 0,
   });
 
   const [shiftForm, setShiftForm] = useState({
@@ -154,6 +156,8 @@ export function ShiftsSettingsTab({
           one_punch_per_day: rules.one_punch_per_day ? 1 : 0,
           weekly_off_days: rules.weekly_off_days.join(','),
           emp_code_start: trimmedEmpStart,
+          block_shared_device: rules.block_shared_device ? 1 : 0,
+          require_device_approval: rules.require_device_approval ? 1 : 0,
         }),
       });
       setSavedMsg('Attendance rules updated.');
@@ -391,6 +395,28 @@ export function ShiftsSettingsTab({
             />
             <span>
               Allow employee remote face self-registration (requires liveness + admin approval)
+            </span>
+          </label>
+          <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={rules.block_shared_device}
+              onChange={(e) => setRules({ ...rules, block_shared_device: e.target.checked })}
+            />
+            <span>
+              Block shared phones (1 phone = 1 employee; prevents proxy login &amp; punch)
+            </span>
+          </label>
+          <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={rules.require_device_approval}
+              onChange={(e) => setRules({ ...rules, require_device_approval: e.target.checked })}
+            />
+            <span>
+              Require Admin approval when an employee punches from a new/unrecognized phone
             </span>
           </label>
         </div>

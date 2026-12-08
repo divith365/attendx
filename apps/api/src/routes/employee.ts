@@ -17,12 +17,16 @@ import { writeAuditLog } from '../lib/audit.js';
 import {
   appendFlag,
   computeDescriptorSpread,
+  evaluateEmployeeDevice,
+  fetchEmployeeAndSharedDevices,
   findOpenPunchIn,
   getEmployeeShift,
   getTenantSettings,
   hasCompletedDailyAttendance,
   hasCompletedDailyAttendanceFromRows,
+  parseDeviceMeta,
   parseFaceRegistrationFormData,
+  prepareUpsertEmployeeDeviceStmt,
 } from '../lib/punch-helpers.js';
 import { requireAuth } from '../middleware/auth.js';
 
@@ -38,6 +42,7 @@ function buildPunchAuditSummary(params: {
   accuracy: number;
   minGpsAccuracyM: number;
   newDevice: number;
+  sharedOwnerName?: string | null;
   isWfh?: boolean;
   lat?: number;
   lng?: number;
@@ -70,6 +75,12 @@ function buildPunchAuditSummary(params: {
   const action = params.status === 'pending' ? 'punch_pending' : 'punch_rejected';
   let summary: string;
   switch (params.reason) {
+    case 'shared_device':
+      summary = `${params.employeeName} tried punch ${dir} from a phone registered to ${params.sharedOwnerName || 'another employee'}`;
+      break;
+    case 'new_device_approval':
+      summary = `${params.employeeName} punched ${dir} from an unrecognized phone (awaiting admin approval)`;
+      break;
     case 'outside_fence':
       summary = `${params.employeeName} tried punch ${dir} from outside fence${
         distTxt && params.locationName ? ` (${distTxt} from ${params.locationName})` : ''
@@ -222,6 +233,40 @@ employeeRoutes.post('/me/faces', async (c) => {
   }
 
   const now = new Date().toISOString();
+  const regDeviceId = (c.req.header('X-Device-Id') || '').trim() || null;
+  if (regDeviceId) {
+    const devRows = await fetchEmployeeAndSharedDevices(
+      c.env.DB,
+      tenantId,
+      session.sub,
+      regDeviceId
+    );
+    const { existingDevice, ownCount, sharedOwner } = evaluateEmployeeDevice(
+      devRows,
+      session.sub,
+      regDeviceId
+    );
+    if (sharedOwner && settings.block_shared_device !== 0) {
+      return c.json(
+        {
+          error: `This phone is already registered to another employee (${sharedOwner.employee_name}). Use your own phone or ask your Admin to unbind the device.`,
+          code: 'SHARED_DEVICE',
+        },
+        403
+      );
+    }
+    if (ownCount === 0 || existingDevice) {
+      await prepareUpsertEmployeeDeviceStmt(c.env.DB, {
+        existingDeviceId: existingDevice?.id ?? null,
+        tenantId,
+        employeeId: session.sub,
+        deviceId: regDeviceId,
+        now,
+        meta: parseDeviceMeta(form.get('device_meta')),
+      }).run();
+    }
+  }
+
   for (let i = 0; i < descriptors.length; i++) {
     const faceId = crypto.randomUUID();
     const r2Key = `tenants/${tenantId}/faces/${session.sub}/${faceId}.jpg`;
@@ -266,6 +311,7 @@ employeeRoutes.post('/me/faces', async (c) => {
       reg_spread: regSpread,
       reg_min_gap: regMinGap,
       liveness_passed: true,
+      device_id: regDeviceId ?? undefined,
     },
     reason: `${emp.name} submitted ${descriptors.length} self-registration face photo(s) for admin approval`,
   });
@@ -443,22 +489,7 @@ employeeRoutes.post('/punch', async (c) => {
   }
 
   const deviceId = (c.req.header('X-Device-Id') || '').trim() || null;
-  let deviceMeta: {
-    ua?: string;
-    platform?: string;
-    screen?: string;
-    tz?: string;
-    language?: string;
-    dpr?: number;
-  } = {};
-  const metaRaw = form.get('device_meta');
-  if (typeof metaRaw === 'string' && metaRaw.trim()) {
-    try {
-      deviceMeta = JSON.parse(metaRaw);
-    } catch {
-      // Ignore malformed optional metadata
-    }
-  }
+  const deviceMeta = parseDeviceMeta(form.get('device_meta'));
 
   const phoneModel =
     explicitPhoneModel ||
@@ -474,7 +505,7 @@ employeeRoutes.post('/punch', async (c) => {
       : null;
 
   // Run independent employee, status, settings, location, own-face, device, and selfie buffer reads in parallel
-  const [emp, openPunch, settings, allowedLocations, ownFacesRes, deviceRowsRes, selfieBuf] =
+  const [emp, openPunch, settings, allowedLocations, ownFacesRes, deviceRows, selfieBuf] =
     await Promise.all([
       c.env.DB.prepare(
         'SELECT id, shift_id, active, wfh_allowed FROM employees WHERE id = ? AND tenant_id = ?'
@@ -491,13 +522,7 @@ employeeRoutes.post('/punch', async (c) => {
       )
         .bind(tenantId, session.sub)
         .all<{ id: string; employee_id: string; descriptor_json: string }>(),
-      deviceId
-        ? c.env.DB.prepare(
-            'SELECT id, device_id FROM devices WHERE tenant_id = ? AND employee_id = ?'
-          )
-            .bind(tenantId, session.sub)
-            .all<{ id: string; device_id: string }>()
-        : Promise.resolve(null),
+      fetchEmployeeAndSharedDevices(c.env.DB, tenantId, session.sub, deviceId),
       selfieFile ? selfieFile.arrayBuffer() : Promise.resolve(null),
     ]);
 
@@ -557,6 +582,11 @@ employeeRoutes.post('/punch', async (c) => {
 
   const geofence = checkGeofence(lat, lng, allowedLocations);
   const approvedFaceCount = ownFacesRes.results.length;
+  const { existingDevice, ownCount, sharedOwner, newDevice } = evaluateEmployeeDevice(
+    deviceRows,
+    session.sub,
+    deviceId
+  );
 
   let status: 'accepted' | 'pending' | 'rejected' = 'accepted';
   let reason: string | null = null;
@@ -612,8 +642,12 @@ employeeRoutes.post('/punch', async (c) => {
   const isWfhEnabled = emp.wfh_allowed === 1;
   let isWfhPunch = false;
 
-  // Evaluate rules in server-authoritative order per spec section 8
-  if (!isWfhEnabled && accuracy > settings.min_gps_accuracy_m) {
+  // Evaluate rules in server-authoritative order (shared device -> GPS -> geofence -> shift -> liveness/face -> new device)
+  if (sharedOwner && settings.block_shared_device !== 0) {
+    status = 'rejected';
+    reason = 'shared_device';
+    flags = appendFlag(flags, 'shared_device');
+  } else if (!isWfhEnabled && accuracy > settings.min_gps_accuracy_m) {
     status = 'rejected';
     reason = 'poor_gps_accuracy';
   } else if (!isWfhEnabled && allowedLocations.length === 0) {
@@ -671,6 +705,10 @@ employeeRoutes.post('/punch', async (c) => {
         status = 'pending';
         reason = 'lookalike_flag';
         flags = appendFlag(flags, 'lookalike');
+      } else if (newDevice === 1 && settings.require_device_approval !== 0) {
+        status = 'pending';
+        reason = 'new_device_approval';
+        flags = appendFlag(flags, 'new_device');
       }
     }
   }
@@ -683,13 +721,6 @@ employeeRoutes.post('/punch', async (c) => {
   const punchId = crypto.randomUUID();
   const hasSelfie = Boolean(selfieBuf && selfieBuf.byteLength > 0);
   const selfieR2Key = hasSelfie ? `tenants/${tenantId}/selfies/${punchId}.jpg` : null;
-
-  const deviceRows = deviceRowsRes?.results ?? [];
-  const existingDevice = deviceId
-    ? deviceRows.find((d) => d.device_id === deviceId) ?? null
-    : null;
-  // Spec Section 9: If the employee has no devices yet, the first one is not flagged
-  const newDevice = deviceId && !existingDevice ? (deviceRows.length > 0 ? 1 : 0) : 0;
 
   const locationId = isWfhPunch ? null : (geofence.location?.id ?? null);
   const locationName = isWfhPunch ? null : (geofence.location?.name ?? null);
@@ -704,51 +735,23 @@ employeeRoutes.post('/punch', async (c) => {
       ).bind(bestFaceId, tenantId)
     );
   }
-  if (deviceId) {
-    if (existingDevice) {
-      dbWrites.push(
-        c.env.DB.prepare(
-          `UPDATE devices
-           SET last_seen_at = ?,
-               ua = COALESCE(?, ua),
-               platform = COALESCE(?, platform),
-               screen = COALESCE(?, screen),
-               tz = COALESCE(?, tz),
-               language = COALESCE(?, language),
-               dpr = COALESCE(?, dpr)
-           WHERE id = ?`
-        ).bind(
-          serverTime,
-          deviceMeta.ua ?? null,
-          deviceMeta.platform ?? null,
-          deviceMeta.screen ?? null,
-          deviceMeta.tz ?? null,
-          deviceMeta.language ?? null,
-          typeof deviceMeta.dpr === 'number' ? deviceMeta.dpr : null,
-          existingDevice.id
-        )
-      );
-    } else {
-      dbWrites.push(
-        c.env.DB.prepare(
-          `INSERT INTO devices (id, tenant_id, employee_id, device_id, first_seen_at, last_seen_at, ua, platform, screen, tz, language, dpr)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          crypto.randomUUID(),
-          tenantId,
-          session.sub,
-          deviceId,
-          serverTime,
-          serverTime,
-          deviceMeta.ua ?? null,
-          deviceMeta.platform ?? null,
-          deviceMeta.screen ?? null,
-          deviceMeta.tz ?? null,
-          deviceMeta.language ?? null,
-          typeof deviceMeta.dpr === 'number' ? deviceMeta.dpr : null
-        )
-      );
-    }
+  const canBindDeviceNow =
+    Boolean(deviceId) &&
+    !(sharedOwner && settings.block_shared_device !== 0) &&
+    (Boolean(existingDevice) ||
+      ownCount === 0 ||
+      (status === 'accepted' && settings.require_device_approval === 0));
+  if (deviceId && canBindDeviceNow) {
+    dbWrites.push(
+      prepareUpsertEmployeeDeviceStmt(c.env.DB, {
+        existingDeviceId: existingDevice?.id ?? null,
+        tenantId,
+        employeeId: session.sub,
+        deviceId,
+        now: serverTime,
+        meta: deviceMeta,
+      })
+    );
   }
   dbWrites.push(
     c.env.DB.prepare(
@@ -807,6 +810,7 @@ employeeRoutes.post('/punch', async (c) => {
     accuracy,
     minGpsAccuracyM: settings.min_gps_accuracy_m,
     newDevice,
+    sharedOwnerName: sharedOwner?.employee_name ?? null,
     isWfh: isWfhPunch,
     lat,
     lng,

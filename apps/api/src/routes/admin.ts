@@ -30,8 +30,11 @@ import { writeAuditLog } from '../lib/audit.js';
 import {
   appendFlag,
   computeDescriptorSpread,
+  evaluateEmployeeDevice,
+  fetchEmployeeAndSharedDevices,
   getTenantSettings,
   parseFaceRegistrationFormData,
+  prepareUpsertEmployeeDeviceStmt,
 } from '../lib/punch-helpers.js';
 import { deleteTenantLogo, storeTenantLogo } from '../lib/tenant-logo.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -120,6 +123,8 @@ const settingsSchema = z.object({
       message: 'First employee code must be 1–24 characters and end with a number (e.g. EMP001)',
     })
     .optional(),
+  block_shared_device: z.number().int().min(0).max(1).optional().default(1),
+  require_device_approval: z.number().int().min(0).max(1).optional().default(1),
 });
 
 const manualPunchSchema = z.object({
@@ -1325,6 +1330,40 @@ adminRoutes.get('/employees/:id/devices', async (c) => {
   return c.json({ devices: rows.results });
 });
 
+adminRoutes.delete('/employees/:id/devices/:deviceRowId', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const empId = c.req.param('id');
+  const deviceRowId = c.req.param('deviceRowId');
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id, device_id FROM devices WHERE id = ? AND employee_id = ? AND tenant_id = ?'
+  )
+    .bind(deviceRowId, empId, tenantId)
+    .first<{ id: string; device_id: string }>();
+  if (!existing) {
+    return c.json({ error: 'Device record not found' }, 404);
+  }
+
+  await c.env.DB.prepare(
+    'DELETE FROM devices WHERE id = ? AND employee_id = ? AND tenant_id = ?'
+  )
+    .bind(deviceRowId, empId, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'unbind_device',
+    employeeId: empId,
+    oldValue: { device_id: existing.device_id },
+    reason: 'Admin unbound employee device',
+  });
+
+  return c.json({ ok: true });
+});
+
 // ==================== LOCATIONS ====================
 
 adminRoutes.get('/locations', async (c) => {
@@ -1622,6 +1661,14 @@ adminRoutes.put('/settings', async (c) => {
       rawBody.emp_code_start !== undefined && d.emp_code_start
         ? d.emp_code_start
         : oldSettings.emp_code_start || DEFAULT_EMP_CODE_START,
+    block_shared_device:
+      rawBody.block_shared_device !== undefined
+        ? d.block_shared_device
+        : oldSettings.block_shared_device,
+    require_device_approval:
+      rawBody.require_device_approval !== undefined
+        ? d.require_device_approval
+        : oldSettings.require_device_approval,
   };
 
   await c.env.DB.prepare(
@@ -1630,8 +1677,9 @@ adminRoutes.put('/settings', async (c) => {
        selfie_retention_days, one_punch_per_day, allow_self_face_reg, lookalike_margin,
        min_face_det_score, min_face_size_px, min_brightness, max_blur,
        audit_sample_pct, rereg_avg_dist_limit, rereg_pending_count_limit,
-       rereg_spread_max, rereg_spread_min, weekly_off_days, emp_code_start, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       rereg_spread_max, rereg_spread_min, weekly_off_days, emp_code_start,
+       block_shared_device, require_device_approval, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        match_threshold = excluded.match_threshold,
        min_gps_accuracy_m = excluded.min_gps_accuracy_m,
@@ -1651,6 +1699,8 @@ adminRoutes.put('/settings', async (c) => {
        rereg_spread_min = excluded.rereg_spread_min,
        weekly_off_days = excluded.weekly_off_days,
        emp_code_start = excluded.emp_code_start,
+       block_shared_device = excluded.block_shared_device,
+       require_device_approval = excluded.require_device_approval,
        updated_at = excluded.updated_at`
   )
     .bind(
@@ -1673,6 +1723,8 @@ adminRoutes.put('/settings', async (c) => {
       merged.rereg_spread_min,
       merged.weekly_off_days,
       merged.emp_code_start,
+      merged.block_shared_device,
+      merged.require_device_approval,
       now
     )
     .run();
@@ -1962,6 +2014,28 @@ adminRoutes.post('/punches/:id/approve', async (c) => {
   )
     .bind(session.sub, now, note, punchId, tenantId)
     .run();
+
+  if (punch.device_id) {
+    const [settings, devRows] = await Promise.all([
+      getTenantSettings(c.env.DB, tenantId),
+      fetchEmployeeAndSharedDevices(c.env.DB, tenantId, punch.employee_id, punch.device_id),
+    ]);
+    const { existingDevice, sharedOwner } = evaluateEmployeeDevice(
+      devRows,
+      punch.employee_id,
+      punch.device_id
+    );
+    if (!(sharedOwner && settings.block_shared_device !== 0)) {
+      await prepareUpsertEmployeeDeviceStmt(c.env.DB, {
+        existingDeviceId: existingDevice?.id ?? null,
+        tenantId,
+        employeeId: punch.employee_id,
+        deviceId: punch.device_id,
+        now,
+        meta: { platform: punch.platform ?? undefined },
+      }).run();
+    }
+  }
 
   await writeAuditLog(c.env.DB, {
     tenantId,

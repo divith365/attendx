@@ -27,6 +27,13 @@ import {
 import { checkRateLimit } from '../lib/rate-limit.js';
 import { ensureBootstrapSuperadmin } from '../lib/bootstrap.js';
 import { writeAuditLog } from '../lib/audit.js';
+import {
+  evaluateEmployeeDevice,
+  fetchEmployeeAndSharedDevices,
+  getTenantSettings,
+  parseDeviceMeta,
+  prepareUpsertEmployeeDeviceStmt,
+} from '../lib/punch-helpers.js';
 import { clearSessionCookie, requireAuth, setSessionCookie } from '../middleware/auth.js';
 
 const authRoutes = new Hono<AppEnv>();
@@ -46,6 +53,7 @@ const loginSchema = z.object({
     }),
   pin: z.string().regex(/^\d{4,6}$/, 'PIN must be 6 digits'),
   role: z.enum(['employee', 'admin']).optional().default('employee'),
+  device_meta: z.unknown().optional(),
 });
 
 const superadminLoginSchema = z.object({
@@ -449,6 +457,54 @@ authRoutes.post('/auth/login', async (c) => {
     );
   }
 
+  const deviceId = (c.req.header('X-Device-Id') || '').trim() || null;
+  if (role === 'employee' && deviceId) {
+    const [settings, deviceRows] = await Promise.all([
+      getTenantSettings(c.env.DB, tenant.id),
+      fetchEmployeeAndSharedDevices(c.env.DB, tenant.id, account.id, deviceId),
+    ]);
+    const { existingDevice, ownCount, sharedOwner } = evaluateEmployeeDevice(
+      deviceRows,
+      account.id,
+      deviceId
+    );
+    if (sharedOwner && settings.block_shared_device !== 0) {
+      await writeAuditLog(c.env.DB, {
+        tenantId: tenant.id,
+        actorType: 'employee',
+        actorId: account.id,
+        employeeId: account.id,
+        action: 'employee_login_blocked',
+        newValue: {
+          phone,
+          name: account.name,
+          ip,
+          device_id: deviceId,
+          registered_to: sharedOwner.employee_name,
+        },
+        reason: `${account.name} login blocked: phone already linked to ${sharedOwner.employee_name}`,
+      });
+      return c.json(
+        {
+          error: `This phone is already linked to another employee (${sharedOwner.employee_name}). Use your own phone or ask your Admin to unbind the device.`,
+          code: 'SHARED_DEVICE',
+        },
+        403
+      );
+    }
+
+    if (ownCount === 0 || existingDevice) {
+      await prepareUpsertEmployeeDeviceStmt(c.env.DB, {
+        existingDeviceId: existingDevice?.id ?? null,
+        tenantId: tenant.id,
+        employeeId: account.id,
+        deviceId,
+        now: now.toISOString(),
+        meta: parseDeviceMeta(parsed.data.device_meta),
+      }).run();
+    }
+  }
+
   // Successful login -> reset lockouts
   await c.env.DB.prepare(
     `UPDATE ${table} SET failed_pin_count = 0, locked_until = NULL WHERE id = ?`
@@ -472,7 +528,7 @@ authRoutes.post('/auth/login', async (c) => {
       actorId: account.id,
       employeeId: account.id,
       action: 'employee_login_success',
-      newValue: { phone, name: account.name, ip },
+      newValue: { phone, name: account.name, ip, device_id: deviceId ?? undefined },
       reason: `${account.name} logged in`,
     });
   }

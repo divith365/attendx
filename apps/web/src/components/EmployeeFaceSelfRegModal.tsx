@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, CheckCircle2, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { MIN_REGISTRATION_QUALITY_SCORE } from '@attendance/shared';
 import { ApiError, apiRequest } from '@/lib/api';
+import { ensureDeviceId, getDeviceFingerprint } from '@/lib/device-id';
 import { FaceGuideAvatar } from '@/components/FaceGuideAvatar';
 import { getQualityBadge, REGISTRATION_POSE_STEPS } from '@/lib/face-quality-ui';
 import {
@@ -271,13 +272,19 @@ export function EmployeeFaceSelfRegModal({
     setSubmitting(true);
     setError(null);
     try {
+      const devId = await ensureDeviceId().catch(() => '');
       const fd = new FormData();
       fd.append('liveness', 'true');
       fd.append('consent', 'true');
       fd.append('descriptors', JSON.stringify(captured.map((c) => c.descriptor)));
       fd.append('quality_scores', JSON.stringify(captured.map((c) => c.qualityScore)));
+      fd.append('device_meta', JSON.stringify(getDeviceFingerprint()));
       captured.forEach((c, idx) => fd.append('photos', c.blob, `self-reg-${idx + 1}.jpg`));
-      await apiRequest('/api/me/faces', { method: 'POST', body: fd });
+      await apiRequest('/api/me/faces', {
+        method: 'POST',
+        headers: devId ? { 'X-Device-Id': devId } : undefined,
+        body: fd,
+      });
       captured.forEach((c) => URL.revokeObjectURL(c.previewUrl));
       stopCamera();
       await onSubmitted();

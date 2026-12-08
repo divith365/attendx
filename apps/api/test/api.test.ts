@@ -394,7 +394,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
     };
     expect(statusAfterMismatch.open_punch).toBeNull();
 
-    // Valid retry Punch IN succeeds immediately
+    // Valid retry Punch IN from unrecognized second device -> held as pending (new_device_approval), then Admin approves & binds device
     const validInForm = new FormData();
     validInForm.append('type', 'in');
     validInForm.append('lat', '19.0761');
@@ -410,9 +410,17 @@ describe('Multi-tenant SaaS Attendance API', () => {
     });
     expect(validInRes.status).toBe(201);
     const validInJson = (await validInRes.json()) as {
-      punch: { id: string; status: string };
+      punch: { id: string; status: string; reason: string | null };
     };
-    expect(validInJson.punch.status).toBe('accepted');
+    expect(validInJson.punch.status).toBe('pending');
+    expect(validInJson.punch.reason).toBe('new_device_approval');
+
+    const approveNewDevRes = await apiFetch(
+      `/api/admin/punches/${validInJson.punch.id}/approve`,
+      adminAJar,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }
+    );
+    expect(approveNewDevRes.status).toBe(200);
 
     // 11. Admin edits punch time -> keeps server_time unchanged, marks manual, writes audit log
     const newEffTime = '2026-12-06T04:05:00.000Z';
@@ -1955,6 +1963,52 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(switchBackAdminJson.user.role).toBe('admin');
     expect(switchBackAdminJson.user.can_switch_role).toBe(true);
     expect((await apiFetch('/api/admin/employees', adminAJar)).status).toBe(200);
+
+    // 12m. Anti-proxy shared device block (e2 cannot login or punch with e1's dev-uuid-1) + Admin unbind
+    const sharedLoginBlocked = await apiFetch('/api/auth/login', new CookieJar(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Device-Id': 'dev-uuid-1' },
+      body: JSON.stringify({
+        tenant_slug: 'acme',
+        phone: '9876543211',
+        pin: '222333',
+        role: 'employee',
+      }),
+    });
+    expect(sharedLoginBlocked.status).toBe(403);
+
+    const sharedPunchForm = new FormData();
+    sharedPunchForm.append('type', 'out');
+    sharedPunchForm.append('lat', '19.0761');
+    sharedPunchForm.append('lng', '72.8777');
+    sharedPunchForm.append('accuracy', '12');
+    sharedPunchForm.append('score', '0.20');
+    sharedPunchForm.append('liveness', 'true');
+    sharedPunchForm.append('selfie', makeFakeJpeg(), 'selfie.jpg');
+    const sharedPunchRes = await apiFetch('/api/punch', emp2Jar, {
+      method: 'POST',
+      headers: { 'X-Device-Id': 'dev-uuid-1' },
+      body: sharedPunchForm,
+    });
+    expect(sharedPunchRes.status).toBe(201);
+    const sharedPunchJson = (await sharedPunchRes.json()) as {
+      punch: { status: string; reason: string | null };
+    };
+    expect(sharedPunchJson.punch.status).toBe('rejected');
+    expect(sharedPunchJson.punch.reason).toBe('shared_device');
+
+    const empADevicesRes = await apiFetch(`/api/admin/employees/${empId}/devices`, adminAJar);
+    const empADevicesJson = (await empADevicesRes.json()) as {
+      devices: Array<{ id: string; device_id: string }>;
+    };
+    const dev2Row = empADevicesJson.devices.find((d) => d.device_id === 'dev-uuid-2');
+    expect(dev2Row).toBeTruthy();
+    const unbindRes = await apiFetch(
+      `/api/admin/employees/${empId}/devices/${dev2Row!.id}`,
+      adminAJar,
+      { method: 'DELETE' }
+    );
+    expect(unbindRes.status).toBe(200);
 
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {

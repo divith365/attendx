@@ -221,3 +221,140 @@ export function parseFaceRegistrationFormData(
 
   return { ok: true, data: { descriptors, photos, qualityScores } };
 }
+
+export interface DeviceMetaInput {
+  ua?: string;
+  platform?: string;
+  screen?: string;
+  tz?: string;
+  language?: string;
+  dpr?: number;
+}
+
+export function parseDeviceMeta(raw: unknown): DeviceMetaInput {
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    if (!raw.trim()) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as DeviceMetaInput) : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === 'object' ? (raw as DeviceMetaInput) : {};
+}
+
+export interface DeviceBindingRow {
+  id: string;
+  employee_id: string;
+  device_id: string;
+  employee_name: string;
+  employee_active: number;
+}
+
+export async function fetchEmployeeAndSharedDevices(
+  db: D1Database,
+  tenantId: string,
+  employeeId: string,
+  deviceId: string | null
+): Promise<DeviceBindingRow[]> {
+  const query = deviceId
+    ? `SELECT d.id, d.employee_id, d.device_id, e.name as employee_name, e.active as employee_active
+       FROM devices d
+       INNER JOIN employees e ON e.id = d.employee_id AND e.tenant_id = d.tenant_id
+       WHERE d.tenant_id = ? AND (d.employee_id = ? OR d.device_id = ?)`
+    : `SELECT d.id, d.employee_id, d.device_id, e.name as employee_name, e.active as employee_active
+       FROM devices d
+       INNER JOIN employees e ON e.id = d.employee_id AND e.tenant_id = d.tenant_id
+       WHERE d.tenant_id = ? AND d.employee_id = ?`;
+
+  const res = deviceId
+    ? await db.prepare(query).bind(tenantId, employeeId, deviceId).all<DeviceBindingRow>()
+    : await db.prepare(query).bind(tenantId, employeeId).all<DeviceBindingRow>();
+
+  return res.results;
+}
+
+export function evaluateEmployeeDevice(
+  rows: DeviceBindingRow[],
+  employeeId: string,
+  deviceId: string | null
+): {
+  existingDevice: DeviceBindingRow | null;
+  ownCount: number;
+  sharedOwner: DeviceBindingRow | null;
+  newDevice: number;
+} {
+  const ownRows = rows.filter((r) => r.employee_id === employeeId);
+  const existingDevice = deviceId
+    ? ownRows.find((r) => r.device_id === deviceId) ?? null
+    : null;
+  const sharedOwner = deviceId
+    ? rows.find(
+        (r) =>
+          r.device_id === deviceId &&
+          r.employee_id !== employeeId &&
+          r.employee_active === 1
+      ) ?? null
+    : null;
+  const newDevice = deviceId && !existingDevice ? (ownRows.length > 0 ? 1 : 0) : 0;
+  return { existingDevice, ownCount: ownRows.length, sharedOwner, newDevice };
+}
+
+export function prepareUpsertEmployeeDeviceStmt(
+  db: D1Database,
+  params: {
+    existingDeviceId: string | null;
+    tenantId: string;
+    employeeId: string;
+    deviceId: string;
+    now: string;
+    meta: DeviceMetaInput;
+  }
+): D1PreparedStatement {
+  if (params.existingDeviceId) {
+    return db
+      .prepare(
+        `UPDATE devices
+         SET last_seen_at = ?,
+             ua = COALESCE(?, ua),
+             platform = COALESCE(?, platform),
+             screen = COALESCE(?, screen),
+             tz = COALESCE(?, tz),
+             language = COALESCE(?, language),
+             dpr = COALESCE(?, dpr)
+         WHERE id = ?`
+      )
+      .bind(
+        params.now,
+        params.meta.ua ?? null,
+        params.meta.platform ?? null,
+        params.meta.screen ?? null,
+        params.meta.tz ?? null,
+        params.meta.language ?? null,
+        typeof params.meta.dpr === 'number' ? params.meta.dpr : null,
+        params.existingDeviceId
+      );
+  }
+  return db
+    .prepare(
+      `INSERT INTO devices (id, tenant_id, employee_id, device_id, first_seen_at, last_seen_at, ua, platform, screen, tz, language, dpr)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      crypto.randomUUID(),
+      params.tenantId,
+      params.employeeId,
+      params.deviceId,
+      params.now,
+      params.now,
+      params.meta.ua ?? null,
+      params.meta.platform ?? null,
+      params.meta.screen ?? null,
+      params.meta.tz ?? null,
+      params.meta.language ?? null,
+      typeof params.meta.dpr === 'number' ? params.meta.dpr : null
+    );
+}
+

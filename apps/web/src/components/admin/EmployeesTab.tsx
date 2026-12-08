@@ -878,6 +878,18 @@ export function EmployeesTab({
     setDevices(res.devices);
   };
 
+  const handleUnbindDevice = async (empId: string, deviceRowId: string) => {
+    setError(null);
+    try {
+      await apiRequest(`/api/admin/employees/${empId}/devices/${deviceRowId}`, {
+        method: 'DELETE',
+      });
+      setDevices((prev) => prev.filter((d) => d.id !== deviceRowId));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to unbind device');
+    }
+  };
+
   const filterOptions: Array<{
     key: EmployeeOnboardingFilter;
     label: string;
@@ -2293,15 +2305,27 @@ export function EmployeesTab({
             </div>
             <div className="max-h-64 space-y-2 overflow-y-auto">
               {devices.map((d) => (
-                <div key={d.id} className="rounded-xl border border-slate-100 p-3 text-xs">
-                  <p className="font-mono font-semibold text-slate-800">{d.device_id}</p>
-                  <p className="text-slate-500">
-                    First: {formatDisplayDateTime(d.first_seen_at, timezone)} &middot; Last:{' '}
-                    {formatDisplayDateTime(d.last_seen_at, timezone)}
-                  </p>
-                  <p className="mt-1 truncate text-slate-500">
-                    {d.platform || '—'} &middot; {d.screen || '—'} &middot; {d.ua || '—'}
-                  </p>
+                <div
+                  key={d.id}
+                  className="flex items-start justify-between gap-2 rounded-xl border border-slate-100 p-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-mono font-semibold text-slate-800">{d.device_id}</p>
+                    <p className="text-slate-500">
+                      First: {formatDisplayDateTime(d.first_seen_at, timezone)} &middot; Last:{' '}
+                      {formatDisplayDateTime(d.last_seen_at, timezone)}
+                    </p>
+                    <p className="mt-1 truncate text-slate-500">
+                      {d.platform || '—'} &middot; {d.screen || '—'} &middot; {d.ua || '—'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleUnbindDevice(deviceEmp.id, d.id)}
+                    className="shrink-0 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                  >
+                    Unbind
+                  </button>
                 </div>
               ))}
               {devices.length === 0 && (

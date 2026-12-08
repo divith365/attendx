@@ -124,6 +124,8 @@ export interface TenantSettings {
   rereg_spread_min: number;
   weekly_off_days: string;
   emp_code_start: string;
+  block_shared_device: number;
+  require_device_approval: number;
   updated_at: string;
 }
 
@@ -295,4 +297,6 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   rereg_spread_min: 0.1,
   weekly_off_days: '0',
   emp_code_start: 'EMP001',
+  block_shared_device: 1,
+  require_device_approval: 1,
 };
