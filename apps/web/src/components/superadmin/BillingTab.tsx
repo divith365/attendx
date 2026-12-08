@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { Download, ExternalLink, FileText, MessageCircle, RefreshCw } from 'lucide-react';
+import { Download, ExternalLink, FileText, MessageCircle, RefreshCw, Users } from 'lucide-react';
+import type { jsPDF } from 'jspdf';
 import {
   deriveTenantShortName,
   formatDateTimeDDMMYYYY12Hr,
@@ -54,6 +55,40 @@ function formatMoneyDisplay(val: number): string {
 
 function formatMoneyPdf(val: number): string {
   return `Rs. ${val.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function fitPdfSingleLine(doc: jsPDF, text: string, maxWidth: number): string {
+  if (doc.getTextWidth(text) <= maxWidth) return text;
+  let trimmed = text;
+  while (trimmed.length > 1 && doc.getTextWidth(`${trimmed}...`) > maxWidth) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return `${trimmed}...`;
+}
+
+function measurePdfEmployeeBadgeWidth(doc: jsPDF, countText: string): number {
+  doc.setFontSize(8.5);
+  return 16 + doc.getTextWidth(countText) + 6;
+}
+
+function drawPdfEmployeeBadge(doc: jsPDF, x: number, baselineY: number, countText: string): void {
+  doc.setFontSize(8.5);
+  const pillW = measurePdfEmployeeBadgeWidth(doc, countText);
+  const pillH = 14;
+  const pillY = baselineY - 10.5;
+
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.6);
+  doc.roundedRect(x, pillY, pillW, pillH, 7, 7, 'FD');
+
+  // Minimal vector employee icon (head + shoulders) because Helvetica lacks Unicode emoji
+  doc.setFillColor(79, 70, 229);
+  doc.circle(x + 9, pillY + 4.7, 1.65, 'F');
+  doc.roundedRect(x + 6.2, pillY + 7.1, 5.6, 3.9, 1.8, 1.8, 'F');
+
+  doc.setTextColor(51, 65, 85);
+  doc.text(countText, x + 16, pillY + 9.8);
 }
 
 export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
@@ -128,6 +163,7 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
     () => tenants.find((t) => t.id === selectedTenantId) ?? null,
     [tenants, selectedTenantId]
   );
+  const employeeCount = selectedTenant?.employee_count ?? 0;
 
   const lineItems = useMemo(() => {
     const items: Array<{ label: string; period: string; amount: number }> = [];
@@ -182,7 +218,7 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
   const whatsappText = useMemo(() => {
     if (!selectedTenant) return '';
     const lines = [
-      `Hello, please find your ${TRUSTWORK_COMPANY_NAME} AttendX Service Bill for *${selectedTenant.name}*:`,
+      `Hello, please find your ${TRUSTWORK_COMPANY_NAME} AttendX Service Bill for *${selectedTenant.name}* (Employees: ${employeeCount}):`,
       `Bill No: ${billNumber.trim() || buildDefaultBillNumber()}`,
       `Date: ${formattedBillDateTime}`,
       ...lineItems.map((it) => `• ${it.label} (${it.period}): ${formatMoneyPdf(it.amount)}`),
@@ -192,7 +228,15 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
       lines.push('', thankYouMessage.trim());
     }
     return lines.join('\n');
-  }, [selectedTenant, billNumber, formattedBillDateTime, lineItems, totalAmount, thankYouMessage]);
+  }, [
+    selectedTenant,
+    employeeCount,
+    billNumber,
+    formattedBillDateTime,
+    lineItems,
+    totalAmount,
+    thankYouMessage,
+  ]);
 
   const whatsappUrl = normalizedAdminPhone
     ? `https://wa.me/91${normalizedAdminPhone}?text=${encodeURIComponent(whatsappText)}`
@@ -293,9 +337,16 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
     doc.text('BILLED TO', tenantTextX, billBoxY + 16);
+
+    const empCountStr = String(employeeCount);
+    const badgeW = measurePdfEmployeeBadgeWidth(doc, empCountStr);
+    const maxNameWidth = Math.max(80, pageWidth - marginX - tenantTextX - 10 - badgeW - 8);
     doc.setFontSize(12);
     doc.setTextColor(15, 23, 42);
-    doc.text(selectedTenant.name, tenantTextX, billBoxY + 32);
+    const displayCompanyName = fitPdfSingleLine(doc, selectedTenant.name, maxNameWidth);
+    doc.text(displayCompanyName, tenantTextX, billBoxY + 32);
+    const badgeX = tenantTextX + doc.getTextWidth(displayCompanyName) + 8;
+    drawPdfEmployeeBadge(doc, badgeX, billBoxY + 32, empCountStr);
 
     const tenantSubParts: string[] = [`Code: ${selectedTenant.slug}`];
     if (selectedTenant.gst_number) tenantSubParts.push(`GSTIN: ${selectedTenant.gst_number}`);
@@ -464,7 +515,7 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
             {tenants.length === 0 && <option value="">No tenants available</option>}
             {tenants.map((t) => (
               <option key={t.id} value={t.id}>
-                {t.name} ({t.slug})
+                {t.name} ({t.slug}) — {t.employee_count ?? 0} emp
               </option>
             ))}
           </select>
@@ -721,11 +772,20 @@ export function BillingTab({ tenants }: { tenants: BillingTenantOption[] }) {
                   {selectedTenant.name.slice(0, 2).toUpperCase()}
                 </div>
               )}
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   Billed To
                 </p>
-                <p className="truncate text-sm font-bold text-slate-900">{selectedTenant.name}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="truncate text-sm font-bold text-slate-900">{selectedTenant.name}</p>
+                  <span
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700"
+                    title="Active Employees"
+                  >
+                    <Users className="h-3 w-3 text-indigo-600" />
+                    {employeeCount}
+                  </span>
+                </div>
                 <p className="truncate text-xs text-slate-500">
                   Code: {selectedTenant.slug}
                   {selectedTenant.gst_number ? ` · GSTIN: ${selectedTenant.gst_number}` : ''}

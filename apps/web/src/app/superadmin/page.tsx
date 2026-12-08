@@ -368,9 +368,9 @@ export default function SuperadminDashboard() {
 
   const saNavItems = [
     { id: 'tenants', label: 'Tenants', icon: <Building2 className="h-4 w-4" /> },
-    { id: 'billing', label: 'Payment & Billing', icon: <Receipt className="h-4 w-4" /> },
     { id: 'audit', label: 'Platform Audit Log', icon: <FileSearch className="h-4 w-4" /> },
     { id: 'face', label: 'Face Quality & Tuning', icon: <ScanFace className="h-4 w-4" /> },
+    { id: 'billing', label: 'Payment & Billing', icon: <Receipt className="h-4 w-4" /> },
   ];
 
   return (
