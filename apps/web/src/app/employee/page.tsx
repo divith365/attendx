@@ -126,21 +126,28 @@ export default function EmployeePage() {
   const [secondsLeft, setSecondsLeft] = useState(6);
   const [liveHint, setLiveHint] = useState<string>('');
   const [resultPunch, setResultPunch] = useState<Punch | null>(null);
+  const [submittingPunch, setSubmittingPunch] = useState<PunchType | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const cancelFlowRef = useRef(false);
   const cachedGpsRef = useRef<{ pos: GeolocationPosition; at: number } | null>(null);
+  const gpsInFlightRef = useRef(false);
+  const isWfhRef = useRef(false);
   const [gpsPreview, setGpsPreview] = useState<{
     lat: number;
     lng: number;
     accuracy: number;
   } | null>(null);
   const [gpsRefreshing, setGpsRefreshing] = useState(false);
+  const [statusRefreshing, setStatusRefreshing] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
   const [permState, setPermState] = useState<{ geo: string; cam: string }>({
     geo: 'unknown',
     cam: 'unknown',
   });
+
+  isWfhRef.current = statusData?.employee.wfh_allowed === 1;
 
   const stopCamera = useCallback(() => {
     cancelFlowRef.current = true;
@@ -190,12 +197,101 @@ export default function EmployeePage() {
 
   const recordGpsFix = useCallback((pos: GeolocationPosition) => {
     cachedGpsRef.current = { pos, at: Date.now() };
+    setGpsError(null);
     setGpsPreview({
       lat: pos.coords.latitude,
       lng: pos.coords.longitude,
       accuracy: Math.round(pos.coords.accuracy),
     });
   }, []);
+
+  const requestGps = (opts: PositionOptions): Promise<GeolocationPosition> =>
+    new Promise((resolve, reject) => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        reject(new Error('GPS geolocation is not supported on this browser.'));
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        resolve,
+        (err) => {
+          const error = new Error(
+            err.message || 'Location permission denied or unavailable.'
+          ) as Error & { geoCode?: number };
+          error.geoCode = err.code;
+          reject(error);
+        },
+        opts
+      );
+    });
+
+  const fetchGpsPreview = useCallback(
+    async (opts?: { maximumAge?: number; userInitiated?: boolean }) => {
+      if (gpsInFlightRef.current) return;
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        setGpsError('GPS geolocation is not supported on this browser.');
+        return;
+      }
+      gpsInFlightRef.current = true;
+      setGpsRefreshing(true);
+      setGpsError(null);
+      if (opts?.userInitiated) {
+        setError(null);
+      }
+      const requestedMaxAge = opts?.maximumAge ?? 5000;
+      try {
+        let pos: GeolocationPosition;
+        try {
+          pos = await requestGps({
+            enableHighAccuracy: true,
+            timeout: opts?.userInitiated ? 12000 : 8000,
+            maximumAge: requestedMaxAge,
+          });
+        } catch (err) {
+          const code = (err as { geoCode?: number })?.geoCode;
+          // Fallback to coarse network/Wi-Fi location indoors for WFH devices
+          if (isWfhRef.current && code !== 1) {
+            pos = await requestGps({
+              enableHighAccuracy: false,
+              timeout: 4500,
+              maximumAge: 60000,
+            });
+          } else if (code === 3 && requestedMaxAge < 15000) {
+            // If fresh high-accuracy lock timed out indoors, allow a recent 15s OS fix
+            pos = await requestGps({
+              enableHighAccuracy: true,
+              timeout: 6000,
+              maximumAge: 15000,
+            });
+          } else {
+            throw err;
+          }
+        }
+        recordGpsFix(pos);
+        setPermState((prev) => ({ ...prev, geo: 'granted' }));
+      } catch (err) {
+        const code = (err as { geoCode?: number })?.geoCode;
+        const msg =
+          code === 1
+            ? 'Location permission denied. Enable location access to punch.'
+            : code === 3
+              ? 'GPS signal timed out. Move near a window or outdoors and tap refresh.'
+              : err instanceof Error
+                ? err.message
+                : 'Unable to fetch GPS location.';
+        if (code === 1) {
+          setPermState((prev) => ({ ...prev, geo: 'denied' }));
+        }
+        setGpsError(msg);
+        if (opts?.userInitiated) {
+          setError(msg);
+        }
+      } finally {
+        gpsInFlightRef.current = false;
+        setGpsRefreshing(false);
+      }
+    },
+    [recordGpsFix]
+  );
 
   // Pre-warm face models & single-shot GPS warmup (no continuous watchPosition battery drain)
   useEffect(() => {
@@ -208,22 +304,11 @@ export default function EmployeePage() {
     let active = true;
     let geoPermStatus: PermissionStatus | null = null;
 
-    const triggerOneShotWarmup = () => {
-      if (
-        !active ||
-        typeof navigator === 'undefined' ||
-        !navigator.geolocation ||
-        document.visibilityState !== 'visible'
-      ) {
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          if (active) recordGpsFix(pos);
-        },
-        () => {},
-        { enableHighAccuracy: true, timeout: 6000, maximumAge: 10000 }
-      );
+    const triggerWarmupIfNeeded = () => {
+      if (!active || document.visibilityState !== 'visible') return;
+      const cached = cachedGpsRef.current;
+      if (cached && Date.now() - cached.at < 15_000) return;
+      void fetchGpsPreview({ maximumAge: 10000, userInitiated: false });
     };
 
     if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
@@ -241,35 +326,32 @@ export default function EmployeePage() {
           geoPermStatus.onchange = () => {
             if (!geoPermStatus) return;
             setPermState((prev) => ({ ...prev, geo: geoPermStatus!.state }));
-            if (geoPermStatus.state === 'granted') triggerOneShotWarmup();
+            if (geoPermStatus.state === 'granted') triggerWarmupIfNeeded();
           };
         }
-        if (geoState === 'granted') {
-          triggerOneShotWarmup();
+        if (geoState !== 'denied') {
+          triggerWarmupIfNeeded();
         }
       });
+    } else {
+      triggerWarmupIfNeeded();
     }
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerWarmupIfNeeded();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (geoPermStatus) {
         geoPermStatus.onchange = null;
       }
     };
-  }, [statusData, recordGpsFix]);
-
-  const requestGps = (opts: PositionOptions): Promise<GeolocationPosition> =>
-    new Promise((resolve, reject) => {
-      if (!navigator.geolocation) {
-        reject(new Error('GPS geolocation is not supported on this browser.'));
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(
-        resolve,
-        (err) => reject(new Error(err.message || 'Location permission denied or unavailable.')),
-        opts
-      );
-    });
+  }, [statusData, fetchGpsPreview]);
 
   // Reuse recent (<25s) accurate GPS fix from pre-warm or preview to avoid 8-18s cold lock wait
   const getVeryFreshWarmGps = (minAccuracyM: number): GeolocationPosition | null => {
@@ -304,22 +386,18 @@ export default function EmployeePage() {
     return fresh;
   };
 
-  const refreshGpsPreview = async () => {
-    if (gpsRefreshing) return;
-    setGpsRefreshing(true);
-    setError(null);
+  const refreshGpsPreview = () => fetchGpsPreview({ maximumAge: 5000, userInitiated: true });
+
+  const refreshAll = async () => {
+    if (statusRefreshing) return;
+    setStatusRefreshing(true);
     try {
-      const pos = await requestGps({
-        enableHighAccuracy: true,
-        timeout: 8000,
-        maximumAge: 0,
-      });
-      recordGpsFix(pos);
-      setPermState((prev) => ({ ...prev, geo: 'granted' }));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to fetch GPS location.');
+      await Promise.all([
+        loadData(),
+        fetchGpsPreview({ maximumAge: 5000, userInitiated: true }),
+      ]);
     } finally {
-      setGpsRefreshing(false);
+      setStatusRefreshing(false);
     }
   };
 
@@ -667,21 +745,24 @@ export default function EmployeePage() {
     }
 
     stopCamera();
+    // Release the camera view immediately after face match while saving in the background
+    setStep('idle');
+    setSubmittingPunch(type);
+
     if (!coords && parallelGpsPromise) {
       try {
         coords = await parallelGpsPromise;
       } catch (err) {
-        setStep('idle');
+        setSubmittingPunch(null);
         setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
         return;
       }
     }
     if (!coords) {
-      setStep('idle');
+      setSubmittingPunch(null);
       setError('Unable to capture GPS location');
       return;
     }
-    setStep('submitting');
 
     try {
       const devId = deviceId || (await ensureDeviceId());
@@ -709,10 +790,34 @@ export default function EmployeePage() {
         body: form,
       });
 
-      setResultPunch(res.punch);
+      const saved = res.punch;
+      setSubmittingPunch(null);
+      setResultPunch(saved);
       setStep('result');
-      await loadData(false);
+
+      setStatusData((prev) => {
+        if (!prev) return prev;
+        const isAcceptedOrPending = saved.status !== 'rejected';
+        return {
+          ...prev,
+          open_punch: isAcceptedOrPending
+            ? saved.type === 'in'
+              ? saved
+              : null
+            : prev.open_punch,
+          daily_completed:
+            isAcceptedOrPending &&
+            saved.type === 'out' &&
+            prev.settings.one_punch_per_day !== 0
+              ? true
+              : prev.daily_completed,
+          today_punches: [saved, ...prev.today_punches],
+        };
+      });
+      setHistory((prev) => [saved, ...prev]);
+      void loadData(false);
     } catch (err) {
+      setSubmittingPunch(null);
       setStep('idle');
       setError(err instanceof ApiError ? err.message : 'Failed to submit punch');
     }
@@ -807,11 +912,15 @@ export default function EmployeePage() {
                     )}
                   </div>
                   <button
-                    onClick={() => void loadData()}
-                    className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-slate-50"
-                    title="Refresh"
+                    type="button"
+                    onClick={() => void refreshAll()}
+                    disabled={statusRefreshing || gpsRefreshing}
+                    className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-slate-50 disabled:opacity-60"
+                    title="Refresh status & location"
                   >
-                    <RefreshCw className="h-4 w-4" />
+                    <RefreshCw
+                      className={`h-4 w-4 ${statusRefreshing || gpsRefreshing ? 'animate-spin' : ''}`}
+                    />
                   </button>
                 </div>
 
@@ -833,28 +942,52 @@ export default function EmployeePage() {
                         WFH Allowed &middot;{' '}
                         {gpsPreview
                           ? `Remote GPS ready (${gpsPreview.lat.toFixed(4)}, ${gpsPreview.lng.toFixed(4)})`
-                          : 'Remote GPS will be captured on punch'}
+                          : gpsRefreshing
+                            ? 'Accessing location…'
+                            : gpsError
+                              ? 'Location not found — tap to retry'
+                              : 'Tap retry to access location'}
                       </span>
                     </div>
-                    {permState.geo !== 'denied' && (
+                    {!gpsPreview && (
                       <button
                         type="button"
-                        onClick={refreshGpsPreview}
+                        onClick={() => void refreshGpsPreview()}
                         disabled={gpsRefreshing}
-                        title="Refresh GPS coordinates"
-                        className="shrink-0 rounded-lg border border-indigo-300 bg-white/80 p-1 text-indigo-700 hover:bg-white disabled:opacity-50"
+                        title="Retry GPS coordinates"
+                        className="shrink-0 rounded-lg border border-indigo-300 bg-white/80 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-white disabled:opacity-50"
                       >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${gpsRefreshing ? 'animate-spin' : ''}`}
-                        />
+                        {gpsRefreshing ? 'Checking…' : 'Retry'}
                       </button>
                     )}
                   </div>
                 ) : statusData.locations.length === 0 ? (
-                  <div className="mt-2 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
-                    <MapPin className="h-4 w-4 shrink-0 text-amber-600" />
-                    <span>No work site assigned yet. Contact your admin.</span>
-                  </div>
+                  <>
+                    <div className="mt-2 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                      <MapPin className="h-4 w-4 shrink-0 text-amber-600" />
+                      <span>No work site assigned yet. Contact your admin.</span>
+                    </div>
+                    {!gpsPreview && (
+                      <button
+                        type="button"
+                        onClick={() => void refreshGpsPreview()}
+                        disabled={gpsRefreshing}
+                        className="mt-2 flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                      >
+                        <span className="flex items-center gap-2">
+                          <MapPin className="h-4 w-4 shrink-0 text-slate-500" />
+                          {gpsRefreshing
+                            ? 'Accessing location…'
+                            : gpsError
+                              ? 'Location not found — tap to retry'
+                              : 'Access location'}
+                        </span>
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 text-slate-500 ${gpsRefreshing ? 'animate-spin' : ''}`}
+                        />
+                      </button>
+                    )}
+                  </>
                 ) : fenceStatus?.location ? (
                   (() => {
                     const distM = Math.round(fenceStatus.distance_m ?? 0);
@@ -865,57 +998,58 @@ export default function EmployeePage() {
                       gpsPreview.accuracy > statusData.settings.min_gps_accuracy_m;
                     return (
                       <div
-                        className={`mt-2 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium ${
+                        className={`mt-2 flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium ${
                           fenceStatus.inside
                             ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                             : 'border-amber-200 bg-amber-50 text-amber-900'
                         }`}
                       >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <MapPin
-                            className={`h-4 w-4 shrink-0 ${
-                              fenceStatus.inside ? 'text-emerald-600' : 'text-amber-600'
-                            }`}
-                          />
-                          <span className="truncate">
-                            {fenceStatus.inside
-                              ? `In fence (${fenceStatus.location.name}) · ${distM}m / ${radiusM}m`
-                              : `Outside fence (${fenceStatus.location.name}) · ~${overM}m past ${radiusM}m`}
-                            {poorAccuracy ? ` (GPS ±${gpsPreview!.accuracy}m)` : ''}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={refreshGpsPreview}
-                          disabled={gpsRefreshing}
-                          title="Re-check GPS distance"
-                          className="shrink-0 rounded-lg border border-current/20 bg-white/70 p-1 text-current hover:bg-white disabled:opacity-50"
-                        >
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 ${gpsRefreshing ? 'animate-spin' : ''}`}
-                          />
-                        </button>
+                        <MapPin
+                          className={`h-4 w-4 shrink-0 ${
+                            fenceStatus.inside ? 'text-emerald-600' : 'text-amber-600'
+                          }`}
+                        />
+                        <span className="truncate">
+                          {fenceStatus.inside
+                            ? `In fence (${fenceStatus.location.name}) · ${distM}m / ${radiusM}m`
+                            : `Outside fence (${fenceStatus.location.name}) · ~${overM}m past ${radiusM}m`}
+                          {poorAccuracy ? ` (GPS ±${gpsPreview!.accuracy}m)` : ''}
+                        </span>
                       </div>
                     );
                   })()
-                ) : permState.geo !== 'denied' ? (
+                ) : (
                   <button
                     type="button"
-                    onClick={refreshGpsPreview}
+                    onClick={() => void refreshGpsPreview()}
                     disabled={gpsRefreshing}
-                    className="mt-2 flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                    className={`mt-2 flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-medium disabled:opacity-60 ${
+                      gpsError && !gpsRefreshing
+                        ? 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
                   >
                     <span className="flex items-center gap-2">
-                      <MapPin className="h-4 w-4 shrink-0 text-slate-500" />
+                      <MapPin
+                        className={`h-4 w-4 shrink-0 ${
+                          gpsError && !gpsRefreshing ? 'text-amber-600' : 'text-slate-500'
+                        }`}
+                      />
                       {gpsRefreshing
                         ? 'Checking distance to work site…'
-                        : 'Check distance to work site'}
+                        : permState.geo === 'denied'
+                          ? 'Location blocked — allow in settings & tap to retry'
+                          : gpsError
+                            ? 'Location not found — tap to retry'
+                            : 'Check distance to work site'}
                     </span>
                     <RefreshCw
-                      className={`h-3.5 w-3.5 text-slate-500 ${gpsRefreshing ? 'animate-spin' : ''}`}
+                      className={`h-3.5 w-3.5 ${
+                        gpsError && !gpsRefreshing ? 'text-amber-600' : 'text-slate-500'
+                      } ${gpsRefreshing ? 'animate-spin' : ''}`}
                     />
                   </button>
-                ) : null}
+                )}
 
                 {(permState.geo === 'prompt' ||
                   permState.cam === 'prompt' ||
@@ -955,6 +1089,12 @@ export default function EmployeePage() {
                     user?.tenant_logo_url ? resolveFileUrl(user.tenant_logo_url) : null
                   }
                 />
+                {submittingPunch && (
+                  <div className="flex items-center gap-3 rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm font-semibold text-blue-900">
+                    <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-blue-600" />
+                    <span>Saving Punch {submittingPunch.toUpperCase()}…</span>
+                  </div>
+                )}
                 {resultPunch && (
                   <div
                     className={`rounded-2xl border p-4 ${
@@ -1074,32 +1214,48 @@ export default function EmployeePage() {
                 })()}
 
                 <div className="grid grid-cols-2 gap-3">
-                  <button
-                    disabled={
-                      !statusData ||
-                      (statusData.employee.face_count ?? 0) === 0 ||
-                      Boolean(openPunch) ||
-                      Boolean(statusData.daily_completed)
-                    }
-                    onClick={() => startPunchFlow('in')}
-                    className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-6 text-white shadow-md transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-                  >
-                    <Camera className="h-7 w-7" />
-                    <span className="text-base font-bold">Punch In</span>
-                  </button>
+                  {(() => {
+                    const hasFace = (statusData?.employee.face_count ?? 0) > 0;
+                    const locationMissing = Boolean(statusData && hasFace && !gpsPreview);
+                    const locationHint = gpsRefreshing ? 'Checking location…' : 'Location required';
+                    const canPunchInNow = Boolean(
+                      statusData && hasFace && !openPunch && !statusData.daily_completed
+                    );
+                    const canPunchOutNow = Boolean(statusData && hasFace && openPunch);
+                    const isSaving = submittingPunch !== null;
 
-                  <button
-                    disabled={
-                      !statusData ||
-                      (statusData.employee.face_count ?? 0) === 0 ||
-                      !openPunch
-                    }
-                    onClick={() => startPunchFlow('out')}
-                    className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-blue-600 py-6 text-white shadow-md transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-                  >
-                    <Camera className="h-7 w-7" />
-                    <span className="text-base font-bold">Punch Out</span>
-                  </button>
+                    return (
+                      <>
+                        <button
+                          disabled={!canPunchInNow || !gpsPreview || isSaving}
+                          onClick={() => startPunchFlow('in')}
+                          className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-6 text-white shadow-md transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                        >
+                          <Camera className="h-7 w-7" />
+                          <span className="text-base font-bold">Punch In</span>
+                          {canPunchInNow && locationMissing && (
+                            <span className="text-[11px] font-medium opacity-90">
+                              {locationHint}
+                            </span>
+                          )}
+                        </button>
+
+                        <button
+                          disabled={!canPunchOutNow || !gpsPreview || isSaving}
+                          onClick={() => startPunchFlow('out')}
+                          className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-blue-600 py-6 text-white shadow-md transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                        >
+                          <Camera className="h-7 w-7" />
+                          <span className="text-base font-bold">Punch Out</span>
+                          {canPunchOutNow && locationMissing && (
+                            <span className="text-[11px] font-medium opacity-90">
+                              {locationHint}
+                            </span>
+                          )}
+                        </button>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {statusData && statusData.today_punches.length > 0 && (() => {
