@@ -6,6 +6,7 @@ import {
   Camera,
   Check,
   Clock,
+  Download,
   FileSpreadsheet,
   FileText,
   Home,
@@ -16,13 +17,21 @@ import {
   RefreshCw,
   Smartphone,
   Trash2,
+  Upload,
   UserCheck,
   UserX,
 } from 'lucide-react';
 import {
+  computeNextEmpCode,
+  DEFAULT_EMP_CODE_START,
   formatDateTimeDDMMYYYY12Hr,
   formatDisplayDateTime,
+  isValidEmpCodeStart,
   MIN_REGISTRATION_QUALITY_SCORE,
+  normalizeTenDigitPhone,
+  PHONE_FORMAT_ERROR,
+  previewEmpCodeSequence,
+  sanitizeTenDigitPhoneInput,
   type DeviceRecord,
   type Employee,
   type Location,
@@ -32,6 +41,10 @@ import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
 import { FaceGuideAvatar } from '@/components/FaceGuideAvatar';
 import { PinInput } from '@/components/PinInput';
 import { TRUSTWORK_BRAND } from '@/components/TrustWorkBrandBar';
+import {
+  BulkEmployeeImportModal,
+  downloadEmployeeImportTemplate,
+} from '@/components/admin/BulkEmployeeImportModal';
 import { getQualityBadge, REGISTRATION_POSE_STEPS } from '@/lib/face-quality-ui';
 import {
   addCompanyPdfHeader,
@@ -93,6 +106,7 @@ export function EmployeesTab({
   shifts,
   locations,
   timezone,
+  empCodeStart = DEFAULT_EMP_CODE_START,
   tenantName = 'Organization',
   tenantAddress,
   tenantGst,
@@ -106,6 +120,7 @@ export function EmployeesTab({
   shifts: Shift[];
   locations: Location[];
   timezone: string;
+  empCodeStart?: string;
   tenantName?: string;
   tenantAddress?: string | null;
   tenantGst?: string | null;
@@ -115,13 +130,25 @@ export function EmployeesTab({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [showBulkImport, setShowBulkImport] = useState(false);
   const [onboardingFilter, setOnboardingFilter] = useState<EmployeeOnboardingFilter>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkWorking, setBulkWorking] = useState(false);
   const [togglingWfhId, setTogglingWfhId] = useState<string | null>(null);
   const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
+
+  const activeEmpCodeStart = empCodeStart || DEFAULT_EMP_CODE_START;
+  const nextAutoEmpCode = computeNextEmpCode(
+    activeEmpCodeStart,
+    employees.map((e) => e.emp_code)
+  );
+  const [empCodeEdited, setEmpCodeEdited] = useState(false);
+  const [showStartCodeDesigner, setShowStartCodeDesigner] = useState(false);
+  const [startCodeDraft, setStartCodeDraft] = useState(activeEmpCodeStart);
+  const [savingStartCode, setSavingStartCode] = useState(false);
+
   const [form, setForm] = useState({
-    emp_code: '',
+    emp_code: nextAutoEmpCode,
     name: '',
     phone: '',
     pin: '123456',
@@ -129,6 +156,18 @@ export function EmployeesTab({
     location_ids: [] as string[],
     wfh_allowed: 0 as 0 | 1,
   });
+
+  useEffect(() => {
+    setStartCodeDraft(activeEmpCodeStart);
+  }, [activeEmpCodeStart]);
+
+  useEffect(() => {
+    if (!empCodeEdited) {
+      setForm((prev) =>
+        prev.emp_code === nextAutoEmpCode ? prev : { ...prev, emp_code: nextAutoEmpCode }
+      );
+    }
+  }, [nextAutoEmpCode, empCodeEdited, showAdd]);
 
   // Edit employee modal
   const [editEmp, setEditEmp] = useState<Employee | null>(null);
@@ -176,18 +215,81 @@ export function EmployeesTab({
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletingTarget, setDeletingTarget] = useState(false);
 
+  const handleSaveStartCode = async () => {
+    const trimmed = startCodeDraft.trim();
+    if (!isValidEmpCodeStart(trimmed)) {
+      setError(
+        'First employee code must be 1–24 characters and end with a number (e.g. EMP001 or ACME-101).'
+      );
+      return;
+    }
+    setError(null);
+    setSavingStartCode(true);
+    try {
+      await apiRequest('/api/admin/settings/emp-code-start', {
+        method: 'PATCH',
+        body: JSON.stringify({ emp_code_start: trimmed }),
+      });
+      setEmpCodeEdited(false);
+      setShowStartCodeDesigner(false);
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to update starting employee code');
+    } finally {
+      setSavingStartCode(false);
+    }
+  };
+
+  const findPhoneConflict = (phone10: string, excludeId?: string) =>
+    employees.find(
+      (emp) => emp.id !== excludeId && (normalizeTenDigitPhone(emp.phone) || emp.phone) === phone10
+    );
+
+  const getPhoneFieldIssue = (rawPhone: string, excludeId?: string): string | null => {
+    if (!rawPhone) return null;
+    if (!/^[6-9]/.test(rawPhone)) {
+      return PHONE_FORMAT_ERROR;
+    }
+    if (rawPhone.length < 10) {
+      return null;
+    }
+    const norm = normalizeTenDigitPhone(rawPhone);
+    if (!norm) return PHONE_FORMAT_ERROR;
+    const conflict = findPhoneConflict(norm, excludeId);
+    if (conflict) {
+      return `Phone already registered to ${conflict.name} (${conflict.emp_code}).`;
+    }
+    return null;
+  };
+
+  const addPhoneIssue = getPhoneFieldIssue(form.phone);
+  const editPhoneIssue = getPhoneFieldIssue(editForm.phone, editEmp?.id);
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    const validPhone = normalizeTenDigitPhone(form.phone);
+    if (!validPhone) {
+      setError(PHONE_FORMAT_ERROR);
+      return;
+    }
+    const conflict = findPhoneConflict(validPhone);
+    if (conflict) {
+      setError(`Phone number already registered to ${conflict.name} (${conflict.emp_code}).`);
+      return;
+    }
     try {
       await apiRequest('/api/admin/employees', {
         method: 'POST',
         body: JSON.stringify({
           ...form,
+          phone: validPhone,
           shift_id: form.shift_id || null,
         }),
       });
       setShowAdd(false);
+      setShowStartCodeDesigner(false);
+      setEmpCodeEdited(false);
       setForm({
         emp_code: '',
         name: '',
@@ -218,7 +320,7 @@ export function EmployeesTab({
     setEditForm({
       emp_code: emp.emp_code,
       name: emp.name,
-      phone: emp.phone,
+      phone: sanitizeTenDigitPhoneInput(emp.phone) || emp.phone,
       shift_id: emp.shift_id || '',
       location_ids: emp.location_ids || [],
       wfh_allowed: emp.wfh_allowed === 1 ? 1 : 0,
@@ -239,6 +341,16 @@ export function EmployeesTab({
     e.preventDefault();
     if (!editEmp) return;
     setError(null);
+    const validPhone = normalizeTenDigitPhone(editForm.phone);
+    if (!validPhone) {
+      setError(PHONE_FORMAT_ERROR);
+      return;
+    }
+    const conflict = findPhoneConflict(validPhone, editEmp.id);
+    if (conflict) {
+      setError(`Phone number already registered to ${conflict.name} (${conflict.emp_code}).`);
+      return;
+    }
     setSavingEdit(true);
     try {
       await apiRequest(`/api/admin/employees/${editEmp.id}`, {
@@ -246,7 +358,7 @@ export function EmployeesTab({
         body: JSON.stringify({
           emp_code: editForm.emp_code,
           name: editForm.name,
-          phone: editForm.phone,
+          phone: validPhone,
           shift_id: editForm.shift_id || null,
           location_ids: editForm.location_ids,
           wfh_allowed: editForm.wfh_allowed,
@@ -1228,6 +1340,31 @@ export function EmployeesTab({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() =>
+              downloadEmployeeImportTemplate({
+                tenantName,
+                empCodeStart: activeEmpCodeStart,
+                shifts,
+                locations,
+              })
+            }
+            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            title="Download Excel template for bulk employee upload"
+          >
+            <Download className="h-4 w-4 text-blue-600" />
+            Template
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowBulkImport(true)}
+            className="flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+            title="Bulk import employees from Excel or CSV"
+          >
+            <Upload className="h-4 w-4" />
+            Import
+          </button>
+          <button
+            type="button"
             disabled={exporting !== null || filteredEmployees.length === 0}
             onClick={handleExportExcel}
             className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
@@ -1248,7 +1385,18 @@ export function EmployeesTab({
           </button>
           <button
             type="button"
-            onClick={() => setShowAdd((v) => !v)}
+            onClick={() => {
+              setShowAdd((v) => {
+                const nextOpen = !v;
+                if (nextOpen) {
+                  setEmpCodeEdited(false);
+                  setForm((prev) => ({ ...prev, emp_code: nextAutoEmpCode }));
+                } else {
+                  setShowStartCodeDesigner(false);
+                }
+                return nextOpen;
+              });
+            }}
             aria-label="Register Employee"
             title="Register Employee"
             className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white hover:bg-blue-700"
@@ -1285,37 +1433,153 @@ export function EmployeesTab({
 
       {showAdd && (
         <form onSubmit={handleCreate} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-900">New Employee</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900">New Employee</h3>
+            <button
+              type="button"
+              onClick={() => setShowStartCodeDesigner((v) => !v)}
+              className="text-xs font-semibold text-blue-600 hover:underline"
+            >
+              {showStartCodeDesigner
+                ? 'Hide 1st Code Designer'
+                : `1st Code: ${activeEmpCodeStart} (Design)`}
+            </button>
+          </div>
+
+          {showStartCodeDesigner && (
+            <div className="space-y-2 rounded-xl border border-blue-100 bg-blue-50/60 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-700">
+                  Design First Employee Code (auto-increments from here)
+                </label>
+                {isValidEmpCodeStart(startCodeDraft) ? (
+                  <span className="text-[11px] text-slate-600">
+                    Sequence:{' '}
+                    <strong className="font-mono text-slate-900">
+                      {previewEmpCodeSequence(startCodeDraft, 3).join(' → ')}
+                    </strong>
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-amber-700">
+                    Must end with a number (e.g. EMP001, ACME-101, 1001)
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={24}
+                  value={startCodeDraft}
+                  onChange={(e) => setStartCodeDraft(e.target.value)}
+                  placeholder="EMP001"
+                  className="w-48 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={savingStartCode || !isValidEmpCodeStart(startCodeDraft)}
+                  onClick={handleSaveStartCode}
+                  className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {savingStartCode ? 'Saving...' : 'Apply'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStartCodeDraft(activeEmpCodeStart);
+                    setShowStartCodeDesigner(false);
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="grid gap-3 sm:grid-cols-4">
-            <input
-              required
-              placeholder="Emp Code (e.g. EMP01)"
-              value={form.emp_code}
-              onChange={(e) => setForm({ ...form, emp_code: e.target.value })}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <input
-              required
-              placeholder="Full Name"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <input
-              required
-              placeholder="Phone Number"
-              value={form.phone}
-              onChange={(e) => setForm({ ...form, phone: e.target.value })}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <PinInput
-              required
-              placeholder="Temp PIN (6 digits)"
-              value={form.pin}
-              onChange={(pin) => setForm({ ...form, pin })}
-              inputClassName="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              ariaLabel="Temporary Employee PIN"
-            />
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <label className="text-[11px] font-semibold text-slate-600">
+                  Emp Code {empCodeEdited ? '(Edited)' : '(Auto)'}
+                </label>
+                {empCodeEdited && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmpCodeEdited(false);
+                      setForm((prev) => ({ ...prev, emp_code: nextAutoEmpCode }));
+                    }}
+                    className="text-[11px] font-semibold text-blue-600 hover:underline"
+                  >
+                    Use {nextAutoEmpCode}
+                  </button>
+                )}
+              </div>
+              <input
+                required
+                placeholder={`Emp Code (e.g. ${nextAutoEmpCode})`}
+                value={form.emp_code}
+                onChange={(e) => {
+                  setEmpCodeEdited(true);
+                  setForm({ ...form, emp_code: e.target.value });
+                }}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                Full Name
+              </label>
+              <input
+                required
+                placeholder="Full Name"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <label className="text-[11px] font-semibold text-slate-600">
+                  Phone Number (10 digits)
+                </label>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {form.phone.length}/10
+                </span>
+              </div>
+              <input
+                type="tel"
+                inputMode="numeric"
+                maxLength={10}
+                pattern="[6-9]\d{9}"
+                required
+                placeholder="10-digit mobile (6–9...)"
+                value={form.phone}
+                onChange={(e) => {
+                  setError(null);
+                  setForm({ ...form, phone: sanitizeTenDigitPhoneInput(e.target.value) });
+                }}
+                className={`w-full rounded-xl border px-3 py-2 font-mono text-sm ${
+                  addPhoneIssue ? 'border-red-300 bg-red-50/40' : 'border-slate-200'
+                }`}
+              />
+              {addPhoneIssue && (
+                <p className="mt-1 text-[11px] font-medium text-red-600">{addPhoneIssue}</p>
+              )}
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                Temp PIN (6 digits)
+              </label>
+              <PinInput
+                required
+                placeholder="Temp PIN (6 digits)"
+                value={form.pin}
+                onChange={(pin) => setForm({ ...form, pin })}
+                inputClassName="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                ariaLabel="Temporary Employee PIN"
+              />
+            </div>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
@@ -1590,13 +1854,31 @@ export function EmployeesTab({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">Phone</label>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-600">Phone (10 digits)</label>
+                  <span className="font-mono text-[10px] text-slate-400">
+                    {editForm.phone.length}/10
+                  </span>
+                </div>
                 <input
+                  type="tel"
+                  inputMode="numeric"
+                  maxLength={10}
+                  pattern="[6-9]\d{9}"
                   required
+                  placeholder="10-digit mobile (6–9...)"
                   value={editForm.phone}
-                  onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  onChange={(e) => {
+                    setError(null);
+                    setEditForm({ ...editForm, phone: sanitizeTenDigitPhoneInput(e.target.value) });
+                  }}
+                  className={`w-full rounded-xl border px-3 py-2 font-mono text-sm ${
+                    editPhoneIssue ? 'border-red-300 bg-red-50/40' : 'border-slate-200'
+                  }`}
                 />
+                {editPhoneIssue && (
+                  <p className="mt-1 text-[11px] font-medium text-red-600">{editPhoneIssue}</p>
+                )}
               </div>
             </div>
 
@@ -2172,6 +2454,17 @@ export function EmployeesTab({
           </form>
         </div>
       )}
+
+      <BulkEmployeeImportModal
+        open={showBulkImport}
+        employees={employees}
+        shifts={shifts}
+        locations={locations}
+        empCodeStart={activeEmpCodeStart}
+        tenantName={tenantName}
+        onClose={() => setShowBulkImport(false)}
+        onImported={onReload}
+      />
     </div>
   );
 }

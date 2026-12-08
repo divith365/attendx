@@ -1,6 +1,9 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  computeNextEmpCode,
+  DEFAULT_EMP_CODE_START,
+  deriveDefaultPinFromPhone,
   deriveTenantShortName,
   formatDateDDMMYYYY,
   formatDateTimeDDMMYYYY12Hr,
@@ -10,11 +13,14 @@ import {
   formatTenantAppName,
   formatTime12Hour,
   getLocalParts,
+  isValidEmpCodeStart,
   isWeeklyOffDate,
   MIN_REGISTRATION_QUALITY_SCORE,
   MONTH_ABBR,
+  normalizeTenDigitPhone,
   pairAttendanceSessions,
   parseWeeklyOffDays,
+  PHONE_FORMAT_ERROR,
   toCsv,
   type Punch,
 } from '@attendance/shared';
@@ -34,10 +40,22 @@ const adminRoutes = new Hono<AppEnv>();
 
 adminRoutes.use('*', requireAuth({ roles: ['admin'], allowSuperadminTenantScope: true }));
 
+const mobilePhoneSchema = z
+  .string()
+  .trim()
+  .transform((val, ctx) => {
+    const normalized = normalizeTenDigitPhone(val);
+    if (!normalized) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: PHONE_FORMAT_ERROR });
+      return z.NEVER;
+    }
+    return normalized;
+  });
+
 const createEmployeeSchema = z.object({
-  emp_code: z.string().trim().min(1).max(32),
+  emp_code: z.string().trim().max(32).optional(),
   name: z.string().trim().min(2).max(100),
-  phone: z.string().trim().min(6).max(20),
+  phone: mobilePhoneSchema,
   pin: z.string().regex(/^\d{6}$/, 'Temporary PIN must be 6 digits'),
   shift_id: z.string().uuid().nullable().optional(),
   location_ids: z.array(z.string().uuid()).optional().default([]),
@@ -47,7 +65,7 @@ const createEmployeeSchema = z.object({
 const updateEmployeeSchema = z.object({
   emp_code: z.string().trim().min(1).max(32).optional(),
   name: z.string().trim().min(2).max(100).optional(),
-  phone: z.string().trim().min(6).max(20).optional(),
+  phone: mobilePhoneSchema.optional(),
   shift_id: z.string().uuid().nullable().optional(),
   location_ids: z.array(z.string().uuid()).optional(),
   wfh_allowed: z.number().int().min(0).max(1).optional(),
@@ -95,6 +113,13 @@ const settingsSchema = z.object({
   rereg_spread_max: z.number().min(0.05).max(1.5).optional().default(0.4),
   rereg_spread_min: z.number().min(0).max(0.5).optional().default(0.1),
   weekly_off_days: z.string().max(32).optional(),
+  emp_code_start: z
+    .string()
+    .trim()
+    .refine((v) => isValidEmpCodeStart(v), {
+      message: 'First employee code must be 1–24 characters and end with a number (e.g. EMP001)',
+    })
+    .optional(),
 });
 
 const manualPunchSchema = z.object({
@@ -173,14 +198,34 @@ adminRoutes.post('/employees', async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = createEmployeeSchema.safeParse(body);
   if (!parsed.success) {
-    return c.json({ error: 'Invalid employee payload', details: parsed.error.flatten() }, 400);
+    return c.json(
+      {
+        error: parsed.error.issues[0]?.message || 'Invalid employee payload',
+        details: parsed.error.flatten(),
+      },
+      400
+    );
   }
 
   const data = parsed.data;
+  let empCode = (data.emp_code ?? '').trim();
+  if (!empCode) {
+    const [settings, codeRows] = await Promise.all([
+      getTenantSettings(c.env.DB, tenantId),
+      c.env.DB.prepare('SELECT emp_code FROM employees WHERE tenant_id = ?')
+        .bind(tenantId)
+        .all<{ emp_code: string }>(),
+    ]);
+    empCode = computeNextEmpCode(
+      settings.emp_code_start || DEFAULT_EMP_CODE_START,
+      codeRows.results.map((r) => r.emp_code)
+    );
+  }
+
   const dup = await c.env.DB.prepare(
     'SELECT id FROM employees WHERE tenant_id = ? AND (phone = ? OR emp_code = ?)'
   )
-    .bind(tenantId, data.phone, data.emp_code)
+    .bind(tenantId, data.phone, empCode)
     .first();
   if (dup) {
     return c.json({ error: 'Phone number or employee code already exists in this tenant' }, 409);
@@ -208,7 +253,7 @@ adminRoutes.post('/employees', async (c) => {
     ).bind(
       id,
       tenantId,
-      data.emp_code,
+      empCode,
       data.name,
       data.phone,
       hash,
@@ -247,7 +292,7 @@ adminRoutes.post('/employees', async (c) => {
     action: 'create_employee',
     employeeId: id,
     newValue: {
-      emp_code: data.emp_code,
+      emp_code: empCode,
       name: data.name,
       phone: data.phone,
       wfh_allowed: data.wfh_allowed,
@@ -255,7 +300,7 @@ adminRoutes.post('/employees', async (c) => {
     reason: 'Admin created employee',
   });
 
-  return c.json({ id }, 201);
+  return c.json({ id, emp_code: empCode }, 201);
 });
 
 adminRoutes.get('/employees/:id', async (c) => {
@@ -325,7 +370,13 @@ adminRoutes.patch('/employees/:id', async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = updateEmployeeSchema.safeParse(body);
   if (!parsed.success) {
-    return c.json({ error: 'Invalid employee update', details: parsed.error.flatten() }, 400);
+    return c.json(
+      {
+        error: parsed.error.issues[0]?.message || 'Invalid employee update',
+        details: parsed.error.flatten(),
+      },
+      400
+    );
   }
 
   const existing = await c.env.DB.prepare(
@@ -338,6 +389,19 @@ adminRoutes.patch('/employees/:id', async (c) => {
   }
 
   const data = parsed.data;
+  if (data.emp_code !== undefined || data.phone !== undefined) {
+    const nextCode = data.emp_code ?? String(existing.emp_code);
+    const nextPhone = data.phone ?? String(existing.phone);
+    const dup = await c.env.DB.prepare(
+      'SELECT id FROM employees WHERE tenant_id = ? AND id != ? AND (phone = ? OR emp_code = ?)'
+    )
+      .bind(tenantId, empId, nextPhone, nextCode)
+      .first();
+    if (dup) {
+      return c.json({ error: 'Phone number or employee code already exists in this tenant' }, 409);
+    }
+  }
+
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `UPDATE employees
@@ -633,6 +697,228 @@ adminRoutes.post('/employees/bulk-delete', async (c) => {
   });
 
   return c.json({ ok: true, count: deleted.length });
+});
+
+const bulkEmployeeItemSchema = z.object({
+  row: z.number().int().min(1).optional(),
+  emp_code: z.string().trim().max(32).optional(),
+  name: z.string().trim().min(2).max(100),
+  phone: z.string().trim().min(6).max(30),
+  pin: z.string().trim().max(12).optional(),
+  shift_id: z.string().uuid().nullable().optional(),
+  location_mode: z.enum(['all', 'none', 'selected']).optional().default('all'),
+  location_ids: z.array(z.string().uuid()).optional().default([]),
+  wfh_allowed: z.number().int().min(0).max(1).optional().default(0),
+});
+
+const bulkEmployeesSchema = z.object({
+  employees: z.array(z.unknown()).min(1).max(25),
+});
+
+adminRoutes.post('/employees/bulk', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsedEnvelope = bulkEmployeesSchema.safeParse(body);
+  if (!parsedEnvelope.success) {
+    return c.json(
+      { error: 'Invalid bulk import payload (expected 1–25 rows per batch)', details: parsedEnvelope.error.flatten() },
+      400
+    );
+  }
+
+  const [settings, existingRows, shiftRows, activeLocationRows] = await Promise.all([
+    getTenantSettings(c.env.DB, tenantId),
+    c.env.DB.prepare('SELECT emp_code, phone FROM employees WHERE tenant_id = ?')
+      .bind(tenantId)
+      .all<{ emp_code: string; phone: string }>(),
+    c.env.DB.prepare('SELECT id FROM shifts WHERE tenant_id = ?')
+      .bind(tenantId)
+      .all<{ id: string }>(),
+    c.env.DB.prepare('SELECT id FROM locations WHERE tenant_id = ? AND active = 1')
+      .bind(tenantId)
+      .all<{ id: string }>(),
+  ]);
+
+  const existingPhones = new Set<string>();
+  const existingCodesLower = new Set<string>();
+  const runningCodes: string[] = [];
+  for (const r of existingRows.results) {
+    existingPhones.add(r.phone);
+    const norm = normalizeTenDigitPhone(r.phone);
+    if (norm) existingPhones.add(norm);
+    existingCodesLower.add(r.emp_code.toLowerCase());
+    runningCodes.push(r.emp_code);
+  }
+
+  const validShiftIds = new Set(shiftRows.results.map((s) => s.id));
+  const activeLocationIds = activeLocationRows.results.map((l) => l.id);
+  const activeLocationSet = new Set(activeLocationIds);
+  const empCodeStart = settings.emp_code_start || DEFAULT_EMP_CODE_START;
+
+  const created: Array<{ row?: number; id: string; emp_code: string; name: string; phone: string }> = [];
+  const skipped: Array<{ row?: number; emp_code?: string; name?: string; phone?: string; reason: string }> = [];
+  const errors: Array<{ row?: number; emp_code?: string; name?: string; phone?: string; error: string }> = [];
+
+  const stmts: D1PreparedStatement[] = [];
+  const now = new Date().toISOString();
+
+  for (let idx = 0; idx < parsedEnvelope.data.employees.length; idx++) {
+    const rawItem = parsedEnvelope.data.employees[idx];
+    const parsedItem = bulkEmployeeItemSchema.safeParse(rawItem);
+    const rawObj = (rawItem && typeof rawItem === 'object' ? rawItem : {}) as Record<string, unknown>;
+    const rowNum = typeof rawObj.row === 'number' ? rawObj.row : idx + 1;
+
+    if (!parsedItem.success) {
+      errors.push({
+        row: rowNum,
+        emp_code: typeof rawObj.emp_code === 'string' ? rawObj.emp_code : undefined,
+        name: typeof rawObj.name === 'string' ? rawObj.name : undefined,
+        phone: typeof rawObj.phone === 'string' ? rawObj.phone : undefined,
+        error: parsedItem.error.issues[0]?.message || 'Invalid employee row',
+      });
+      continue;
+    }
+
+    const item = parsedItem.data;
+    const phone10 = normalizeTenDigitPhone(item.phone);
+    if (!phone10) {
+      errors.push({
+        row: rowNum,
+        emp_code: item.emp_code || undefined,
+        name: item.name,
+        phone: item.phone,
+        error: 'Phone must be a valid 10-digit number (e.g. 9876543210)',
+      });
+      continue;
+    }
+
+    if (existingPhones.has(phone10)) {
+      skipped.push({
+        row: rowNum,
+        emp_code: item.emp_code || undefined,
+        name: item.name,
+        phone: phone10,
+        reason: 'Duplicate phone number',
+      });
+      continue;
+    }
+
+    let pin = (item.pin ?? '').trim();
+    if (!pin) {
+      pin = deriveDefaultPinFromPhone(phone10);
+    }
+    if (!/^\d{6}$/.test(pin)) {
+      errors.push({
+        row: rowNum,
+        emp_code: item.emp_code || undefined,
+        name: item.name,
+        phone: phone10,
+        error: 'Temp PIN must be 6 digits',
+      });
+      continue;
+    }
+
+    if (item.shift_id && !validShiftIds.has(item.shift_id)) {
+      errors.push({
+        row: rowNum,
+        emp_code: item.emp_code || undefined,
+        name: item.name,
+        phone: phone10,
+        error: 'Shift not found in this tenant',
+      });
+      continue;
+    }
+
+    let targetLocationIds: string[] = [];
+    if (item.location_mode === 'all') {
+      targetLocationIds = activeLocationIds;
+    } else if (item.location_mode === 'selected') {
+      const unknownLoc = item.location_ids.find((id) => !activeLocationSet.has(id));
+      if (unknownLoc) {
+        errors.push({
+          row: rowNum,
+          emp_code: item.emp_code || undefined,
+          name: item.name,
+          phone: phone10,
+          error: 'One or more selected locations are not active in this tenant',
+        });
+        continue;
+      }
+      targetLocationIds = item.location_ids;
+    }
+
+    let empCode = (item.emp_code ?? '').trim();
+    if (empCode) {
+      if (existingCodesLower.has(empCode.toLowerCase())) {
+        skipped.push({
+          row: rowNum,
+          emp_code: empCode,
+          name: item.name,
+          phone: phone10,
+          reason: 'Duplicate employee code',
+        });
+        continue;
+      }
+    } else {
+      empCode = computeNextEmpCode(empCodeStart, runningCodes);
+    }
+
+    const id = crypto.randomUUID();
+    const { hash, salt } = await hashSecret(pin);
+
+    existingPhones.add(phone10);
+    existingCodesLower.add(empCode.toLowerCase());
+    runningCodes.push(empCode);
+
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO employees (id, tenant_id, emp_code, name, phone, pin_hash, pin_salt, must_change_pin, shift_id, wfh_allowed, active, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 1, ?)`
+      ).bind(
+        id,
+        tenantId,
+        empCode,
+        item.name,
+        phone10,
+        hash,
+        salt,
+        item.shift_id ?? null,
+        item.wfh_allowed,
+        now
+      )
+    );
+
+    for (const locId of targetLocationIds) {
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT OR IGNORE INTO employee_locations (tenant_id, employee_id, location_id)
+           VALUES (?, ?, ?)`
+        ).bind(tenantId, id, locId)
+      );
+    }
+
+    created.push({ row: rowNum, id, emp_code: empCode, name: item.name, phone: phone10 });
+  }
+
+  if (stmts.length > 0) {
+    await c.env.DB.batch(stmts);
+    await writeAuditLog(c.env.DB, {
+      tenantId,
+      actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+      actorId: session.sub,
+      action: 'bulk_create_employees',
+      newValue: {
+        created_count: created.length,
+        skipped_count: skipped.length,
+        error_count: errors.length,
+        emp_codes: created.map((e) => e.emp_code),
+      },
+      reason: `Admin bulk imported ${created.length} employee(s) (${skipped.length} skipped, ${errors.length} error(s))`,
+    });
+  }
+
+  return c.json({ created, skipped, errors });
 });
 
 adminRoutes.post('/employees/bulk-status', async (c) => {
@@ -1332,6 +1618,10 @@ adminRoutes.put('/settings', async (c) => {
       rawBody.weekly_off_days !== undefined
         ? parseWeeklyOffDays(String(rawBody.weekly_off_days)).join(',')
         : oldSettings.weekly_off_days,
+    emp_code_start:
+      rawBody.emp_code_start !== undefined && d.emp_code_start
+        ? d.emp_code_start
+        : oldSettings.emp_code_start || DEFAULT_EMP_CODE_START,
   };
 
   await c.env.DB.prepare(
@@ -1340,8 +1630,8 @@ adminRoutes.put('/settings', async (c) => {
        selfie_retention_days, one_punch_per_day, allow_self_face_reg, lookalike_margin,
        min_face_det_score, min_face_size_px, min_brightness, max_blur,
        audit_sample_pct, rereg_avg_dist_limit, rereg_pending_count_limit,
-       rereg_spread_max, rereg_spread_min, weekly_off_days, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       rereg_spread_max, rereg_spread_min, weekly_off_days, emp_code_start, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        match_threshold = excluded.match_threshold,
        min_gps_accuracy_m = excluded.min_gps_accuracy_m,
@@ -1360,6 +1650,7 @@ adminRoutes.put('/settings', async (c) => {
        rereg_spread_max = excluded.rereg_spread_max,
        rereg_spread_min = excluded.rereg_spread_min,
        weekly_off_days = excluded.weekly_off_days,
+       emp_code_start = excluded.emp_code_start,
        updated_at = excluded.updated_at`
   )
     .bind(
@@ -1381,6 +1672,7 @@ adminRoutes.put('/settings', async (c) => {
       merged.rereg_spread_max,
       merged.rereg_spread_min,
       merged.weekly_off_days,
+      merged.emp_code_start,
       now
     )
     .run();
@@ -1396,6 +1688,58 @@ adminRoutes.put('/settings', async (c) => {
   });
 
   return c.json({ settings: { tenant_id: tenantId, ...merged, updated_at: now } });
+});
+
+adminRoutes.patch('/settings/emp-code-start', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const schema = z.object({
+    emp_code_start: z
+      .string()
+      .trim()
+      .refine((v) => isValidEmpCodeStart(v), {
+        message: 'First employee code must be 1–24 characters and end with a number (e.g. EMP001)',
+      }),
+  });
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error:
+          parsed.error.issues[0]?.message ||
+          'First employee code must be 1–24 characters and end with a number (e.g. EMP001)',
+      },
+      400
+    );
+  }
+
+  const oldSettings = await getTenantSettings(c.env.DB, tenantId);
+  const now = new Date().toISOString();
+  const nextStart = parsed.data.emp_code_start;
+
+  await c.env.DB.prepare(
+    `INSERT INTO settings (tenant_id, emp_code_start, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(tenant_id) DO UPDATE SET
+       emp_code_start = excluded.emp_code_start,
+       updated_at = excluded.updated_at`
+  )
+    .bind(tenantId, nextStart, now)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'update_emp_code_start',
+    oldValue: { emp_code_start: oldSettings.emp_code_start },
+    newValue: { emp_code_start: nextStart },
+    reason: 'Admin updated starting employee code pattern',
+  });
+
+  const updated = await getTenantSettings(c.env.DB, tenantId);
+  return c.json({ settings: updated });
 });
 
 adminRoutes.post('/branding', async (c) => {

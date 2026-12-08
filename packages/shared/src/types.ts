@@ -123,6 +123,7 @@ export interface TenantSettings {
   rereg_spread_max: number;
   rereg_spread_min: number;
   weekly_off_days: string;
+  emp_code_start: string;
   updated_at: string;
 }
 
@@ -270,6 +271,7 @@ export interface SessionUser {
   timezone: string;
   name: string;
   must_change_pin: boolean;
+  can_switch_role?: boolean;
 }
 
 export const DEFAULT_TIMEZONE = 'Asia/Kolkata';
@@ -292,4 +294,5 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   rereg_spread_max: 0.4,
   rereg_spread_min: 0.1,
   weekly_off_days: '0',
+  emp_code_start: 'EMP001',
 };

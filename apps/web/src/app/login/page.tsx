@@ -14,7 +14,12 @@ import {
   Smartphone,
   UserCheck,
 } from 'lucide-react';
-import type { SessionUser } from '@attendance/shared';
+import {
+  normalizeTenDigitPhone,
+  PHONE_FORMAT_ERROR,
+  sanitizeTenDigitPhoneInput,
+  type SessionUser,
+} from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
 import { ensureDeviceId, requestPersistentStorage } from '@/lib/device-id';
 import { InstallAppBanner } from '@/components/InstallAppBanner';
@@ -176,15 +181,15 @@ export default function LoginPage() {
   ) => {
     if (submittingRef.current) return;
     const cleanSlug = slugValue.trim().toLowerCase();
-    const cleanPhone = phoneValue.replace(/\D/g, '').slice(0, 10);
+    const cleanPhone = normalizeTenDigitPhone(phoneValue);
     const cleanPin = pinValue.replace(/\D/g, '').slice(0, 6);
 
     if (cleanSlug.length < 2) {
       setError('Organization code is required.');
       return;
     }
-    if (cleanPhone.length !== 10) {
-      setError('Enter a valid 10-digit mobile number.');
+    if (!cleanPhone) {
+      setError(PHONE_FORMAT_ERROR);
       return;
     }
     if (cleanPin.length !== 6) {
@@ -511,23 +516,19 @@ export default function LoginPage() {
                 type="tel"
                 inputMode="numeric"
                 maxLength={10}
-                pattern="\d{10}"
+                pattern="[6-9]\d{9}"
                 autoComplete="tel-national"
                 required
                 value={phone}
                 onChange={(e) => {
-                  const digits = e.target.value.replace(/\D/g, '');
-                  const nextPhone =
-                    digits.length === 12 && digits.startsWith('91')
-                      ? digits.slice(2)
-                      : digits.slice(0, 10);
+                  const nextPhone = sanitizeTenDigitPhoneInput(e.target.value);
                   setPhone(nextPhone);
                   setError(null);
-                  if (nextPhone.length === 10) {
+                  if (normalizeTenDigitPhone(nextPhone)) {
                     pinInputRef.current?.focus();
                   }
                 }}
-                placeholder="10-digit mobile number"
+                placeholder="10-digit mobile (starts with 6–9)"
                 className={`w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:ring-2 ${
                   isAdminRole
                     ? 'focus:border-emerald-600 focus:ring-emerald-100'
@@ -535,6 +536,10 @@ export default function LoginPage() {
                 }`}
               />
             </div>
+            {phone.length > 0 &&
+              (!/^[6-9]/.test(phone) || (phone.length === 10 && !normalizeTenDigitPhone(phone))) && (
+                <p className="mt-1 text-xs font-medium text-red-600">{PHONE_FORMAT_ERROR}</p>
+              )}
           </div>
 
           <div>
@@ -549,7 +554,7 @@ export default function LoginPage() {
                 setError(null);
                 if (
                   nextPin.length === 6 &&
-                  phone.length === 10 &&
+                  Boolean(normalizeTenDigitPhone(phone)) &&
                   tenantSlug.trim().length >= 2
                 ) {
                   void performLogin(nextPin);

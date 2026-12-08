@@ -5,6 +5,8 @@ import {
   DEFAULT_TIMEZONE,
   deriveTenantShortName,
   formatTenantAppName,
+  normalizeTenDigitPhone,
+  PHONE_FORMAT_ERROR,
   type SessionUser,
 } from '@attendance/shared';
 import type { AppEnv } from '../types.js';
@@ -27,7 +29,17 @@ const authRoutes = new Hono<AppEnv>();
 
 const loginSchema = z.object({
   tenant_slug: z.string().trim().min(2).max(64).transform((v) => v.toLowerCase()),
-  phone: z.string().trim().min(6).max(20),
+  phone: z
+    .string()
+    .trim()
+    .transform((val, ctx) => {
+      const normalized = normalizeTenDigitPhone(val);
+      if (!normalized) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: PHONE_FORMAT_ERROR });
+        return z.NEVER;
+      }
+      return normalized;
+    }),
   pin: z.string().regex(/^\d{4,6}$/, 'PIN must be 6 digits'),
   role: z.enum(['employee', 'admin']).optional().default('employee'),
 });
@@ -48,6 +60,42 @@ function getClientIp(req: Request): string {
     req.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
     'unknown'
   );
+}
+
+interface SwitchTargetAccount {
+  id: string;
+  name: string;
+  phone: string;
+  must_change_pin: number;
+  locked_until: string | null;
+  active: number;
+}
+
+async function findOppositeRoleAccount(
+  db: D1Database,
+  tenantId: string,
+  currentRole: 'admin' | 'employee',
+  currentSub: string
+): Promise<SwitchTargetAccount | null> {
+  const sourceTable = currentRole === 'admin' ? 'admins' : 'employees';
+  const targetTable = currentRole === 'admin' ? 'employees' : 'admins';
+  const current = await db
+    .prepare(`SELECT phone FROM ${sourceTable} WHERE id = ? AND tenant_id = ?`)
+    .bind(currentSub, tenantId)
+    .first<{ phone: string }>();
+  if (!current?.phone) return null;
+
+  const rawPhone = current.phone.trim();
+  const normPhone = normalizeTenDigitPhone(rawPhone) || rawPhone;
+
+  return db
+    .prepare(
+      `SELECT id, name, phone, must_change_pin, locked_until, active
+       FROM ${targetTable}
+       WHERE tenant_id = ? AND active = 1 AND (phone = ? OR phone = ?)`
+    )
+    .bind(tenantId, rawPhone, normPhone)
+    .first<SwitchTargetAccount>();
 }
 
 authRoutes.get('/tenants/resolve', async (c) => {
@@ -196,7 +244,13 @@ authRoutes.post('/auth/login', async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = loginSchema.safeParse(body);
   if (!parsed.success) {
-    return c.json({ error: 'Invalid login payload', details: parsed.error.flatten() }, 400);
+    return c.json(
+      {
+        error: parsed.error.issues[0]?.message || 'Invalid login payload',
+        details: parsed.error.flatten(),
+      },
+      400
+    );
   }
 
   const { tenant_slug, phone, pin, role } = parsed.data;
@@ -408,6 +462,8 @@ authRoutes.post('/auth/login', async (c) => {
     });
   }
 
+  const oppositeMatch = await findOppositeRoleAccount(c.env.DB, tenant.id, role, account.id);
+
   const user: SessionUser = {
     sub: account.id,
     role,
@@ -421,6 +477,7 @@ authRoutes.post('/auth/login', async (c) => {
     timezone: tenant.timezone || DEFAULT_TIMEZONE,
     name: account.name,
     must_change_pin: account.must_change_pin === 1,
+    can_switch_role: Boolean(oppositeMatch),
   };
 
   const ttlSeconds = role === 'employee' ? EMPLOYEE_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
@@ -687,6 +744,14 @@ authRoutes.get(
       logo_r2_key: string | null;
     }>();
 
+  const canSwitch =
+    !session.acting_as_superadmin &&
+    (session.role === 'admin' || session.role === 'employee')
+      ? Boolean(
+          await findOppositeRoleAccount(c.env.DB, session.tenant_id, session.role, session.sub)
+        )
+      : false;
+
   const enriched: SessionUser = tenant
     ? {
         ...session,
@@ -699,8 +764,9 @@ authRoutes.get(
         tenant_logo_url: tenant.logo_r2_key
           ? await signFileUrl(tenant.logo_r2_key, c.env.FILE_SIGNING_SECRET, 3600)
           : null,
+        can_switch_role: canSwitch,
       }
-    : session;
+    : { ...session, can_switch_role: canSwitch };
 
   if (session.role === 'employee' && !session.must_change_pin) {
     const refreshedToken = await signSessionJwt(
@@ -720,5 +786,105 @@ authRoutes.get(
 
   return c.json({ user: enriched });
 });
+
+authRoutes.post(
+  '/auth/switch-role',
+  requireAuth({ roles: ['admin', 'employee'] }),
+  async (c) => {
+    const session = c.get('session');
+    if (session.acting_as_superadmin || !session.tenant_id) {
+      return c.json({ error: 'Role switching is not available in this session' }, 403);
+    }
+
+    const currentRole = session.role as 'admin' | 'employee';
+    const targetRole: 'admin' | 'employee' = currentRole === 'admin' ? 'employee' : 'admin';
+
+    const target = await findOppositeRoleAccount(
+      c.env.DB,
+      session.tenant_id,
+      currentRole,
+      session.sub
+    );
+    if (!target) {
+      return c.json(
+        {
+          error:
+            targetRole === 'employee'
+              ? 'No active employee account found with your phone number.'
+              : 'No active admin account found with your phone number.',
+        },
+        403
+      );
+    }
+
+    if (target.locked_until && Date.parse(target.locked_until) > Date.now()) {
+      return c.json(
+        {
+          error: `Your ${targetRole} account is temporarily locked. Try again later.`,
+          locked_until: target.locked_until,
+        },
+        423
+      );
+    }
+
+    const tenant = await c.env.DB.prepare(
+      'SELECT id, slug, name, short_name, timezone, address, gst_number, logo_r2_key FROM tenants WHERE id = ?'
+    )
+      .bind(session.tenant_id)
+      .first<{
+        id: string;
+        slug: string;
+        name: string;
+        short_name: string | null;
+        timezone: string;
+        address: string | null;
+        gst_number: string | null;
+        logo_r2_key: string | null;
+      }>();
+
+    if (!tenant) {
+      return c.json({ error: 'Tenant not found' }, 404);
+    }
+
+    const user: SessionUser = {
+      sub: target.id,
+      role: targetRole,
+      tenant_id: tenant.id,
+      tenant_slug: tenant.slug,
+      tenant_name: tenant.name,
+      tenant_short_name: deriveTenantShortName(tenant.name, tenant.short_name),
+      tenant_address: tenant.address,
+      tenant_gst: tenant.gst_number,
+      tenant_logo_url: tenant.logo_r2_key
+        ? await signFileUrl(tenant.logo_r2_key, c.env.FILE_SIGNING_SECRET, 3600)
+        : null,
+      timezone: tenant.timezone || DEFAULT_TIMEZONE,
+      name: target.name,
+      must_change_pin: target.must_change_pin === 1,
+      can_switch_role: true,
+    };
+
+    const ttlSeconds =
+      targetRole === 'employee' ? EMPLOYEE_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
+    const token = await signSessionJwt(user, c.env.JWT_SECRET, ttlSeconds);
+    setSessionCookie(c, c.env.COOKIE_NAME, token, c.req.url, c.env.ENVIRONMENT, ttlSeconds);
+
+    await writeAuditLog(c.env.DB, {
+      tenantId: tenant.id,
+      actorType: currentRole,
+      actorId: session.sub,
+      employeeId: targetRole === 'employee' ? target.id : session.sub,
+      action: 'role_switched',
+      newValue: {
+        from_role: currentRole,
+        to_role: targetRole,
+        target_id: target.id,
+      },
+      reason: `${session.name} switched role from ${currentRole} to ${targetRole}`,
+    });
+
+    return c.json({ user });
+  }
+);
 
 export default authRoutes;

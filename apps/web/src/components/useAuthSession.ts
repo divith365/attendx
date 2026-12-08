@@ -8,14 +8,17 @@ import { apiRequest, setSuperadminTenantScope } from '@/lib/api';
 interface UseAuthResult {
   user: SessionUser | null;
   loading: boolean;
+  switchingRole: boolean;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
+  switchRole: () => Promise<void>;
 }
 
 export function useAuthSession(requiredRole?: UserRole): UseAuthResult {
   const router = useRouter();
   const [user, setUser] = useState<SessionUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const [switchingRole, setSwitchingRole] = useState(false);
 
   const load = async () => {
     try {
@@ -72,5 +75,24 @@ export function useAuthSession(requiredRole?: UserRole): UseAuthResult {
     }
   };
 
-  return { user, loading, logout, refresh: load };
+  const switchRole = async () => {
+    if (switchingRole) return;
+    setSwitchingRole(true);
+    try {
+      const res = await apiRequest<{ user: SessionUser }>('/api/auth/switch-role', {
+        method: 'POST',
+      });
+      if (res.user.must_change_pin) {
+        router.push('/change-pin');
+      } else if (res.user.role === 'admin') {
+        router.push('/admin');
+      } else {
+        router.push('/employee');
+      }
+    } finally {
+      setSwitchingRole(false);
+    }
+  };
+
+  return { user, loading, switchingRole, logout, refresh: load, switchRole };
 }

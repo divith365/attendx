@@ -4,6 +4,8 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_TIMEZONE,
   getLocalParts,
+  normalizeTenDigitPhone,
+  PHONE_FORMAT_ERROR,
   recommendMatchThreshold,
   type FaceBreakdownRow,
   type FaceStatsDailyRow,
@@ -25,6 +27,18 @@ superadminRoutes.use('*', requireAuth({ roles: ['superadmin'] }));
 
 const slugRegex = /^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/;
 
+const mobilePhoneSchema = z
+  .string()
+  .trim()
+  .transform((val, ctx) => {
+    const normalized = normalizeTenDigitPhone(val);
+    if (!normalized) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: PHONE_FORMAT_ERROR });
+      return z.NEVER;
+    }
+    return normalized;
+  });
+
 const createTenantSchema = z.object({
   name: z.string().trim().min(2).max(120),
   slug: z
@@ -37,7 +51,7 @@ const createTenantSchema = z.object({
   address: z.string().trim().max(400).nullable().optional(),
   gst_number: z.string().trim().max(30).nullable().optional(),
   admin_name: z.string().trim().min(2).max(100),
-  admin_phone: z.string().trim().min(6).max(20),
+  admin_phone: mobilePhoneSchema,
   admin_pin: z.string().regex(/^\d{6}$/, 'Temporary admin PIN must be 6 digits'),
 });
 
@@ -59,7 +73,7 @@ const updateTenantSchema = z.object({
 
 const createTenantAdminSchema = z.object({
   name: z.string().trim().min(2).max(100),
-  phone: z.string().trim().min(6).max(20),
+  phone: mobilePhoneSchema,
   pin: z.string().regex(/^\d{6}$/, 'Temporary PIN must be 6 digits'),
 });
 
@@ -866,8 +880,8 @@ superadminRoutes.put('/tenants/:id/face-settings', async (c) => {
        selfie_retention_days, one_punch_per_day, lookalike_margin,
        min_face_det_score, min_face_size_px, min_brightness, max_blur,
        audit_sample_pct, rereg_avg_dist_limit, rereg_pending_count_limit,
-       rereg_spread_max, rereg_spread_min, weekly_off_days, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       rereg_spread_max, rereg_spread_min, weekly_off_days, emp_code_start, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        match_threshold = excluded.match_threshold,
        lookalike_margin = excluded.lookalike_margin,
@@ -901,6 +915,7 @@ superadminRoutes.put('/tenants/:id/face-settings', async (c) => {
       d.rereg_spread_max,
       d.rereg_spread_min,
       oldSettings.weekly_off_days,
+      oldSettings.emp_code_start,
       now
     )
     .run();

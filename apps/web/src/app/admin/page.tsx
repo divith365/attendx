@@ -4,12 +4,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ClipboardCheck,
   FileBarChart,
   LayoutDashboard,
   MapPin,
   Settings,
   ShieldCheck,
+  UserCheck,
   Users,
 } from 'lucide-react';
 import {
@@ -37,7 +39,7 @@ type AdminTab = 'dashboard' | 'punches' | 'employees' | 'locations' | 'rules' | 
 
 export default function AdminDashboardPage() {
   const router = useRouter();
-  const { user, loading, logout, refresh } = useAuthSession('admin');
+  const { user, loading, switchingRole, logout, refresh, switchRole } = useAuthSession('admin');
   const [tab, setTab] = useState<AdminTab>('dashboard');
   const [preselectManualEmpId, setPreselectManualEmpId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<
@@ -68,17 +70,29 @@ export default function AdminDashboardPage() {
     setSettings(setRes.settings);
   }, []);
 
+  const userSub = user?.sub;
+  const userTenantId = user?.tenant_id;
+  const userTenantSlug = user?.tenant_slug;
+  const userTenantName = user?.tenant_name;
+  const userTenantShortName = user?.tenant_short_name;
+  const userTenantLogoUrl = user?.tenant_logo_url;
+
   useEffect(() => {
-    if (user) {
+    if (userSub) {
       syncTenantPwaHead({
-        slug: user.tenant_slug,
-        appName: formatTenantAppName(user.tenant_name, user.tenant_short_name),
-        orgName: user.tenant_name,
-        iconUrl: user.tenant_logo_url ? resolveFileUrl(user.tenant_logo_url) : null,
+        slug: userTenantSlug,
+        appName: formatTenantAppName(userTenantName, userTenantShortName),
+        orgName: userTenantName,
+        iconUrl: userTenantLogoUrl ? resolveFileUrl(userTenantLogoUrl) : null,
       });
+    }
+  }, [userSub, userTenantSlug, userTenantName, userTenantShortName, userTenantLogoUrl]);
+
+  useEffect(() => {
+    if (userSub && userTenantId) {
       loadWorkspace().catch(() => {});
     }
-  }, [user, loadWorkspace]);
+  }, [userSub, userTenantId, loadWorkspace]);
 
   if (loading || !user) {
     return (
@@ -107,6 +121,8 @@ export default function AdminDashboardPage() {
     <ShieldCheck className="h-6 w-6 text-blue-400" />
   );
 
+  const canSwitchToEmployee = Boolean(user.can_switch_role && !user.acting_as_superadmin);
+
   return (
     <ConsoleSidebarLayout
       brandTitle={`${user.tenant_name} · Admin`}
@@ -119,6 +135,21 @@ export default function AdminDashboardPage() {
       onLogout={logout}
       headerRight={
         <div className="flex items-center gap-2 sm:gap-2.5">
+          {canSwitchToEmployee && (
+            <button
+              type="button"
+              disabled={switchingRole}
+              onClick={() => void switchRole()}
+              title="Switch to Employee Mode to punch IN/OUT"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">
+                {switchingRole ? 'Switching...' : 'Employee Mode'}
+              </span>
+              <span className="sm:hidden">{switchingRole ? '...' : 'Punch'}</span>
+            </button>
+          )}
           <TenantShareBar
             tenantSlug={user.tenant_slug}
             tenantName={user.tenant_name}
@@ -140,6 +171,16 @@ export default function AdminDashboardPage() {
           >
             <ArrowLeft className="h-4 w-4 shrink-0" />
             <span>Back to Super Admin</span>
+          </button>
+        ) : canSwitchToEmployee ? (
+          <button
+            type="button"
+            disabled={switchingRole}
+            onClick={() => void switchRole()}
+            className="flex w-full items-center gap-2 rounded-xl bg-blue-600/90 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-600 disabled:opacity-50"
+          >
+            <UserCheck className="h-4 w-4 shrink-0" />
+            <span>{switchingRole ? 'Switching...' : 'Switch to Employee'}</span>
           </button>
         ) : undefined
       }
@@ -194,11 +235,15 @@ export default function AdminDashboardPage() {
             shifts={shifts}
             locations={locations}
             timezone={user.timezone}
+            empCodeStart={settings.emp_code_start}
             tenantName={user.tenant_name || 'Organization'}
             tenantAddress={user.tenant_address}
             tenantGst={user.tenant_gst}
             tenantLogoUrl={user.tenant_logo_url}
-            onReload={loadWorkspace}
+            onReload={async () => {
+              await loadWorkspace();
+              await refresh();
+            }}
             onManualPunch={(empId) => {
               setPreselectManualEmpId(empId);
               setTab('punches');

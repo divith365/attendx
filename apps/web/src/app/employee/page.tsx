@@ -12,6 +12,7 @@ import {
   MapPin,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   XCircle,
 } from 'lucide-react';
 import {
@@ -108,7 +109,7 @@ function getTelemetryQualityIssue(
 }
 
 export default function EmployeePage() {
-  const { user, loading, logout } = useAuthSession('employee');
+  const { user, loading, switchingRole, logout, switchRole } = useAuthSession('employee');
   const [tab, setTab] = useState<'punch' | 'history'>('punch');
   const [statusData, setStatusData] = useState<StatusPayload | null>(null);
   const [descriptors, setDescriptors] = useState<number[][]>([]);
@@ -749,6 +750,18 @@ export default function EmployeePage() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {user.can_switch_role && (
+            <button
+              type="button"
+              disabled={switchingRole}
+              onClick={() => void switchRole()}
+              title="Switch to Admin Console"
+              className="flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>{switchingRole ? '...' : 'Admin'}</span>
+            </button>
+          )}
           <TrustWorkLogoButton align="right" />
           <button
             onClick={logout}

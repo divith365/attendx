@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   formatDateTimeDDMMYYYY12Hr,
+  sanitizeTenDigitPhoneInput,
   type AuditLog,
   type Tenant,
   type TenantAdmin,
@@ -479,11 +480,17 @@ export default function SuperadminDashboard() {
                   Admin Phone
                 </label>
                 <input
+                  type="tel"
+                  inputMode="numeric"
+                  maxLength={10}
+                  pattern="[6-9]\d{9}"
                   required
                   value={form.admin_phone}
-                  onChange={(e) => setForm({ ...form, admin_phone: e.target.value })}
-                  placeholder="9876543210"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  onChange={(e) =>
+                    setForm({ ...form, admin_phone: sanitizeTenDigitPhoneInput(e.target.value) })
+                  }
+                  placeholder="10-digit mobile (6–9...)"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm"
                 />
               </div>
               <div>
@@ -887,11 +894,17 @@ export default function SuperadminDashboard() {
                     className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm"
                   />
                   <input
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[6-9]\d{9}"
                     required
-                    placeholder="Phone"
+                    placeholder="10-digit mobile (6–9...)"
                     value={newAdmin.phone}
-                    onChange={(e) => setNewAdmin({ ...newAdmin, phone: e.target.value })}
-                    className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm"
+                    onChange={(e) =>
+                      setNewAdmin({ ...newAdmin, phone: sanitizeTenDigitPhoneInput(e.target.value) })
+                    }
+                    className="rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-sm"
                   />
                   <PinInput
                     required

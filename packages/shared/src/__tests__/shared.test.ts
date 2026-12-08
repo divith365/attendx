@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   checkGeofence,
   computeFaceQualityScore,
+  computeNextEmpCode,
+  deriveDefaultPinFromPhone,
   deriveTenantShortName,
   euclideanDistance,
   evaluatePunchInShift,
@@ -14,11 +16,17 @@ import {
   formatTime12Hour,
   getLocalParts,
   haversineDistanceMeters,
+  isValidEmpCodeStart,
   isWeeklyOffDate,
   localDateTimeToUtcIso,
   MIN_REGISTRATION_QUALITY_SCORE,
+  normalizeTenDigitPhone,
   pairAttendanceSessions,
+  parseLocationsCell,
+  parseShiftCell,
   parseWeeklyOffDays,
+  parseWfhCell,
+  previewEmpCodeSequence,
   recommendMatchThreshold,
   scoreBucketLabel,
   toCsv,
@@ -259,5 +267,85 @@ describe('branding', () => {
     expect(formatTenantAppName('KUNCHUR IceCream')).toBe('KUNCHUR AttendX');
     expect(formatTenantAppName('KUNCHUR IceCream', 'Kunchur')).toBe('Kunchur AttendX');
     expect(formatTenantAppName(null, null)).toBe('AttendX');
+  });
+});
+
+describe('emp-code', () => {
+  it('validates starting employee codes requiring trailing digits', () => {
+    expect(isValidEmpCodeStart('EMP001')).toBe(true);
+    expect(isValidEmpCodeStart('ACME-100')).toBe(true);
+    expect(isValidEmpCodeStart('101')).toBe(true);
+    expect(isValidEmpCodeStart('EMP')).toBe(false);
+    expect(isValidEmpCodeStart('')).toBe(false);
+  });
+
+  it('auto-increments from configured starting code and respects existing/edited codes', () => {
+    expect(computeNextEmpCode('EMP001', [])).toBe('EMP001');
+    expect(computeNextEmpCode('EMP001', ['EMP001', 'EMP002'])).toBe('EMP003');
+    // Admin edited EMP002 -> EMP005
+    expect(computeNextEmpCode('EMP001', ['EMP001', 'EMP005'])).toBe('EMP006');
+    // Custom prefix & padding
+    expect(computeNextEmpCode('ACME-0010', [])).toBe('ACME-0010');
+    expect(computeNextEmpCode('ACME-0010', ['ACME-0010', 'EMP001'])).toBe('ACME-0011');
+    // Numeric-only codes ignore prefixed codes
+    expect(computeNextEmpCode('101', ['EMP001', '101', '102'])).toBe('103');
+    // Bumping start code above existing codes
+    expect(computeNextEmpCode('EMP100', ['EMP001', 'EMP002'])).toBe('EMP100');
+    // Preview sequence
+    expect(previewEmpCodeSequence('STF-09', 3)).toEqual(['STF-09', 'STF-10', 'STF-11']);
+  });
+});
+
+describe('bulk-employee', () => {
+  it('normalizes 10-digit phones and derives last-6-digit temp PIN', () => {
+    expect(normalizeTenDigitPhone('9876543210')).toBe('9876543210');
+    expect(normalizeTenDigitPhone(9876543210)).toBe('9876543210');
+    expect(normalizeTenDigitPhone('+91 98765-43210')).toBe('9876543210');
+    expect(normalizeTenDigitPhone('09876543210')).toBe('9876543210');
+    expect(normalizeTenDigitPhone('6123456789')).toBe('6123456789');
+    expect(normalizeTenDigitPhone('1234567890')).toBeNull();
+    expect(normalizeTenDigitPhone('5432109876')).toBeNull();
+    expect(normalizeTenDigitPhone('0123456789')).toBeNull();
+    expect(normalizeTenDigitPhone('9999999999')).toBeNull();
+    expect(normalizeTenDigitPhone('12345')).toBeNull();
+    expect(normalizeTenDigitPhone('9876543210123')).toBeNull();
+    expect(deriveDefaultPinFromPhone('9876543210')).toBe('543210');
+  });
+
+  it('parses shift, location, and WFH cells cleanly', () => {
+    const shifts = [{ id: 's1', name: 'General Shift' }];
+    expect(parseShiftCell('', shifts)).toEqual({ ok: true, shiftId: null, label: 'No shift' });
+    expect(parseShiftCell('<no-shift>', shifts)).toEqual({ ok: true, shiftId: null, label: 'No shift' });
+    expect(parseShiftCell('general shift', shifts)).toEqual({
+      ok: true,
+      shiftId: 's1',
+      label: 'General Shift',
+    });
+    expect(parseShiftCell('Night', shifts).ok).toBe(false);
+
+    const locs = [
+      { id: 'l1', name: 'Mumbai HQ' },
+      { id: 'l2', name: 'Pune Hub' },
+    ];
+    expect(parseLocationsCell('<all location>', locs)).toMatchObject({
+      ok: true,
+      mode: 'all',
+      locationIds: ['l1', 'l2'],
+    });
+    expect(parseLocationsCell('NONE', locs)).toMatchObject({
+      ok: true,
+      mode: 'none',
+      locationIds: [],
+    });
+    expect(parseLocationsCell('mumbai hq, pune hub', locs)).toMatchObject({
+      ok: true,
+      mode: 'selected',
+      locationIds: ['l1', 'l2'],
+    });
+    expect(parseLocationsCell('Delhi', locs).ok).toBe(false);
+
+    expect(parseWfhCell('')).toEqual({ ok: true, value: 0 });
+    expect(parseWfhCell('Yes')).toEqual({ ok: true, value: 1 });
+    expect(parseWfhCell('maybe').ok).toBe(false);
   });
 });

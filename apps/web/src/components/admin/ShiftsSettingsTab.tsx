@@ -3,9 +3,12 @@
 import { useState } from 'react';
 import { ImagePlus, Plus, Save, Trash2 } from 'lucide-react';
 import {
+  DEFAULT_EMP_CODE_START,
   deriveTenantShortName,
   formatTenantAppName,
+  isValidEmpCodeStart,
   parseWeeklyOffDays,
+  previewEmpCodeSequence,
   type Shift,
   type TenantSettings,
 } from '@attendance/shared';
@@ -56,6 +59,7 @@ export function ShiftsSettingsTab({
     selfie_retention_days: String(settings.selfie_retention_days),
     one_punch_per_day: settings.one_punch_per_day !== 0,
     weekly_off_days: parseWeeklyOffDays(settings.weekly_off_days),
+    emp_code_start: settings.emp_code_start || DEFAULT_EMP_CODE_START,
   });
 
   const [shiftForm, setShiftForm] = useState({
@@ -125,6 +129,13 @@ export function ShiftsSettingsTab({
     e.preventDefault();
     setError(null);
     setSavedMsg(null);
+    const trimmedEmpStart = rules.emp_code_start.trim();
+    if (!isValidEmpCodeStart(trimmedEmpStart)) {
+      setError(
+        'First employee code must be 1–24 characters and end with a number (e.g. EMP001 or ACME-101).'
+      );
+      return;
+    }
     try {
       await apiRequest('/api/admin/settings', {
         method: 'PUT',
@@ -136,6 +147,7 @@ export function ShiftsSettingsTab({
           selfie_retention_days: Number(rules.selfie_retention_days),
           one_punch_per_day: rules.one_punch_per_day ? 1 : 0,
           weekly_off_days: rules.weekly_off_days.join(','),
+          emp_code_start: trimmedEmpStart,
         }),
       });
       setSavedMsg('Attendance rules updated.');
@@ -410,6 +422,38 @@ export function ShiftsSettingsTab({
           <p className="mt-1.5 text-[11px] text-slate-500">
             Employees who don&apos;t punch on weekly off days are not counted as absent. Punches
             made on weekly off days are allowed and tagged <strong>weekly_off</strong> for OT review.
+          </p>
+        </div>
+
+        <div className="border-t border-slate-100 pt-3">
+          <label className="mb-1 block text-xs font-semibold text-slate-600">
+            First Employee Code (Auto-Increment)
+          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <input
+              type="text"
+              maxLength={24}
+              value={rules.emp_code_start}
+              onChange={(e) => setRules({ ...rules, emp_code_start: e.target.value })}
+              placeholder="EMP001"
+              className="w-52 rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm"
+            />
+            {isValidEmpCodeStart(rules.emp_code_start) ? (
+              <span className="text-xs text-slate-600">
+                Sequence:{' '}
+                <strong className="font-mono text-slate-900">
+                  {previewEmpCodeSequence(rules.emp_code_start, 3).join(' → ')}
+                </strong>
+              </span>
+            ) : (
+              <span className="text-xs text-amber-700">
+                End with a number (e.g. EMP001, ACME-101, or 1001)
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Used to auto-fill the next employee code when registering new employees. Admins can still
+            edit any code before or after saving.
           </p>
         </div>
 

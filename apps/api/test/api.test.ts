@@ -1639,6 +1639,323 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(((await empBulkDelRes.json()) as { count: number }).count).toBe(2);
     expect((await apiFetch(`/api/admin/employees/${emp4Id}`, adminAJar)).status).toBe(404);
 
+    // 12j. Auto-incremented employee codes: admin designs starting code, creates auto codes, and edits codes
+    expect(
+      (
+        await apiFetch('/api/admin/settings/emp-code-start', adminAJar, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ emp_code_start: 'NO_DIGITS' }),
+        })
+      ).status
+    ).toBe(400);
+
+    const setStartRes = await apiFetch('/api/admin/settings/emp-code-start', adminAJar, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ emp_code_start: 'ACME-010' }),
+    });
+    expect(setStartRes.status).toBe(200);
+    const setStartJson = (await setStartRes.json()) as { settings: { emp_code_start: string } };
+    expect(setStartJson.settings.emp_code_start).toBe('ACME-010');
+
+    const autoEmp1Res = await apiFetch('/api/admin/employees', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Auto One',
+        phone: '9876543910',
+        pin: '123456',
+      }),
+    });
+    expect(autoEmp1Res.status).toBe(201);
+    const autoEmp1 = (await autoEmp1Res.json()) as { id: string; emp_code: string };
+    expect(autoEmp1.emp_code).toBe('ACME-010');
+
+    const autoEmp2Res = await apiFetch('/api/admin/employees', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emp_code: '',
+        name: 'Auto Two',
+        phone: '9876543911',
+        pin: '123456',
+      }),
+    });
+    expect(autoEmp2Res.status).toBe(201);
+    const autoEmp2 = (await autoEmp2Res.json()) as { id: string; emp_code: string };
+    expect(autoEmp2.emp_code).toBe('ACME-011');
+
+    // Admin edits auto-incremented employee code to ACME-015; next auto code jumps to ACME-016
+    expect(
+      (
+        await apiFetch(`/api/admin/employees/${autoEmp2.id}`, adminAJar, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ emp_code: 'ACME-010' }),
+        })
+      ).status
+    ).toBe(409);
+
+    expect(
+      (
+        await apiFetch(`/api/admin/employees/${autoEmp2.id}`, adminAJar, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ emp_code: 'ACME-015' }),
+        })
+      ).status
+    ).toBe(200);
+
+    const autoEmp3Res = await apiFetch('/api/admin/employees', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Auto Three',
+        phone: '9876543912',
+        pin: '123456',
+      }),
+    });
+    expect(autoEmp3Res.status).toBe(201);
+    expect(((await autoEmp3Res.json()) as { emp_code: string }).emp_code).toBe('ACME-016');
+
+    // 12k. Bulk employee import: auto-increment emp_code, last-6-digit temp PIN, duplicate phone skip, and location assignment
+    const bulkRes = await apiFetch('/api/admin/employees/bulk', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        employees: [
+          {
+            row: 2,
+            emp_code: '',
+            name: 'Bulk One',
+            phone: '+91 98765-00101',
+            pin: '',
+            shift_id: null,
+            location_mode: 'all',
+            wfh_allowed: 0,
+          },
+          {
+            row: 3,
+            emp_code: '',
+            name: 'Bulk Dup Phone In Batch',
+            phone: '9876500101',
+            pin: '',
+            location_mode: 'all',
+          },
+          {
+            row: 4,
+            emp_code: '',
+            name: 'Bulk Bad Phone',
+            phone: '12345',
+            pin: '',
+            location_mode: 'all',
+          },
+          {
+            row: 5,
+            emp_code: '',
+            name: 'Bulk No Site',
+            phone: '9876500102',
+            pin: '',
+            shift_id: null,
+            location_mode: 'none',
+            wfh_allowed: 1,
+          },
+        ],
+      }),
+    });
+    expect(bulkRes.status).toBe(200);
+    const bulkJson = (await bulkRes.json()) as {
+      created: Array<{ row?: number; id: string; emp_code: string; phone: string }>;
+      skipped: Array<{ row?: number; phone?: string; reason: string }>;
+      errors: Array<{ row?: number; phone?: string; error: string }>;
+    };
+    expect(bulkJson.created).toHaveLength(2);
+    expect(bulkJson.created[0].emp_code).toBe('ACME-017');
+    expect(bulkJson.created[0].phone).toBe('9876500101');
+    expect(bulkJson.created[1].emp_code).toBe('ACME-018');
+    expect(bulkJson.skipped).toHaveLength(1);
+    expect(bulkJson.skipped[0].reason).toBe('Duplicate phone number');
+    expect(bulkJson.errors).toHaveLength(1);
+
+    // Bulk One can log in using normalized 10-digit phone and last 6 digits (500101) as temp PIN
+    const bulkLoginJar = new CookieJar();
+    const bulkLoginRes = await apiFetch('/api/auth/login', bulkLoginJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tenant_slug: 'acme',
+        role: 'employee',
+        phone: '9876500101',
+        pin: '500101',
+      }),
+    });
+    expect(bulkLoginRes.status).toBe(200);
+    const bulkLoginJson = (await bulkLoginRes.json()) as { user: { must_change_pin: boolean } };
+    expect(bulkLoginJson.user.must_change_pin).toBe(true);
+
+    // Bulk No Site has 0 assigned locations even though Tenant A has active locations
+    const bulkNoSiteDetail = (await (
+      await apiFetch(`/api/admin/employees/${bulkJson.created[1].id}`, adminAJar)
+    ).json()) as { employee: { location_ids: string[] } };
+    expect(bulkNoSiteDetail.employee.location_ids).toEqual([]);
+
+    // Tenant B has no locations yet: bulk import with location_mode: 'all', then add a location -> auto-assigned
+    const bBulkRes = await apiFetch('/api/admin/employees/bulk', adminBJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        employees: [
+          {
+            row: 2,
+            name: 'Beta Bulk User',
+            phone: '9876500201',
+            location_mode: 'all',
+          },
+        ],
+      }),
+    });
+    expect(bBulkRes.status).toBe(200);
+    const bBulkJson = (await bBulkRes.json()) as {
+      created: Array<{ id: string; emp_code: string }>;
+    };
+    expect(bBulkJson.created).toHaveLength(1);
+    expect(bBulkJson.created[0].emp_code).toBe('EMP001');
+
+    const bLocRes = await apiFetch('/api/admin/locations', adminBJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Beta HQ',
+        lat: 19.076,
+        lng: 72.8777,
+        radius_m: 150,
+      }),
+    });
+    expect(bLocRes.status).toBe(201);
+    const bLocId = ((await bLocRes.json()) as { id: string }).id;
+    const bEmpDetail = (await (
+      await apiFetch(`/api/admin/employees/${bBulkJson.created[0].id}`, adminBJar)
+    ).json()) as { employee: { location_ids: string[] } };
+    expect(bEmpDetail.employee.location_ids).toContain(bLocId);
+
+    // 12l. Strict 10-digit mobile format & uniqueness checks on employee add/edit and login
+    expect(
+      (
+        await apiFetch('/api/auth/login', new CookieJar(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenant_slug: 'acme',
+            role: 'employee',
+            phone: '1234567890',
+            pin: '123456',
+          }),
+        })
+      ).status
+    ).toBe(400);
+
+    expect(
+      (
+        await apiFetch('/api/admin/employees', adminAJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: 'Invalid Start Digit',
+            phone: '5123456789',
+            pin: '123456',
+          }),
+        })
+      ).status
+    ).toBe(400);
+
+    expect(
+      (
+        await apiFetch('/api/admin/employees', adminAJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: 'Repeated Dummy Digit',
+            phone: '9999999999',
+            pin: '123456',
+          }),
+        })
+      ).status
+    ).toBe(400);
+
+    expect(
+      (
+        await apiFetch('/api/admin/employees', adminAJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: 'Duplicate Normalized Phone',
+            phone: '+91 98765-00101',
+            pin: '123456',
+          }),
+        })
+      ).status
+    ).toBe(409);
+
+    // 12m. Dual-role switching: Admin <-> Employee when same phone exists in both tables
+    // Single-role employee (empAJar) cannot switch to admin
+    const singleEmpMe = (await (await apiFetch('/api/auth/me', empAJar)).json()) as {
+      user: { can_switch_role?: boolean };
+    };
+    expect(singleEmpMe.user.can_switch_role).toBe(false);
+    expect((await apiFetch('/api/auth/switch-role', empAJar, { method: 'POST' })).status).toBe(403);
+
+    // Register Admin A (9990001111) as an employee in Tenant A, change temp PIN, then switch Admin <-> Employee
+    const dualEmpRes = await apiFetch('/api/admin/employees', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Alice Admin Emp',
+        phone: '9990001111',
+        pin: '123456',
+      }),
+    });
+    expect(dualEmpRes.status).toBe(201);
+
+    const adminMeAfter = (await (await apiFetch('/api/auth/me', adminAJar)).json()) as {
+      user: { role: string; can_switch_role?: boolean };
+    };
+    expect(adminMeAfter.user.role).toBe('admin');
+    expect(adminMeAfter.user.can_switch_role).toBe(true);
+
+    // Switch Admin -> Employee (must change temp PIN on employee side first)
+    const switchToEmpRes = await apiFetch('/api/auth/switch-role', adminAJar, { method: 'POST' });
+    expect(switchToEmpRes.status).toBe(200);
+    const switchToEmpJson = (await switchToEmpRes.json()) as {
+      user: { role: string; must_change_pin: boolean; can_switch_role?: boolean };
+    };
+    expect(switchToEmpJson.user.role).toBe('employee');
+    expect(switchToEmpJson.user.must_change_pin).toBe(true);
+    expect(switchToEmpJson.user.can_switch_role).toBe(true);
+
+    // Change employee PIN, then confirm employee status works and switch back Employee -> Admin
+    expect(
+      (
+        await apiFetch('/api/auth/change-pin', adminAJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ current_pin: '123456', new_pin: '456789' }),
+        })
+      ).status
+    ).toBe(200);
+    expect((await apiFetch('/api/me/status', adminAJar)).status).toBe(200);
+
+    const switchBackAdminRes = await apiFetch('/api/auth/switch-role', adminAJar, {
+      method: 'POST',
+    });
+    expect(switchBackAdminRes.status).toBe(200);
+    const switchBackAdminJson = (await switchBackAdminRes.json()) as {
+      user: { role: string; can_switch_role?: boolean };
+    };
+    expect(switchBackAdminJson.user.role).toBe('admin');
+    expect(switchBackAdminJson.user.can_switch_role).toBe(true);
+    expect((await apiFetch('/api/admin/employees', adminAJar)).status).toBe(200);
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',
