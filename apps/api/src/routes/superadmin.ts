@@ -573,6 +573,61 @@ superadminRoutes.post('/tenants/:id/admins/:adminId/reset-pin', async (c) => {
   return c.json({ ok: true });
 });
 
+superadminRoutes.delete('/tenants/:id/admins/:adminId', async (c) => {
+  const session = c.get('session');
+  const tenantId = c.req.param('id');
+  const adminId = c.req.param('adminId');
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id, name, phone, active FROM admins WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(adminId, tenantId)
+    .first<{ id: string; name: string; phone: string; active: number }>();
+
+  if (!existing) {
+    return c.json({ error: 'Tenant admin not found' }, 404);
+  }
+
+  const counts = await c.env.DB.prepare(
+    `SELECT
+       COUNT(*) as total_count,
+       SUM(CASE WHEN active = 1 AND id != ? THEN 1 ELSE 0 END) as other_active_count
+     FROM admins
+     WHERE tenant_id = ?`
+  )
+    .bind(adminId, tenantId)
+    .first<{ total_count: number; other_active_count: number | null }>();
+
+  if ((counts?.total_count ?? 0) <= 1) {
+    return c.json(
+      { error: 'Cannot delete the last admin for this tenant. Add another admin first.' },
+      400
+    );
+  }
+
+  if (existing.active === 1 && (counts?.other_active_count ?? 0) === 0) {
+    return c.json(
+      { error: 'Cannot delete the last active admin for this tenant. Add another admin first.' },
+      400
+    );
+  }
+
+  await c.env.DB.prepare('DELETE FROM admins WHERE id = ? AND tenant_id = ?')
+    .bind(adminId, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'superadmin',
+    actorId: session.sub,
+    action: 'delete_tenant_admin',
+    oldValue: { admin_id: adminId, name: existing.name, phone: existing.phone },
+    reason: `Superadmin deleted tenant admin ${existing.name} (${existing.phone})`,
+  });
+
+  return c.json({ ok: true, deleted_id: adminId });
+});
+
 function buildAuditWhereClause(
   tenantId: string | undefined,
   actorType: string | undefined,

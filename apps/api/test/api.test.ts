@@ -2010,6 +2010,44 @@ describe('Multi-tenant SaaS Attendance API', () => {
     );
     expect(unbindRes.status).toBe(200);
 
+    // 12b. Superadmin cannot delete the last admin, can add 2nd admin and delete 1st, then cannot delete remaining last admin
+    const adminsBeforeRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}/admins`, saJar);
+    expect(adminsBeforeRes.status).toBe(200);
+    const adminsBefore = (await adminsBeforeRes.json()) as {
+      admins: Array<{ id: string; phone: string }>;
+    };
+    expect(adminsBefore.admins.length).toBe(1);
+    const firstAdminId = adminsBefore.admins[0].id;
+
+    const delLastBlocked = await apiFetch(
+      `/api/superadmin/tenants/${tAData.tenant.id}/admins/${firstAdminId}`,
+      saJar,
+      { method: 'DELETE' }
+    );
+    expect(delLastBlocked.status).toBe(400);
+
+    const addSecondAdminRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}/admins`, saJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Second Admin', phone: '9888877777', pin: '654321' }),
+    });
+    expect(addSecondAdminRes.status).toBe(201);
+    const secondAdminJson = (await addSecondAdminRes.json()) as { admin: { id: string } };
+
+    const delSecondOk = await apiFetch(
+      `/api/superadmin/tenants/${tAData.tenant.id}/admins/${secondAdminJson.admin.id}`,
+      saJar,
+      { method: 'DELETE' }
+    );
+    expect(delSecondOk.status).toBe(200);
+
+    const delLastAgainBlocked = await apiFetch(
+      `/api/superadmin/tenants/${tAData.tenant.id}/admins/${firstAdminId}`,
+      saJar,
+      { method: 'DELETE' }
+    );
+    expect(delLastAgainBlocked.status).toBe(400);
+
     // 13. Superadmin suspends Tenant A -> blocks Admin A requests
     const suspendRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}`, saJar, {
       method: 'PATCH',

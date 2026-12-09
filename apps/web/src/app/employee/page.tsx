@@ -1217,6 +1217,11 @@ export default function EmployeePage() {
                             Complete a quick liveness check and capture 5 clear photos to activate
                             attendance punching.
                           </p>
+                          <p className="rounded-xl border border-blue-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] leading-snug text-slate-700">
+                            <strong className="text-slate-900">Secure &amp; confidential.</strong>{' '}
+                            By clicking <strong>Register Your Face</strong>, you consent to
+                            Admin/Superadmin viewing your photos &amp; punch location.
+                          </p>
                           <button
                             type="button"
                             onClick={() => setSelfRegOpen(true)}
@@ -1254,13 +1259,20 @@ export default function EmployeePage() {
                           photos are submitted and approved.
                         </p>
                         {allowSelfReg && (
-                          <button
-                            type="button"
-                            onClick={() => setSelfRegOpen(true)}
-                            className="rounded-xl bg-purple-600 px-3 py-1.5 font-semibold text-white hover:bg-purple-700"
-                          >
-                            Update Face Photos
-                          </button>
+                          <>
+                            <p className="rounded-xl border border-purple-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] leading-snug text-slate-700">
+                              <strong className="text-slate-900">Secure &amp; confidential.</strong>{' '}
+                              By clicking <strong>Update Face Photos</strong>, you consent to
+                              Admin/Superadmin viewing your photos &amp; punch location.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setSelfRegOpen(true)}
+                              className="rounded-xl bg-purple-600 px-3 py-1.5 font-semibold text-white hover:bg-purple-700"
+                            >
+                              Update Face Photos
+                            </button>
+                          </>
                         )}
                       </div>
                     );

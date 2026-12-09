@@ -125,6 +125,8 @@ export default function SuperadminDashboard() {
   const [resetPinAdmin, setResetPinAdmin] = useState<TenantAdmin | null>(null);
   const [resetPinValue, setResetPinValue] = useState('123456');
   const [resettingPin, setResettingPin] = useState(false);
+  const [confirmDeleteAdmin, setConfirmDeleteAdmin] = useState<TenantAdmin | null>(null);
+  const [deletingAdmin, setDeletingAdmin] = useState(false);
 
   const buildAuditQuery = useCallback(() => {
     const params = new URLSearchParams();
@@ -308,6 +310,7 @@ export default function SuperadminDashboard() {
   };
 
   const openAdminsModal = async (t: TenantRow) => {
+    setConfirmDeleteAdmin(null);
     setSelectedTenant(t);
     const res = await apiRequest<{ admins: TenantAdmin[] }>(
       `/api/superadmin/tenants/${t.id}/admins`
@@ -334,6 +337,7 @@ export default function SuperadminDashboard() {
 
   const handleResetAdminPin = (admin: TenantAdmin) => {
     setError(null);
+    setConfirmDeleteAdmin(null);
     setResetPinValue('123456');
     setResetPinAdmin(admin);
   };
@@ -361,6 +365,39 @@ export default function SuperadminDashboard() {
       setError(err instanceof ApiError ? err.message : 'Failed to reset admin PIN');
     } finally {
       setResettingPin(false);
+    }
+  };
+
+  const isLastAdminRow = (admin: TenantAdmin): boolean => {
+    if (tenantAdmins.length <= 1) return true;
+    if (admin.active === 1) {
+      const otherActive = tenantAdmins.filter((a) => a.active === 1 && a.id !== admin.id).length;
+      if (otherActive === 0) return true;
+    }
+    return false;
+  };
+
+  const confirmAndDeleteAdmin = async () => {
+    if (!selectedTenant || !confirmDeleteAdmin) return;
+    if (isLastAdminRow(confirmDeleteAdmin)) {
+      setError('Cannot delete the last admin for this tenant. Add another admin first.');
+      setConfirmDeleteAdmin(null);
+      return;
+    }
+    setError(null);
+    setDeletingAdmin(true);
+    try {
+      await apiRequest(
+        `/api/superadmin/tenants/${selectedTenant.id}/admins/${confirmDeleteAdmin.id}`,
+        { method: 'DELETE' }
+      );
+      setConfirmDeleteAdmin(null);
+      await openAdminsModal(selectedTenant);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to delete tenant admin');
+    } finally {
+      setDeletingAdmin(false);
     }
   };
 
@@ -888,7 +925,10 @@ export default function SuperadminDashboard() {
                   <p className="text-xs text-slate-500">Slug: {selectedTenant.slug}</p>
                 </div>
                 <button
-                  onClick={() => setSelectedTenant(null)}
+                  onClick={() => {
+                    setConfirmDeleteAdmin(null);
+                    setSelectedTenant(null);
+                  }}
                   className="text-sm font-medium text-slate-500 hover:text-slate-900"
                 >
                   Close
@@ -896,26 +936,73 @@ export default function SuperadminDashboard() {
               </div>
 
               <div className="mb-4 space-y-2">
-                {tenantAdmins.map((a) => (
-                  <div
-                    key={a.id}
-                    className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2 text-sm"
-                  >
-                    <div>
-                      <p className="font-semibold text-slate-900">{a.name}</p>
-                      <p className="text-xs text-slate-500">
-                        {a.phone} {a.must_change_pin ? '· Temp PIN pending' : ''}
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => handleResetAdminPin(a)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                {tenantAdmins.map((a) => {
+                  const lastAdmin = isLastAdminRow(a);
+                  return (
+                    <div
+                      key={a.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2 text-sm"
                     >
-                      <KeyRound className="h-3.5 w-3.5" /> Reset PIN
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-slate-900">{a.name}</p>
+                        <p className="text-xs text-slate-500">
+                          {a.phone} {a.must_change_pin ? '· Temp PIN pending' : ''}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleResetAdminPin(a)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" /> Reset PIN
+                        </button>
+                        <button
+                          type="button"
+                          disabled={lastAdmin || deletingAdmin}
+                          onClick={() => setConfirmDeleteAdmin(a)}
+                          aria-label={`Delete admin ${a.name}`}
+                          title={
+                            lastAdmin
+                              ? 'Cannot delete the last admin for this tenant'
+                              : `Delete ${a.name}`
+                          }
+                          className="inline-flex items-center justify-center rounded-lg border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {confirmDeleteAdmin && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-900">
+                  <span>
+                    Delete admin <strong>{confirmDeleteAdmin.name}</strong> (
+                    <span className="font-mono">{confirmDeleteAdmin.phone}</span>)?
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={deletingAdmin}
+                      onClick={() => void confirmAndDeleteAdmin()}
+                      className="rounded-lg bg-red-600 px-3 py-1 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                      {deletingAdmin ? 'Deleting...' : 'Yes'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingAdmin}
+                      onClick={() => setConfirmDeleteAdmin(null)}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-1 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      No
                     </button>
                   </div>
-                ))}
-              </div>
+                </div>
+              )}
 
               <form onSubmit={handleAddAdmin} className="space-y-3 border-t border-slate-100 pt-4">
                 <p className="text-xs font-semibold uppercase text-slate-600">
