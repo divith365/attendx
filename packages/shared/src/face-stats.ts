@@ -93,7 +93,7 @@ export function recommendMatchThreshold(samples: LabelledMatchSample[]): Thresho
   };
 }
 
-export const MIN_REGISTRATION_QUALITY_SCORE = 80;
+export const MIN_REGISTRATION_QUALITY_SCORE = 85;
 
 export interface FaceQualityMetrics {
   brightness: number;
@@ -107,7 +107,7 @@ export interface FaceQualityMetrics {
 
 /**
  * Computes a 0-100 photo capture quality score for registration and approval review.
- * Scores >= 80 indicate clear, well-lit, well-framed photos suitable for approval.
+ * Scores >= 85 indicate clear, well-lit, well-framed photos suitable for approval.
  */
 export function computeFaceQualityScore(m: FaceQualityMetrics): number {
   const detPts = Math.min(30, Math.max(0, ((m.detectionScore - 0.45) / 0.4) * 30));

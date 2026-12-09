@@ -1224,7 +1224,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
     };
     expect(alertAuditJson.logs.some((l) => l.action === 'punch_pending')).toBe(true);
 
-    // 12g. Remote employee face self-registration, quality >= 80 gate, approval, and re-registration
+    // 12g. Remote employee face self-registration, quality >= 85 gate, approval, and re-registration
     const emp4Create = await apiFetch('/api/admin/employees', adminAJar, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1310,7 +1310,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
       ).status
     ).toBe(200);
 
-    // Rejects missing liveness and low quality score (< 80)
+    // Rejects missing liveness and low quality score (< 85)
     expect(
       (
         await apiFetch('/api/me/faces', emp4Jar, {
@@ -1323,7 +1323,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
       (
         await apiFetch('/api/me/faces', emp4Jar, {
           method: 'POST',
-          body: buildSelfRegForm({ liveness: 'true', qualityScores: [92, 74, 88] }),
+          body: buildSelfRegForm({ liveness: 'true', qualityScores: [92, 82, 88] }),
         })
       ).status
     ).toBe(400);
@@ -1331,7 +1331,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
     // Accepts valid self-registration as pending
     const selfRegOk = await apiFetch('/api/me/faces', emp4Jar, {
       method: 'POST',
-      body: buildSelfRegForm({ liveness: 'true', qualityScores: [92, 86, 84], seed: 0.25 }),
+      body: buildSelfRegForm({ liveness: 'true', qualityScores: [92, 86, 87], seed: 0.25 }),
     });
     expect(selfRegOk.status).toBe(201);
     const selfRegJson = (await selfRegOk.json()) as { status: string; count: number };

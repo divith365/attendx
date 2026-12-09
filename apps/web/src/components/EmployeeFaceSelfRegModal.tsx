@@ -430,8 +430,7 @@ export function EmployeeFaceSelfRegModal({
 
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-600">
-                Captured: {captured.length} / 5 (5 required, score &ge;{' '}
-                {MIN_REGISTRATION_QUALITY_SCORE})
+                Captured: {captured.length} / 5
               </span>
               <button
                 type="button"

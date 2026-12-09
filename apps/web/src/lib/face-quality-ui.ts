@@ -1,3 +1,4 @@
+import { MIN_REGISTRATION_QUALITY_SCORE } from '@attendance/shared';
 import type { FaceGuidePose } from '@/components/FaceGuideAvatar';
 
 export const REGISTRATION_POSE_STEPS: Array<{ pose: FaceGuidePose; label: string }> = [
@@ -16,7 +17,7 @@ export function getQualityBadge(score: number | null | undefined): {
     return { label: 'N/A', className: 'bg-slate-100 text-slate-600' };
   }
   const rounded = Math.round(score);
-  if (rounded >= 80) {
+  if (rounded >= MIN_REGISTRATION_QUALITY_SCORE) {
     return { label: `${rounded}/100 Good`, className: 'bg-emerald-100 text-emerald-800' };
   }
   if (rounded >= 60) {

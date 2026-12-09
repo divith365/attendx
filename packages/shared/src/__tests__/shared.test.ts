@@ -218,7 +218,7 @@ describe('face-stats', () => {
     expect(recommendMatchThreshold(overlapping).status).toBe('consider_server_matching');
   });
 
-  it('scores crisp well-lit face captures >= 80 and low-quality captures < 80', () => {
+  it('scores crisp well-lit face captures >= 85 and low-quality captures < 85', () => {
     const great = computeFaceQualityScore({
       brightness: 130,
       sharpness: 10,

@@ -2002,7 +2002,7 @@ export function EmployeesTab({
                             Pending Self-Registration ({pendingFaces.length})
                           </span>
                           <p className="text-[11px] text-amber-800">
-                            Review photo clarity and quality scores (80–100 Good) before approving.
+                            Review photo clarity and quality scores ({MIN_REGISTRATION_QUALITY_SCORE}–100 Good) before approving.
                           </p>
                         </div>
                         <div className="flex items-center gap-1.5">
@@ -2193,7 +2193,7 @@ export function EmployeesTab({
 
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-600">
-                    Captured: {captured.length} / 5 (5 required, score &ge; {MIN_REGISTRATION_QUALITY_SCORE})
+                    Captured: {captured.length} / 5
                   </span>
                   <button
                     type="button"
