@@ -27,6 +27,13 @@ import {
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl, setSuperadminTenantScope } from '@/lib/api';
 import { normalizeLogoPair } from '@/lib/logo-upload-client';
+import { CompactSearchInput, matchesSearchQuery } from '@/components/CompactSearchInput';
+import {
+  nextEmployeeSortDir,
+  SortableEmployeeHeader,
+  sortByEmployeeName,
+  type EmployeeSortDir,
+} from '@/components/SortableEmployeeHeader';
 import { ConsoleSidebarLayout } from '@/components/ConsoleSidebarLayout';
 import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
@@ -74,6 +81,8 @@ export default function SuperadminDashboard() {
   const router = useRouter();
   const { user, loading, logout } = useAuthSession('superadmin');
   const [tenants, setTenants] = useState<TenantRow[]>([]);
+  const [tenantSearch, setTenantSearch] = useState('');
+  const [orgSort, setOrgSort] = useState<EmployeeSortDir>(null);
   const [auditLogs, setAuditLogs] = useState<SuperadminAuditRow[]>([]);
   const [tab, setTab] = useState<'tenants' | 'billing' | 'audit' | 'face'>('tenants');
   const [auditTenantFilter, setAuditTenantFilter] = useState<string>('all');
@@ -416,6 +425,12 @@ export default function SuperadminDashboard() {
     { id: 'billing', label: 'Payment & Billing', icon: <Receipt className="h-4 w-4" /> },
   ];
 
+  const filteredTenants = sortByEmployeeName(
+    tenants.filter((t) => matchesSearchQuery(tenantSearch, [t.name, t.slug])),
+    orgSort,
+    (t) => t.name
+  );
+
   return (
     <ConsoleSidebarLayout
       brandTitle="AttendX SaaS"
@@ -461,13 +476,24 @@ export default function SuperadminDashboard() {
         </div>
 
         {tab === 'tenants' && (
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="text-sm font-bold text-slate-800">Tenants ({tenants.length})</h2>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <h2 className="shrink-0 whitespace-nowrap text-sm font-bold text-slate-800">
+                Tenants ({tenants.length})
+              </h2>
+              <CompactSearchInput
+                value={tenantSearch}
+                onChange={setTenantSearch}
+                placeholder="Search tenant..."
+                ariaLabel="Search tenants by name"
+                className="w-32 sm:w-44"
+              />
+            </div>
             <button
               onClick={() => setShowCreate((v) => !v)}
               title="Create Tenant"
               aria-label="Create Tenant"
-              className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
             >
               <Plus className="h-4 w-4" /> Create Tenant
             </button>
@@ -634,7 +660,12 @@ export default function SuperadminDashboard() {
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-slate-100 bg-slate-50 text-xs uppercase text-slate-500">
                   <tr>
-                    <th className="px-4 py-3">Organization</th>
+                    <SortableEmployeeHeader
+                      label="Organization"
+                      sortDir={orgSort}
+                      onToggle={() => setOrgSort((prev) => nextEmployeeSortDir(prev))}
+                      className="px-4 py-3"
+                    />
                     <th className="px-4 py-3">Slug</th>
                     <th className="px-4 py-3">Plan / TZ</th>
                     <th className="px-4 py-3">Admins</th>
@@ -645,7 +676,7 @@ export default function SuperadminDashboard() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {tenants.map((t) => (
+                  {filteredTenants.map((t) => (
                     <tr key={t.id} className="hover:bg-slate-50">
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-2.5">
@@ -745,10 +776,12 @@ export default function SuperadminDashboard() {
                       </td>
                     </tr>
                   ))}
-                  {tenants.length === 0 && (
+                  {filteredTenants.length === 0 && (
                     <tr>
                       <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
-                        No tenants provisioned yet. Click &ldquo;Create Tenant&rdquo; to start.
+                        {tenants.length === 0
+                          ? 'No tenants provisioned yet. Click “Create Tenant” to start.'
+                          : 'No tenants match your search.'}
                       </td>
                     </tr>
                   )}

@@ -14,6 +14,13 @@ import {
   type Punch,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
+import { CompactSearchInput, matchesSearchQuery } from '@/components/CompactSearchInput';
+import {
+  nextEmployeeSortDir,
+  SortableEmployeeHeader,
+  sortByEmployeeName,
+  type EmployeeSortDir,
+} from '@/components/SortableEmployeeHeader';
 import { PunchLocationBadge } from '@/components/PunchLocationBadge';
 
 interface AdminPunch extends Punch {
@@ -40,6 +47,8 @@ export function ReviewPunchesTab({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('');
   const [newDeviceOnly, setNewDeviceOnly] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [employeeSort, setEmployeeSort] = useState<EmployeeSortDir>(null);
   const [selectedPunchIds, setSelectedPunchIds] = useState<string[]>([]);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -255,7 +264,28 @@ export function ReviewPunchesTab({
   );
 
   const pendingQueue = punches.filter((p) => p.status === 'pending');
-  const { sessions, exceptions } = pairAttendanceSessions(punches, timezone, 'desc');
+  const employeePhoneMap = new Map(employees.map((e) => [e.id, e.phone]));
+  const filteredPunches = punches.filter((p) =>
+    matchesSearchQuery(searchQuery, [
+      p.employee_name,
+      p.emp_code,
+      employeePhoneMap.get(p.employee_id),
+      p.employee_id,
+    ])
+  );
+  const { sessions: pairedSessions, exceptions: pairedExceptions } = pairAttendanceSessions(
+    filteredPunches,
+    timezone,
+    'desc'
+  );
+  const toggleEmployeeSort = () => setEmployeeSort((prev) => nextEmployeeSortDir(prev));
+  const sessions = sortByEmployeeName(
+    pairedSessions,
+    employeeSort,
+    (s) => (s.inPunch ?? s.outPunch!).employee_name
+  );
+  const exceptions = sortByEmployeeName(pairedExceptions, employeeSort, (p) => p.employee_name);
+  const sortedRawPunches = sortByEmployeeName(filteredPunches, employeeSort, (p) => p.employee_name);
 
   return (
     <div className="space-y-6">
@@ -403,6 +433,13 @@ export function ReviewPunchesTab({
               />
               New device only
             </label>
+            <CompactSearchInput
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Name, phone, ID..."
+              ariaLabel="Search punches by name, phone, or ID"
+              className="w-36 sm:w-44"
+            />
           </div>
 
           <button
@@ -465,7 +502,7 @@ export function ReviewPunchesTab({
                         onChange={() => toggleSelectIds(allSessionPunchIds)}
                       />
                     </th>
-                    <th className="px-2.5 py-2.5">Employee</th>
+                    <SortableEmployeeHeader sortDir={employeeSort} onToggle={toggleEmployeeSort} />
                     <th className="px-2.5 py-2.5">Date</th>
                     <th className="px-2.5 py-2.5">In Time</th>
                     <th className="px-2.5 py-2.5">Out Time</th>
@@ -611,7 +648,11 @@ export function ReviewPunchesTab({
                             onChange={() => toggleSelectIds(allExceptionIds)}
                           />
                         </th>
-                        <th className="px-2.5 py-2">Employee</th>
+                        <SortableEmployeeHeader
+                          sortDir={employeeSort}
+                          onToggle={toggleEmployeeSort}
+                          className="px-2.5 py-2"
+                        />
                         <th className="px-2.5 py-2">Date</th>
                         <th className="px-2.5 py-2">Time</th>
                         <th className="px-2.5 py-2">Type</th>
@@ -688,7 +729,7 @@ export function ReviewPunchesTab({
           </div>
           );
         })() : (() => {
-          const allRawIds = punches.map((p) => p.id);
+          const allRawIds = sortedRawPunches.map((p) => p.id);
           return (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -702,7 +743,7 @@ export function ReviewPunchesTab({
                       onChange={() => toggleSelectIds(allRawIds)}
                     />
                   </th>
-                  <th className="px-2.5 py-2.5">Employee</th>
+                  <SortableEmployeeHeader sortDir={employeeSort} onToggle={toggleEmployeeSort} />
                   <th className="px-2.5 py-2.5">Type</th>
                   <th className="px-2.5 py-2.5">Date</th>
                   <th className="px-2.5 py-2.5">Time</th>
@@ -716,7 +757,7 @@ export function ReviewPunchesTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {punches.map((p) => (
+                {sortedRawPunches.map((p) => (
                   <tr key={p.id} className="hover:bg-slate-50">
                     <td className="px-2.5 py-2.5">
                       <input
@@ -801,7 +842,7 @@ export function ReviewPunchesTab({
                     <td className="px-2.5 py-2.5 text-right">{renderPunchActions(p)}</td>
                   </tr>
                 ))}
-                {punches.length === 0 && (
+                {filteredPunches.length === 0 && (
                   <tr>
                     <td colSpan={12} className="px-4 py-8 text-center text-slate-500">
                       No punches match the current filters.

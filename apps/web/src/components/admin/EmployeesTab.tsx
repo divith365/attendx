@@ -38,6 +38,13 @@ import {
   type Shift,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
+import { CompactSearchInput, matchesSearchQuery } from '@/components/CompactSearchInput';
+import {
+  nextEmployeeSortDir,
+  SortableEmployeeHeader,
+  sortByEmployeeName,
+  type EmployeeSortDir,
+} from '@/components/SortableEmployeeHeader';
 import { FaceGuideAvatar } from '@/components/FaceGuideAvatar';
 import { PinInput } from '@/components/PinInput';
 import { TRUSTWORK_BRAND } from '@/components/TrustWorkBrandBar';
@@ -132,6 +139,8 @@ export function EmployeesTab({
   const [showAdd, setShowAdd] = useState(false);
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [onboardingFilter, setOnboardingFilter] = useState<EmployeeOnboardingFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [employeeSort, setEmployeeSort] = useState<EmployeeSortDir>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkWorking, setBulkWorking] = useState(false);
   const [togglingWfhId, setTogglingWfhId] = useState<string | null>(null);
@@ -779,8 +788,15 @@ export function EmployeesTab({
     );
   };
 
-  const filteredEmployees = employees.filter((e) =>
-    matchesOnboardingFilter(e, onboardingFilter)
+  const toggleEmployeeSort = () => setEmployeeSort((prev) => nextEmployeeSortDir(prev));
+  const filteredEmployees = sortByEmployeeName(
+    employees.filter(
+      (e) =>
+        matchesOnboardingFilter(e, onboardingFilter) &&
+        matchesSearchQuery(searchQuery, [e.name, e.phone, e.emp_code, e.id])
+    ),
+    employeeSort,
+    (e) => e.name
   );
   const onboardingCounts = {
     all: employees.length,
@@ -1293,6 +1309,15 @@ export function EmployeesTab({
               Select All ({filteredEmployees.length})
             </label>
           )}
+          {employees.length > 0 && (
+            <CompactSearchInput
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Name, phone, ID..."
+              ariaLabel="Search employees by name, phone, or ID"
+              className="w-36 sm:w-44"
+            />
+          )}
           {selectedIds.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs">
               <span className="font-semibold text-blue-900">
@@ -1756,7 +1781,11 @@ export function EmployeesTab({
                 <th className="px-4 py-3">
                   <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} />
                 </th>
-                <th className="px-4 py-3">Employee</th>
+                <SortableEmployeeHeader
+                  sortDir={employeeSort}
+                  onToggle={toggleEmployeeSort}
+                  className="px-4 py-3"
+                />
                 <th className="px-4 py-3">Phone</th>
                 <th className="px-4 py-3">Shift</th>
                 <th className="px-4 py-3">Assigned Sites</th>
