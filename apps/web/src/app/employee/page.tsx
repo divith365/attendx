@@ -134,6 +134,7 @@ export default function EmployeePage() {
   const cachedGpsRef = useRef<{ pos: GeolocationPosition; at: number } | null>(null);
   const gpsInFlightRef = useRef(false);
   const isWfhRef = useRef(false);
+  const lastStatusCheckRef = useRef(0);
   const [gpsPreview, setGpsPreview] = useState<{
     lat: number;
     lng: number;
@@ -168,6 +169,7 @@ export default function EmployeePage() {
           ? apiRequest<{ faces: Array<{ descriptor: number[] }> }>('/api/me/faces')
           : Promise.resolve(null),
       ]);
+      lastStatusCheckRef.current = Date.now();
       setStatusData(st);
       setHistory(hist.punches);
       if (fc) {
@@ -194,6 +196,60 @@ export default function EmployeePage() {
     }
     return () => stopCamera();
   }, [user, loadData, stopCamera]);
+
+  const pendingFaceCount = statusData?.employee.pending_face_count ?? 0;
+  const approvedFaceCount = statusData?.employee.face_count ?? 0;
+  const awaitingApproval = Boolean(statusData && pendingFaceCount > 0);
+
+  useEffect(() => {
+    if (!user || !awaitingApproval) return;
+    let active = true;
+    let checks = 0;
+    const maxChecks = 20;
+
+    const checkApprovalStatus = async () => {
+      if (!active || document.visibilityState !== 'visible') return;
+      if (Date.now() - lastStatusCheckRef.current < 10_000) return;
+      checks += 1;
+      try {
+        const st = await apiRequest<StatusPayload>('/api/me/status');
+        if (!active) return;
+        lastStatusCheckRef.current = Date.now();
+        const nextApproved = st.employee.face_count ?? 0;
+        const nextPending = st.employee.pending_face_count ?? 0;
+        if (nextApproved !== approvedFaceCount || nextPending !== pendingFaceCount) {
+          setStatusData(st);
+          if (nextApproved > 0) {
+            const fc = await apiRequest<{ faces: Array<{ descriptor: number[] }> }>('/api/me/faces');
+            if (active) {
+              setDescriptors(fc.faces.map((f) => f.descriptor));
+            }
+          }
+        }
+      } catch {
+        // Ignore transient network errors while polling approval
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      if (checks >= maxChecks) return;
+      void checkApprovalStatus();
+    }, 15_000);
+
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') {
+        checks = 0;
+        void checkApprovalStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, [user, awaitingApproval, approvedFaceCount, pendingFaceCount]);
 
   const recordGpsFix = useCallback((pos: GeolocationPosition) => {
     cachedGpsRef.current = { pos, at: Date.now() };
@@ -1149,7 +1205,7 @@ export default function EmployeePage() {
                       return (
                         <div className="flex items-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
                           <Hourglass className="h-4 w-4 shrink-0 text-amber-600" />
-                          <span>Waiting for Approval</span>
+                          <span>Waiting for Approval &middot; Checking automatically...</span>
                         </div>
                       );
                     }

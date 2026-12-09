@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
@@ -36,15 +36,18 @@ import { ReportsAuditTab } from '@/components/admin/ReportsAuditTab';
 import { TenantShareBar } from '@/components/admin/TenantShareBar';
 
 type AdminTab = 'dashboard' | 'punches' | 'employees' | 'locations' | 'rules' | 'reports';
+type AdminEmployeeRow = Employee & {
+  shift_name?: string | null;
+  rereg_flag?: number;
+  rereg_reason?: string | null;
+};
 
 export default function AdminDashboardPage() {
   const router = useRouter();
   const { user, loading, switchingRole, logout, refresh, switchRole } = useAuthSession('admin');
   const [tab, setTab] = useState<AdminTab>('dashboard');
   const [preselectManualEmpId, setPreselectManualEmpId] = useState<string | null>(null);
-  const [employees, setEmployees] = useState<
-    Array<Employee & { shift_name?: string | null; rereg_flag?: number; rereg_reason?: string | null }>
-  >([]);
+  const [employees, setEmployees] = useState<AdminEmployeeRow[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [settings, setSettings] = useState<TenantSettings>({
@@ -52,22 +55,26 @@ export default function AdminDashboardPage() {
     ...DEFAULT_SETTINGS,
     updated_at: '',
   });
+  const lastEmployeesFetchRef = useRef(0);
 
   const loadWorkspace = useCallback(async () => {
     const [eRes, lRes, sRes, setRes] = await Promise.all([
-      apiRequest<{
-        employees: Array<
-          Employee & { shift_name?: string | null; rereg_flag?: number; rereg_reason?: string | null }
-        >;
-      }>('/api/admin/employees'),
+      apiRequest<{ employees: AdminEmployeeRow[] }>('/api/admin/employees'),
       apiRequest<{ locations: Location[] }>('/api/admin/locations'),
       apiRequest<{ shifts: Shift[] }>('/api/admin/shifts'),
       apiRequest<{ settings: TenantSettings }>('/api/admin/settings'),
     ]);
     setEmployees(eRes.employees);
+    lastEmployeesFetchRef.current = Date.now();
     setLocations(lRes.locations);
     setShifts(sRes.shifts);
     setSettings(setRes.settings);
+  }, []);
+
+  const reloadEmployees = useCallback(async () => {
+    const eRes = await apiRequest<{ employees: AdminEmployeeRow[] }>('/api/admin/employees');
+    setEmployees(eRes.employees);
+    lastEmployeesFetchRef.current = Date.now();
   }, []);
 
   const userSub = user?.sub;
@@ -93,6 +100,17 @@ export default function AdminDashboardPage() {
       loadWorkspace().catch(() => {});
     }
   }, [userSub, userTenantId, loadWorkspace]);
+
+  useEffect(() => {
+    if (
+      userSub &&
+      userTenantId &&
+      tab === 'employees' &&
+      Date.now() - lastEmployeesFetchRef.current > 15_000
+    ) {
+      reloadEmployees().catch(() => {});
+    }
+  }, [tab, userSub, userTenantId, reloadEmployees]);
 
   if (loading || !user) {
     return (
