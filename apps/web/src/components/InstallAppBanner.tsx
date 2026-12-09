@@ -158,18 +158,17 @@ export function InstallAppBanner({
           ) : (
             <>
               <p>
-                If opened inside WhatsApp or a QR scanner, open this page in <strong>Chrome</strong>,
-                then tap <strong>⋮</strong> &rarr; <strong>Install app</strong> (or{' '}
-                <strong>Add to Home screen</strong>). If already installed, open{' '}
+                Tap the <strong>⋮</strong> menu (top-right) &rarr; <strong>Install app</strong> or{' '}
+                <strong>Add to Home screen</strong>. If already installed, open{' '}
                 <strong>{displayAppName}</strong> from your Home Screen.
               </p>
               {platform.isAndroid && chromeIntentUrl && (
                 <a
                   href={chromeIntentUrl}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-2.5 py-1.5 font-semibold text-white hover:bg-blue-700"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 font-semibold text-blue-700 hover:bg-blue-100"
                 >
                   <ExternalLink className="h-3 w-3" />
-                  Open in Chrome
+                  Open in Chrome (if inside WhatsApp/QR)
                 </a>
               )}
             </>

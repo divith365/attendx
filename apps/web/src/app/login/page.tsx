@@ -59,6 +59,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [checkingSession, setCheckingSession] = useState(true);
+  const [paramsReady, setParamsReady] = useState(false);
   const [installMode, setInstallMode] = useState(false);
   const [hasNativePrompt, setHasNativePrompt] = useState(false);
   const [installedNotice, setInstalledNotice] = useState(false);
@@ -80,6 +81,7 @@ export default function LoginPage() {
   const pinInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    setParamsReady(true);
     const params = new URLSearchParams(window.location.search);
     const qTenant = (params.get('tenant') || '').trim().toLowerCase();
     const qRole = params.get('role');
@@ -159,6 +161,7 @@ export default function LoginPage() {
   }, [router]);
 
   useEffect(() => {
+    if (!paramsReady) return;
     if (resolvingTenant && !resolvedTenant) return;
     syncTenantPwaHead({
       slug: resolvedTenant?.slug || (hasSlugFromUrl ? tenantSlug : null),
@@ -167,7 +170,7 @@ export default function LoginPage() {
       iconUrl: resolvedTenant?.logo_url ? resolveFileUrl(resolvedTenant.logo_url) : null,
       logoVersion: resolvedTenant?.logo_version,
     });
-  }, [resolvedTenant, resolvingTenant, hasSlugFromUrl, tenantSlug]);
+  }, [paramsReady, resolvedTenant, resolvingTenant, hasSlugFromUrl, tenantSlug]);
 
   const resolveTenant = async (slug: string) => {
     const clean = slug.trim().toLowerCase();
