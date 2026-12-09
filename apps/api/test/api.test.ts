@@ -422,6 +422,12 @@ describe('Multi-tenant SaaS Attendance API', () => {
     );
     expect(approveNewDevRes.status).toBe(200);
 
+    const devicesAfterApprove = (await (
+      await apiFetch(`/api/admin/employees/${empId}/devices`, adminAJar)
+    ).json()) as { devices: Array<{ device_id: string }> };
+    expect(devicesAfterApprove.devices.length).toBe(1);
+    expect(devicesAfterApprove.devices[0].device_id).toBe('dev-uuid-2');
+
     // 11. Admin edits punch time -> keeps server_time unchanged, marks manual, writes audit log
     const newEffTime = '2026-12-06T04:05:00.000Z';
     const editRes = await apiFetch(`/api/admin/punches/${validInJson.punch.id}`, adminAJar, {
@@ -554,7 +560,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
     repeatInForm.append('selfie', makeFakeJpeg(), 'selfie.jpg');
     const repeatRes = await apiFetch('/api/punch', empAJar, {
       method: 'POST',
-      headers: { 'X-Device-Id': 'dev-uuid-1' },
+      headers: { 'X-Device-Id': 'dev-uuid-2' },
       body: repeatInForm,
     });
     expect(repeatRes.status).toBe(409);
@@ -836,7 +842,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
     sampledForm.append('selfie', makeFakeJpeg(), 'sampled.jpg');
     const sampledPunchRes = await apiFetch('/api/punch', empAJar, {
       method: 'POST',
-      headers: { 'X-Device-Id': 'dev-uuid-1' },
+      headers: { 'X-Device-Id': 'dev-uuid-2' },
       body: sampledForm,
     });
     expect(sampledPunchRes.status).toBe(201);
@@ -1045,7 +1051,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
       (
         await apiFetch('/api/punch', empAJar, {
           method: 'POST',
-          headers: { 'X-Device-Id': 'dev-uuid-1' },
+          headers: { 'X-Device-Id': 'dev-uuid-2' },
           body: outWeeklyForm,
         })
       ).status
@@ -1062,7 +1068,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
     inWeeklyForm.append('selfie', makeFakeJpeg(), 'in-wo.jpg');
     const inWeeklyRes = await apiFetch('/api/punch', empAJar, {
       method: 'POST',
-      headers: { 'X-Device-Id': 'dev-uuid-1' },
+      headers: { 'X-Device-Id': 'dev-uuid-2' },
       body: inWeeklyForm,
     });
     expect(inWeeklyRes.status).toBe(201);
@@ -1971,10 +1977,10 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(switchBackAdminJson.user.can_switch_role).toBe(true);
     expect((await apiFetch('/api/admin/employees', adminAJar)).status).toBe(200);
 
-    // 12m. Anti-proxy shared device block (e2 cannot login or punch with e1's dev-uuid-1) + Admin unbind
+    // 12m. Anti-proxy shared device block (e2 cannot login or punch with e1's active dev-uuid-2) + switch-back re-approval + Admin unbind
     const sharedLoginBlocked = await apiFetch('/api/auth/login', new CookieJar(), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Device-Id': 'dev-uuid-1' },
+      headers: { 'Content-Type': 'application/json', 'X-Device-Id': 'dev-uuid-2' },
       body: JSON.stringify({
         tenant_slug: 'acme',
         phone: '9876543211',
@@ -1994,7 +2000,7 @@ describe('Multi-tenant SaaS Attendance API', () => {
     sharedPunchForm.append('selfie', makeFakeJpeg(), 'selfie.jpg');
     const sharedPunchRes = await apiFetch('/api/punch', emp2Jar, {
       method: 'POST',
-      headers: { 'X-Device-Id': 'dev-uuid-1' },
+      headers: { 'X-Device-Id': 'dev-uuid-2' },
       body: sharedPunchForm,
     });
     expect(sharedPunchRes.status).toBe(201);
@@ -2004,14 +2010,44 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(sharedPunchJson.punch.status).toBe('rejected');
     expect(sharedPunchJson.punch.reason).toBe('shared_device');
 
+    // Switching back to previously replaced dev-uuid-1 requires approval again and replaces dev-uuid-2
+    const switchBackForm = new FormData();
+    switchBackForm.append('type', 'out');
+    switchBackForm.append('lat', '19.0761');
+    switchBackForm.append('lng', '72.8777');
+    switchBackForm.append('accuracy', '12');
+    switchBackForm.append('score', '0.08');
+    switchBackForm.append('liveness', 'true');
+    switchBackForm.append('descriptor', JSON.stringify(makeDescriptor(0.1)));
+    switchBackForm.append('selfie', makeFakeJpeg(), 'switch-back.jpg');
+    const switchBackPunchRes = await apiFetch('/api/punch', empAJar, {
+      method: 'POST',
+      headers: { 'X-Device-Id': 'dev-uuid-1' },
+      body: switchBackForm,
+    });
+    expect(switchBackPunchRes.status).toBe(201);
+    const switchBackPunchJson = (await switchBackPunchRes.json()) as {
+      punch: { id: string; status: string; reason: string | null };
+    };
+    expect(switchBackPunchJson.punch.status).toBe('pending');
+    expect(switchBackPunchJson.punch.reason).toBe('new_device_approval');
+
+    const approveSwitchBackRes = await apiFetch(
+      `/api/admin/punches/${switchBackPunchJson.punch.id}/approve`,
+      adminAJar,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }
+    );
+    expect(approveSwitchBackRes.status).toBe(200);
+
     const empADevicesRes = await apiFetch(`/api/admin/employees/${empId}/devices`, adminAJar);
     const empADevicesJson = (await empADevicesRes.json()) as {
       devices: Array<{ id: string; device_id: string }>;
     };
-    const dev2Row = empADevicesJson.devices.find((d) => d.device_id === 'dev-uuid-2');
-    expect(dev2Row).toBeTruthy();
+    expect(empADevicesJson.devices.length).toBe(1);
+    const dev1Row = empADevicesJson.devices.find((d) => d.device_id === 'dev-uuid-1');
+    expect(dev1Row).toBeTruthy();
     const unbindRes = await apiFetch(
-      `/api/admin/employees/${empId}/devices/${dev2Row!.id}`,
+      `/api/admin/employees/${empId}/devices/${dev1Row!.id}`,
       adminAJar,
       { method: 'DELETE' }
     );

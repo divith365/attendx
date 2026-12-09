@@ -1970,6 +1970,7 @@ adminRoutes.post('/punches/:id/approve', async (c) => {
     .bind(session.sub, now, note, punchId, tenantId)
     .run();
 
+  let replacedDeviceIds: string[] = [];
   if (punch.device_id) {
     const [settings, devRows] = await Promise.all([
       getTenantSettings(c.env.DB, tenantId),
@@ -1981,6 +1982,18 @@ adminRoutes.post('/punches/:id/approve', async (c) => {
       punch.device_id
     );
     if (!(sharedOwner && settings.block_shared_device !== 0)) {
+      if (punch.reason === 'new_device_approval' || punch.new_device === 1) {
+        replacedDeviceIds = devRows
+          .filter((r) => r.employee_id === punch.employee_id && r.device_id !== punch.device_id)
+          .map((r) => r.device_id);
+        if (replacedDeviceIds.length > 0) {
+          await c.env.DB.prepare(
+            'DELETE FROM devices WHERE tenant_id = ? AND employee_id = ? AND device_id != ?'
+          )
+            .bind(tenantId, punch.employee_id, punch.device_id)
+            .run();
+        }
+      }
       await prepareUpsertEmployeeDeviceStmt(c.env.DB, {
         existingDeviceId: existingDevice?.id ?? null,
         tenantId,
@@ -1999,8 +2012,16 @@ adminRoutes.post('/punches/:id/approve', async (c) => {
     action: 'approve',
     punchId,
     employeeId: punch.employee_id,
-    oldValue: { status: punch.status, reason: punch.reason },
-    newValue: { status: 'accepted', note },
+    oldValue: {
+      status: punch.status,
+      reason: punch.reason,
+      ...(replacedDeviceIds.length > 0 ? { replaced_device_ids: replacedDeviceIds } : {}),
+    },
+    newValue: {
+      status: 'accepted',
+      note,
+      ...(replacedDeviceIds.length > 0 ? { active_device_id: punch.device_id } : {}),
+    },
     reason: note || 'Approved pending punch',
   });
 
