@@ -578,13 +578,14 @@ describe('Multi-tenant SaaS Attendance API', () => {
     };
     expect(statusOptOut.daily_completed).toBe(false);
 
-    // 12d. Bulk deactivate & bulk reactivate employees
+    // 12d. Bulk deactivate & bulk reactivate employees (photos preserved)
     const bulkDeact = await apiFetch('/api/admin/employees/bulk-status', adminAJar, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ employee_ids: [empId, emp2Id], active: 0 }),
     });
     expect(bulkDeact.status).toBe(200);
+    expect((await apiFetch('/api/me/status', empAJar)).status).toBe(401);
 
     const bulkAct = await apiFetch('/api/admin/employees/bulk-status', adminAJar, {
       method: 'POST',
@@ -592,6 +593,12 @@ describe('Multi-tenant SaaS Attendance API', () => {
       body: JSON.stringify({ employee_ids: [empId, emp2Id], active: 1 }),
     });
     expect(bulkAct.status).toBe(200);
+    const statusAfterReactivate = await apiFetch('/api/me/status', empAJar);
+    expect(statusAfterReactivate.status).toBe(200);
+    const statusAfterJson = (await statusAfterReactivate.json()) as {
+      employee: { face_count: number };
+    };
+    expect(statusAfterJson.employee.face_count).toBeGreaterThan(0);
 
     // 12e. Admin clears tenant audit log
     const clearAuditRes = await apiFetch('/api/admin/audit', adminAJar, {

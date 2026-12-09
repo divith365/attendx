@@ -2422,8 +2422,8 @@ export function EmployeesTab({
             <p className="text-xs text-slate-600">
               {confirmAction.kind === 'deactivate'
                 ? confirmAction.mode === 'single'
-                  ? `Temporarily disable ${confirmAction.emp.name} (${confirmAction.emp.emp_code}) and clear their stored face photos? Attendance history stays intact and you can Activate again anytime.`
-                  : `Temporarily disable ${confirmAction.ids.length} selected employee(s) and clear their stored face photos? Attendance history stays intact and you can Activate again anytime.`
+                  ? `Temporarily disable ${confirmAction.emp.name} (${confirmAction.emp.emp_code})? Their login and punching will be paused while stored face photos and attendance history stay intact, and you can Activate again anytime.`
+                  : `Temporarily disable ${confirmAction.ids.length} selected employee(s)? Their login and punching will be paused while stored face photos and attendance history stay intact, and you can Activate again anytime.`
                 : confirmAction.mode === 'single'
                   ? `This permanently deletes ${confirmAction.emp.name} (${confirmAction.emp.emp_code}) along with their profile, face photos, devices, and all punch history. This cannot be undone.`
                   : `This permanently deletes ${confirmAction.ids.length} selected employee(s) along with their profiles, face photos, devices, and all punch history. This cannot be undone.`}

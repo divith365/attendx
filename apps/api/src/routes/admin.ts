@@ -448,23 +448,6 @@ adminRoutes.patch('/employees/:id', async (c) => {
 
   await c.env.DB.batch(stmts);
 
-  // If employee was deactivated, delete face data per Section 11 privacy requirement
-  if (data.active === 0) {
-    const faceRows = await c.env.DB.prepare(
-      'SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
-    )
-      .bind(tenantId, empId)
-      .all<{ photo_r2_key: string }>();
-    for (const fr of faceRows.results) {
-      await c.env.SELFIE_BUCKET.delete(fr.photo_r2_key);
-    }
-    await c.env.DB.prepare(
-      'DELETE FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
-    )
-      .bind(tenantId, empId)
-      .run();
-  }
-
   await writeAuditLog(c.env.DB, {
     tenantId,
     actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
@@ -473,7 +456,10 @@ adminRoutes.patch('/employees/:id', async (c) => {
     employeeId: empId,
     oldValue: existing,
     newValue: data,
-    reason: data.active === 0 ? 'Employee deactivated and face data purged' : 'Admin updated employee',
+    reason:
+      data.active === 0
+        ? 'Admin temporarily deactivated employee (photos & history preserved)'
+        : 'Admin updated employee',
   });
 
   return c.json({ ok: true });
@@ -600,24 +586,9 @@ adminRoutes.delete('/employees/:id', async (c) => {
     return c.json({ error: 'Employee not found' }, 404);
   }
 
-  const faceRows = await c.env.DB.prepare(
-    'SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
-  )
-    .bind(tenantId, empId)
-    .all<{ photo_r2_key: string }>();
-  for (const fr of faceRows.results) {
-    await c.env.SELFIE_BUCKET.delete(fr.photo_r2_key);
-  }
-
-  await c.env.DB.batch([
-    c.env.DB.prepare('DELETE FROM employee_faces WHERE tenant_id = ? AND employee_id = ?').bind(
-      tenantId,
-      empId
-    ),
-    c.env.DB.prepare(
-      'UPDATE employees SET active = 0 WHERE id = ? AND tenant_id = ?'
-    ).bind(empId, tenantId),
-  ]);
+  await c.env.DB.prepare('UPDATE employees SET active = 0 WHERE id = ? AND tenant_id = ?')
+    .bind(empId, tenantId)
+    .run();
 
   await writeAuditLog(c.env.DB, {
     tenantId,
@@ -625,7 +596,7 @@ adminRoutes.delete('/employees/:id', async (c) => {
     actorId: session.sub,
     action: 'deactivate_employee',
     employeeId: empId,
-    reason: 'Admin deactivated employee and deleted biometric data',
+    reason: 'Admin temporarily deactivated employee (photos & history preserved)',
   });
 
   return c.json({ ok: true });
@@ -939,22 +910,6 @@ adminRoutes.post('/employees/bulk-status', async (c) => {
   const stmts: D1PreparedStatement[] = [];
 
   for (const empId of employee_ids) {
-    if (active === 0) {
-      const faceRows = await c.env.DB.prepare(
-        'SELECT photo_r2_key FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
-      )
-        .bind(tenantId, empId)
-        .all<{ photo_r2_key: string }>();
-      for (const fr of faceRows.results) {
-        await c.env.SELFIE_BUCKET.delete(fr.photo_r2_key);
-      }
-      stmts.push(
-        c.env.DB.prepare(
-          'DELETE FROM employee_faces WHERE tenant_id = ? AND employee_id = ?'
-        ).bind(tenantId, empId)
-      );
-    }
-
     stmts.push(
       c.env.DB.prepare(
         'UPDATE employees SET active = ? WHERE id = ? AND tenant_id = ?'
@@ -975,7 +930,7 @@ adminRoutes.post('/employees/bulk-status', async (c) => {
     reason:
       active === 1
         ? `Admin activated ${employee_ids.length} employee(s)`
-        : `Admin deactivated ${employee_ids.length} employee(s) and purged face data`,
+        : `Admin temporarily deactivated ${employee_ids.length} employee(s) (photos & history preserved)`,
   });
 
   return c.json({ ok: true, count: employee_ids.length, active });
