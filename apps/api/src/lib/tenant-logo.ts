@@ -80,12 +80,3 @@ export function extractLogoVersion(logoR2Key: string | null | undefined): string
   const stem = filename.split('.')[0];
   return stem || '1';
 }
-
-export function inferImageMimeType(key: string | null | undefined, fallback = 'image/png'): string {
-  if (!key) return fallback;
-  const lower = key.toLowerCase();
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-  if (lower.endsWith('.webp')) return 'image/webp';
-  if (lower.endsWith('.png')) return 'image/png';
-  return fallback;
-}

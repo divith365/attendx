@@ -84,26 +84,6 @@ export function getDeferredInstallPrompt(): BeforeInstallPromptEvent | null {
   return deferredPrompt;
 }
 
-export function waitForNativeInstallPrompt(timeoutMs = 1600): Promise<boolean> {
-  syncFromEarlyGlobals();
-  if (deferredPrompt) return Promise.resolve(true);
-  if (typeof window === 'undefined') return Promise.resolve(false);
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      unsub();
-      resolve(ok);
-    };
-    const unsub = subscribeInstallState(() => {
-      if (getDeferredInstallPrompt()) finish(true);
-    });
-    const timer = window.setTimeout(() => finish(Boolean(getDeferredInstallPrompt())), timeoutMs);
-  });
-}
-
 export async function triggerNativeInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
   syncFromEarlyGlobals();
   if (!deferredPrompt) return 'unavailable';
@@ -113,16 +93,20 @@ export async function triggerNativeInstall(): Promise<'accepted' | 'dismissed' |
     (window as AttWindow).__attDeferredInstallPrompt = null;
   }
   notify();
-  await promptEvent.prompt();
-  const choice = await promptEvent.userChoice;
-  if (choice.outcome === 'accepted') {
-    installedFlag = true;
-    if (typeof window !== 'undefined') {
-      (window as AttWindow).__attAppInstalled = true;
+  try {
+    await promptEvent.prompt();
+    const { outcome } = await promptEvent.userChoice;
+    if (outcome === 'accepted') {
+      installedFlag = true;
+      if (typeof window !== 'undefined') {
+        (window as AttWindow).__attAppInstalled = true;
+      }
+      notify();
     }
-    notify();
+    return outcome;
+  } catch {
+    return 'unavailable';
   }
-  return choice.outcome;
 }
 
 export function detectDevicePlatform(): {

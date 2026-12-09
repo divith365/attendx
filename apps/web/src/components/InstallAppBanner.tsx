@@ -9,7 +9,6 @@ import {
   isStandalonePwa,
   subscribeInstallState,
   triggerNativeInstall,
-  waitForNativeInstallPrompt,
 } from '@/lib/pwa-install';
 
 const DISMISS_KEY = 'attendx_install_dismissed';
@@ -68,22 +67,10 @@ export function InstallAppBanner({
   if (!hasNativePrompt && !platform.isMobile) return null;
 
   const handleInstallClick = async () => {
-    if (hasNativePrompt) {
-      await triggerNativeInstall();
-      return;
-    }
-    if (platform.isIos || platform.isInAppBrowser) {
-      setShowSteps((v) => !v);
-      return;
-    }
     setInstalling(true);
     try {
-      const available = await waitForNativeInstallPrompt(1600);
-      if (available) {
-        const outcome = await triggerNativeInstall();
-        if (outcome !== 'unavailable') return;
-      }
-      setShowSteps(true);
+      const outcome = await triggerNativeInstall();
+      setShowSteps(outcome === 'unavailable');
     } finally {
       setInstalling(false);
     }

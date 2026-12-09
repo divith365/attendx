@@ -1459,14 +1459,21 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(resolveDefault.tenant.short_name).toBe('Acme');
     expect(resolveDefault.tenant.app_name).toBe('Acme AttendX');
     expect(resolveDefault.tenant.logo_version).toBeNull();
+    const defaultManifest = await (
+      await apiFetch('/api/tenants/manifest?slug=acme', new CookieJar())
+    ).json() as { icons: Array<{src: string; sizes: string}> };
+    expect(defaultManifest.icons).toEqual(expect.arrayContaining([
+      expect.objectContaining({ src: '/icon-192.png', sizes: '192x192' }),
+      expect.objectContaining({ src: '/icon-512.png', sizes: '512x512' }),
+    ]));
 
     const brandForm = new FormData();
     brandForm.append('short_name', 'AcmeCorp');
     brandForm.append(
       'logo',
-      new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], {
-        type: 'image/png',
-      }),
+      new Blob([Uint8Array.from(atob(
+        'iVBORw0KGgoAAAANSUhEUgAAAgAAAAIAAQAAAADcA+lXAAAANklEQVR42u3BAQEAAACCIP+vbkhAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB8G4IAAAFjdVCkAAAAAElFTkSuQmCC'
+      ), char => char.charCodeAt(0))], { type: 'image/png' }),
       'logo.png'
     );
     const brandRes = await apiFetch('/api/admin/branding', adminAJar, {
@@ -1498,9 +1505,14 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(manifestJson.icons[0].src.startsWith('/api/tenants/icon?slug=acme&v=')).toBe(true);
     expect(manifestJson.icons[0].type).toBe('image/png');
 
-    const iconRes = await apiFetch(manifestJson.icons[0].src, new CookieJar());
-    expect(iconRes.status).toBe(200);
-    expect(iconRes.headers.get('content-type')).toBe('image/png');
+    const icon192 = await apiFetch(manifestJson.icons[0].src, new CookieJar(), { redirect: 'manual' });
+    expect(icon192.status).toBe(302);
+    expect(icon192.headers.get('location')).toBe('/icon-192.png');
+
+    expect(manifestJson.icons[1].src).toContain('&size=512');
+    const icon512 = await apiFetch(manifestJson.icons[1].src, new CookieJar());
+    expect(icon512.status).toBe(200);
+    expect(icon512.headers.get('content-type')).toBe('image/png');
 
     const meBranding = (await (await apiFetch('/api/auth/me', emp4Jar)).json()) as {
       user: { tenant_short_name?: string | null; tenant_logo_url?: string | null };

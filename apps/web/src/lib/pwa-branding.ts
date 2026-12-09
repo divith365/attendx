@@ -41,7 +41,7 @@ export function syncTenantPwaHead(config: TenantPwaHeadConfig): void {
   }
 
   const manifestHref = slug
-    ? `/api/tenants/manifest?slug=${encodeURIComponent(slug)}${ver ? `&v=${encodeURIComponent(ver)}` : ''}`
+    ? `/api/tenants/manifest?slug=${encodeURIComponent(slug)}&v=${encodeURIComponent(ver || '0')}`
     : '/manifest.json';
 
   const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');

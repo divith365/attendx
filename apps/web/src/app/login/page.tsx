@@ -34,7 +34,6 @@ import {
   isStandalonePwa,
   subscribeInstallState,
   triggerNativeInstall,
-  waitForNativeInstallPrompt,
 } from '@/lib/pwa-install';
 
 interface ResolvedTenant {
@@ -265,20 +264,11 @@ export default function LoginPage() {
   const handleInstallAppClick = async () => {
     setInstallingApp(true);
     try {
-      let promptReady = hasNativePrompt;
-      if (!promptReady && !platform.isInAppBrowser) {
-        promptReady = await waitForNativeInstallPrompt(1600);
-      }
-      if (!promptReady) {
-        setInstallFallbackHint(true);
-        return;
-      }
       const outcome = await triggerNativeInstall();
+      setInstallFallbackHint(outcome === 'unavailable');
       if (outcome === 'accepted') {
         setInstalledNotice(true);
         setInstallMode(false);
-      } else if (outcome === 'unavailable') {
-        setInstallFallbackHint(true);
       }
     } finally {
       setInstallingApp(false);
@@ -381,9 +371,9 @@ export default function LoginPage() {
                     <p>
                       If the install popup did not open, open this page in <strong>Chrome</strong>{' '}
                       (not an in-app scanner or WhatsApp preview), then tap{' '}
-                      <strong>&vellip;</strong> &rarr; <strong>Install app</strong>. If already
-                      installed, open <strong>{appDisplayName}</strong> from your Home Screen or
-                      continue below.
+                      <strong>&vellip;</strong> &rarr; <strong>Install app</strong> or{' '}
+                      <strong>Add to Home screen</strong>. If neither option is available, you can
+                      continue to login in the browser.
                     </p>
                     {platform.isAndroid && chromeIntentUrl && (
                       <a

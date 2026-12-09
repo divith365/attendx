@@ -22,7 +22,7 @@ import {
 import {
   deriveLogo192Key,
   extractLogoVersion,
-  inferImageMimeType,
+  readPngDimensions,
 } from '../lib/tenant-logo.js';
 import { checkRateLimit } from '../lib/rate-limit.js';
 import { ensureBootstrapSuperadmin } from '../lib/bootstrap.js';
@@ -174,27 +174,15 @@ authRoutes.get('/tenants/manifest', async (c) => {
   ];
 
   const manifest = tenant
-    ? await (async () => {
+    ? (() => {
         const appName = formatTenantAppName(tenant.name, tenant.short_name);
         const logoVer = extractLogoVersion(tenant.logo_r2_key);
-        let icons = defaultIcons;
-        if (tenant.logo_r2_key) {
-          const iconType = inferImageMimeType(tenant.logo_r2_key);
-          const key192 = deriveLogo192Key(tenant.logo_r2_key);
-          const has192 = key192
-            ? Boolean(await c.env.SELFIE_BUCKET.head(key192).catch(() => null))
-            : false;
-          const baseSrc = `/api/tenants/icon?slug=${encodeURIComponent(tenant.slug)}&v=${encodeURIComponent(logoVer || '1')}`;
-          icons = has192
-            ? [
-                { src: `${baseSrc}&size=192`, sizes: '192x192', type: iconType, purpose: 'any' },
-                { src: `${baseSrc}&size=512`, sizes: '512x512', type: iconType, purpose: 'any' },
-              ]
-            : [
-                { src: baseSrc, sizes: '192x192', type: iconType, purpose: 'any' },
-                { src: baseSrc, sizes: '512x512', type: iconType, purpose: 'any' },
-              ];
-        }
+        const baseSrc = `/api/tenants/icon?slug=${encodeURIComponent(tenant.slug)}&v=${encodeURIComponent(logoVer || '0')}`;
+        const icons = logoVer
+          ? defaultIcons.map(icon => icon.purpose === 'any'
+              ? { ...icon, src: `${baseSrc}&size=${icon.sizes.split('x')[0]}` }
+              : icon)
+          : defaultIcons;
 
         return {
           id: `/login?tenant=${encodeURIComponent(tenant.slug)}`,
@@ -242,21 +230,19 @@ authRoutes.get('/tenants/icon', async (c) => {
       .bind(slug)
       .first<{ logo_r2_key: string | null }>();
     if (tenant?.logo_r2_key) {
-      const key192 = size === '192' ? deriveLogo192Key(tenant.logo_r2_key) : null;
-      const obj =
-        (key192 ? await c.env.SELFIE_BUCKET.get(key192) : null) ||
-        (await c.env.SELFIE_BUCKET.get(tenant.logo_r2_key));
+      const key = size === '192' ? deriveLogo192Key(tenant.logo_r2_key) : tenant.logo_r2_key;
+      const obj = key ? await c.env.SELFIE_BUCKET.get(key) : null;
       if (obj) {
-        const headers = new Headers();
-        headers.set(
-          'Content-Type',
-          obj.httpMetadata?.contentType || inferImageMimeType(tenant.logo_r2_key)
-        );
-        headers.set(
-          'Cache-Control',
-          c.req.query('v') ? 'public, max-age=86400' : 'no-cache'
-        );
-        return new Response(obj.body, { headers });
+        const bytes = await obj.arrayBuffer();
+        const dimensions = readPngDimensions(bytes);
+        if (dimensions?.width === Number(size) && dimensions.height === Number(size)) {
+          return new Response(bytes, {
+            headers: {
+              'Content-Type': 'image/png',
+              'Cache-Control': c.req.query('v') ? 'public, max-age=86400' : 'no-cache',
+            },
+          });
+        }
       }
     }
   }

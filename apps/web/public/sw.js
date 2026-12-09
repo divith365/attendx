@@ -1,4 +1,4 @@
-const APP_CACHE = 'attendance-app-v55';
+const APP_CACHE = 'attendance-app-v56';
 const MODEL_CACHE = 'attendance-models-v1';
 
 const APP_SHELL_URLS = [
@@ -29,16 +29,15 @@ self.addEventListener('activate', (event) => {
           .filter((k) => k !== APP_CACHE && k !== MODEL_CACHE)
           .map((k) => caches.delete(k))
       )
-    )
+    ).then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // Never cache API calls or non-GET requests
-  if (event.request.method !== 'GET' || url.pathname.startsWith('/api/')) {
+  // Leave API, cross-origin, and non-GET requests to the browser.
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
     return;
   }
 
@@ -66,7 +65,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(event.request)
       .then((res) => {
-        if (res.ok && url.origin === self.location.origin) {
+        if (res.ok) {
           const clone = res.clone();
           caches.open(APP_CACHE).then((cache) => cache.put(event.request, clone));
         }
@@ -75,7 +74,10 @@ self.addEventListener('fetch', (event) => {
       .catch(async () => {
         const cached = await caches.match(event.request);
         if (cached) return cached;
-        return caches.match('/login');
+        if (event.request.mode === 'navigate') {
+          return (await caches.match('/login')) || Response.error();
+        }
+        return Response.error();
       })
   );
 });
