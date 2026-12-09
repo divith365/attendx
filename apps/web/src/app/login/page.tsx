@@ -7,6 +7,7 @@ import {
   Building2,
   CheckCircle2,
   Download,
+  ExternalLink,
   KeyRound,
   Phone,
   Share,
@@ -27,11 +28,13 @@ import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { syncTenantPwaHead } from '@/lib/pwa-branding';
 import {
+  buildOpenInChromeIntentUrl,
   detectDevicePlatform,
   getDeferredInstallPrompt,
   isStandalonePwa,
   subscribeInstallState,
   triggerNativeInstall,
+  waitForNativeInstallPrompt,
 } from '@/lib/pwa-install';
 
 interface ResolvedTenant {
@@ -61,9 +64,17 @@ export default function LoginPage() {
   const [installedNotice, setInstalledNotice] = useState(false);
   const [installFallbackHint, setInstallFallbackHint] = useState(false);
   const [installingApp, setInstallingApp] = useState(false);
-  const [platform, setPlatform] = useState<{ isIos: boolean; isMobile: boolean }>({
+  const [chromeIntentUrl, setChromeIntentUrl] = useState<string | null>(null);
+  const [platform, setPlatform] = useState<{
+    isIos: boolean;
+    isAndroid: boolean;
+    isMobile: boolean;
+    isInAppBrowser: boolean;
+  }>({
     isIos: false,
+    isAndroid: false,
     isMobile: false,
+    isInAppBrowser: false,
   });
   const submittingRef = useRef(false);
   const pinInputRef = useRef<HTMLInputElement | null>(null);
@@ -97,7 +108,11 @@ export default function LoginPage() {
       }
     }
 
-    setPlatform(detectDevicePlatform());
+    const detected = detectDevicePlatform();
+    setPlatform(detected);
+    if (detected.isAndroid) {
+      setChromeIntentUrl(buildOpenInChromeIntentUrl());
+    }
     const syncInstall = () => {
       const standalone = isStandalonePwa();
       setHasNativePrompt(Boolean(getDeferredInstallPrompt()));
@@ -245,12 +260,16 @@ export default function LoginPage() {
   };
 
   const handleInstallAppClick = async () => {
-    if (!hasNativePrompt) {
-      setInstallFallbackHint(true);
-      return;
-    }
     setInstallingApp(true);
     try {
+      let promptReady = hasNativePrompt;
+      if (!promptReady && !platform.isInAppBrowser) {
+        promptReady = await waitForNativeInstallPrompt(1600);
+      }
+      if (!promptReady) {
+        setInstallFallbackHint(true);
+        return;
+      }
       const outcome = await triggerNativeInstall();
       if (outcome === 'accepted') {
         setInstalledNotice(true);
@@ -335,21 +354,43 @@ export default function LoginPage() {
               </div>
             ) : (
               <div className="mt-5 space-y-3">
-                <button
-                  type="button"
-                  onClick={handleInstallAppClick}
-                  disabled={installingApp}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white shadow-md transition hover:bg-blue-700 disabled:opacity-60"
-                >
-                  <Download className="h-4 w-4" />
-                  {installingApp ? 'Opening Install...' : `Install ${appDisplayName}`}
-                </button>
+                {platform.isInAppBrowser && chromeIntentUrl && !hasNativePrompt ? (
+                  <a
+                    href={chromeIntentUrl}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white shadow-md transition hover:bg-blue-700"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                    Open in Chrome to Install
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleInstallAppClick}
+                    disabled={installingApp}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white shadow-md transition hover:bg-blue-700 disabled:opacity-60"
+                  >
+                    <Download className="h-4 w-4" />
+                    {installingApp ? 'Preparing Install...' : `Install ${appDisplayName}`}
+                  </button>
+                )}
                 {installFallbackHint && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-left text-xs text-amber-900">
-                    If the install popup did not open, make sure this page is open in{' '}
-                    <strong>Chrome</strong> (not an in-app scanner), then tap{' '}
-                    <strong>&vellip;</strong> &rarr; <strong>Install app</strong>. If already
-                    installed, open it from your Home Screen or continue below.
+                  <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-left text-xs text-amber-900">
+                    <p>
+                      If the install popup did not open, open this page in <strong>Chrome</strong>{' '}
+                      (not an in-app scanner or WhatsApp preview), then tap{' '}
+                      <strong>&vellip;</strong> &rarr; <strong>Install app</strong>. If already
+                      installed, open <strong>{appDisplayName}</strong> from your Home Screen or
+                      continue below.
+                    </p>
+                    {platform.isAndroid && chromeIntentUrl && (
+                      <a
+                        href={chromeIntentUrl}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Open in Chrome
+                      </a>
+                    )}
                   </div>
                 )}
               </div>

@@ -27,6 +27,8 @@ export const viewport: Viewport = {
   maximumScale: 1,
 };
 
+const EARLY_PWA_SCRIPT = `(function(){if(typeof window==='undefined')return;window.__attDeferredInstallPrompt=null;window.__attAppInstalled=false;window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__attDeferredInstallPrompt=e;window.dispatchEvent(new Event('att:installprompt'));});window.addEventListener('appinstalled',function(){window.__attDeferredInstallPrompt=null;window.__attAppInstalled=true;window.dispatchEvent(new Event('att:appinstalled'));});if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').catch(function(){});}})();`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -34,6 +36,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: EARLY_PWA_SCRIPT }} />
+      </head>
       <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">
         <PwaRegistrar />
         {children}

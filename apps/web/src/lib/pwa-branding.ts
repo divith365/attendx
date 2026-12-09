@@ -13,12 +13,26 @@ export interface TenantPwaHeadConfig {
  * aligned with the active tenant workspace so browser Install & Home Screen prompts
  * use `<Company ShortName> AttendX` and the uploaded company logo.
  */
+function extractLogoVersionFromIconUrl(iconUrl?: string | null): string {
+  if (!iconUrl) return '';
+  try {
+    const u = new URL(iconUrl, 'https://placeholder.local');
+    const vParam = u.searchParams.get('v');
+    if (vParam) return vParam.trim();
+    const keyParam = u.searchParams.get('key') || '';
+    const m = keyParam.match(/\/logo\/([^/.]+)\./);
+    return m ? m[1] : '';
+  } catch {
+    return '';
+  }
+}
+
 export function syncTenantPwaHead(config: TenantPwaHeadConfig): void {
   if (typeof document === 'undefined') return;
 
   const slug = (config.slug || '').trim().toLowerCase();
   const appName = (config.appName || '').trim() || 'AttendX';
-  const ver = (config.logoVersion || '').trim();
+  const ver = (config.logoVersion || '').trim() || extractLogoVersionFromIconUrl(config.iconUrl);
 
   if (config.orgName) {
     document.title = `${appName} — ${config.orgName}`;
@@ -38,19 +52,22 @@ export function syncTenantPwaHead(config: TenantPwaHeadConfig): void {
   const appleTitleMeta = document.querySelector<HTMLMetaElement>(
     'meta[name="apple-mobile-web-app-title"]'
   );
-  if (appleTitleMeta) {
+  if (appleTitleMeta && appleTitleMeta.getAttribute('content') !== appName) {
     appleTitleMeta.setAttribute('content', appName);
   }
 
   const resolvedIconHref =
-    config.iconUrl ||
     (slug && ver
       ? `/api/tenants/icon?slug=${encodeURIComponent(slug)}&size=192&v=${encodeURIComponent(ver)}`
-      : '/icon-192.png');
+      : null) ||
+    config.iconUrl ||
+    '/icon-192.png';
 
   document
     .querySelectorAll<HTMLLinkElement>('link[rel="apple-touch-icon"], link[rel="icon"]')
     .forEach((link) => {
-      link.setAttribute('href', resolvedIconHref);
+      if (link.getAttribute('href') !== resolvedIconHref) {
+        link.setAttribute('href', resolvedIconHref);
+      }
     });
 }

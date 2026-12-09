@@ -1,13 +1,15 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Download, Share, X } from 'lucide-react';
+import { Download, ExternalLink, Share, X } from 'lucide-react';
 import {
+  buildOpenInChromeIntentUrl,
   detectDevicePlatform,
   getDeferredInstallPrompt,
   isStandalonePwa,
   subscribeInstallState,
   triggerNativeInstall,
+  waitForNativeInstallPrompt,
 } from '@/lib/pwa-install';
 
 const DISMISS_KEY = 'attendx_install_dismissed';
@@ -26,19 +28,32 @@ export function InstallAppBanner({
   const [ready, setReady] = useState(false);
   const [standalone, setStandalone] = useState(false);
   const [hasNativePrompt, setHasNativePrompt] = useState(false);
-  const [platform, setPlatform] = useState<{ isIos: boolean; isMobile: boolean }>({
+  const [platform, setPlatform] = useState<{
+    isIos: boolean;
+    isAndroid: boolean;
+    isMobile: boolean;
+    isInAppBrowser: boolean;
+  }>({
     isIos: false,
+    isAndroid: false,
     isMobile: false,
+    isInAppBrowser: false,
   });
   const [dismissed, setDismissed] = useState(false);
   const [showSteps, setShowSteps] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [chromeIntentUrl, setChromeIntentUrl] = useState<string | null>(null);
 
   useEffect(() => {
     const sync = () => {
       setStandalone(isStandalonePwa());
       setHasNativePrompt(Boolean(getDeferredInstallPrompt()));
     };
-    setPlatform(detectDevicePlatform());
+    const detected = detectDevicePlatform();
+    setPlatform(detected);
+    if (detected.isAndroid) {
+      setChromeIntentUrl(buildOpenInChromeIntentUrl());
+    }
     try {
       setDismissed(window.sessionStorage.getItem(DISMISS_KEY) === '1');
     } catch {
@@ -57,7 +72,21 @@ export function InstallAppBanner({
       await triggerNativeInstall();
       return;
     }
-    setShowSteps((v) => !v);
+    if (platform.isIos || platform.isInAppBrowser) {
+      setShowSteps((v) => !v);
+      return;
+    }
+    setInstalling(true);
+    try {
+      const available = await waitForNativeInstallPrompt(1600);
+      if (available) {
+        const outcome = await triggerNativeInstall();
+        if (outcome !== 'unavailable') return;
+      }
+      setShowSteps(true);
+    } finally {
+      setInstalling(false);
+    }
   };
 
   const handleDismiss = () => {
@@ -85,18 +114,29 @@ export function InstallAppBanner({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleInstallClick}
-            className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700"
-          >
-            {platform.isIos && !hasNativePrompt ? (
-              <Share className="h-3.5 w-3.5" />
-            ) : (
-              <Download className="h-3.5 w-3.5" />
-            )}
-            Install
-          </button>
+          {platform.isInAppBrowser && chromeIntentUrl && !hasNativePrompt ? (
+            <a
+              href={chromeIntentUrl}
+              className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Open in Chrome
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={handleInstallClick}
+              disabled={installing}
+              className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+            >
+              {platform.isIos && !hasNativePrompt ? (
+                <Share className="h-3.5 w-3.5" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {installing ? 'Preparing…' : 'Install'}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleDismiss}
@@ -109,17 +149,30 @@ export function InstallAppBanner({
       </div>
 
       {showSteps && !hasNativePrompt && (
-        <div className="mt-2 rounded-xl bg-white px-3 py-2 text-[11px] text-slate-700">
+        <div className="mt-2 space-y-2 rounded-xl bg-white px-3 py-2 text-[11px] text-slate-700">
           {platform.isIos ? (
             <p>
               In <strong>Safari</strong>, tap the <strong>Share</strong> icon (square with arrow) and
               choose <strong>Add to Home Screen</strong>.
             </p>
           ) : (
-            <p>
-              Open this link in <strong>Chrome</strong>, tap the <strong>⋮</strong> browser menu, and
-              select <strong>Install app</strong> (or <strong>Add to Home screen</strong>).
-            </p>
+            <>
+              <p>
+                If opened inside WhatsApp or a QR scanner, open this page in <strong>Chrome</strong>,
+                then tap <strong>⋮</strong> &rarr; <strong>Install app</strong> (or{' '}
+                <strong>Add to Home screen</strong>). If already installed, open{' '}
+                <strong>{displayAppName}</strong> from your Home Screen.
+              </p>
+              {platform.isAndroid && chromeIntentUrl && (
+                <a
+                  href={chromeIntentUrl}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-2.5 py-1.5 font-semibold text-white hover:bg-blue-700"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  Open in Chrome
+                </a>
+              )}
+            </>
           )}
         </div>
       )}
