@@ -617,13 +617,20 @@ export function ShiftsSettingsTab({
       <form onSubmit={handleCreateShift} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
         <h3 className="text-sm font-bold text-slate-900">Create Shift</h3>
         <div className="grid gap-3 sm:grid-cols-4">
-          <input
-            required
-            placeholder="Shift Name (e.g. Day Shift)"
-            value={shiftForm.name}
-            onChange={(e) => setShiftForm({ ...shiftForm, name: e.target.value })}
-            className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-          />
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+              Shift Name
+            </label>
+            <input
+              required
+              minLength={2}
+              maxLength={50}
+              placeholder="e.g. Day Shift"
+              value={shiftForm.name}
+              onChange={(e) => setShiftForm({ ...shiftForm, name: e.target.value })}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+            />
+          </div>
           <div>
             <label className="mb-1 block text-[11px] font-semibold text-slate-500">
               Start Time (Local)
