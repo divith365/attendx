@@ -28,6 +28,10 @@ interface ReportRow {
   name: string;
   present_days: number;
   completed_days: number;
+  full_days?: number;
+  half_days?: number;
+  short_days?: number;
+  payable_days?: number;
   in_count: number;
   out_count: number;
   total_duration_ms: number;
@@ -39,6 +43,12 @@ interface ReportRow {
   pending_count: number;
   rejected_count: number;
   manual_count: number;
+}
+
+interface HalfDayRules {
+  enabled: boolean;
+  half_day_hours: number;
+  full_day_hours: number;
 }
 
 interface PeriodMeta {
@@ -61,6 +71,7 @@ interface ReportSessionRow {
   out_time: string;
   duration: string;
   duration_minutes: number | null;
+  day_type?: string;
   status: string;
   in_location: string;
   out_location: string;
@@ -175,6 +186,11 @@ export function ReportsAuditTab({
   const [reportSearch, setReportSearch] = useState('');
   const [reportPeriodLabel, setReportPeriodLabel] = useState(() => formatMonthLabel(month));
   const [periodMeta, setPeriodMeta] = useState<PeriodMeta | null>(null);
+  const [halfDayRules, setHalfDayRules] = useState<HalfDayRules>({
+    enabled: false,
+    half_day_hours: 4,
+    full_day_hours: 8,
+  });
   const [reportError, setReportError] = useState<string | null>(null);
 
   const [summary, setSummary] = useState<ReportRow[]>([]);
@@ -222,6 +238,7 @@ export function ReportsAuditTab({
       const repRes = await apiRequest<{
         period_label: string;
         period_meta?: PeriodMeta;
+        half_day_rules?: HalfDayRules;
         summary: ReportRow[];
         sessions: ReportSessionRow[];
         exceptions: ReportExceptionRow[];
@@ -229,6 +246,9 @@ export function ReportsAuditTab({
       }>(`/api/admin/reports?${params.toString()}`);
       setReportPeriodLabel(repRes.period_label);
       setPeriodMeta(repRes.period_meta ?? null);
+      setHalfDayRules(
+        repRes.half_day_rules ?? { enabled: false, half_day_hours: 4, full_day_hours: 8 }
+      );
       setSummary(repRes.summary);
       setSessions(repRes.sessions || []);
       setExceptions(repRes.exceptions || []);
@@ -316,6 +336,14 @@ export function ReportsAuditTab({
         'Employee Name': r.name,
         Period: periodLabel,
         'Present Days': r.present_days,
+        ...(halfDayRules.enabled
+          ? {
+              'Full Days': r.full_days ?? 0,
+              'Half Days': r.half_days ?? 0,
+              Short: r.short_days ?? 0,
+              'Payable Days': r.payable_days ?? 0,
+            }
+          : {}),
         'Total Duration': r.total_duration,
         'Avg / Worked Day': r.avg_duration_worked,
         'Avg / Working Day': r.avg_duration_period,
@@ -342,6 +370,7 @@ export function ReportsAuditTab({
         'In Time': s.in_time,
         'Out Time': s.out_time,
         Duration: s.duration,
+        ...(halfDayRules.enabled ? { 'Day Type': s.day_type ?? 'Short' } : {}),
         Status: s.status,
         'In Location': s.in_location,
         'Out Location': s.out_location,
@@ -410,10 +439,13 @@ export function ReportsAuditTab({
       const durationInfo = periodMeta
         ? ` | Till ${formatYmdForUi(periodMeta.effective_end_date, timezone)} (${workingDaysInDuration} working / ${periodMeta.elapsed_calendar_days} days)`
         : '';
+      const halfDayNote = halfDayRules.enabled
+        ? ` | Half ≥ ${halfDayRules.half_day_hours}h, Full ≥ ${halfDayRules.full_day_hours}h`
+        : '';
       const startY = addCompanyPdfHeader(doc, {
         companyName: tenantName,
         reportTitle: `Attendance Report (${periodLabel})${filterTitleSuffix}`,
-        metaLine: `Timezone: ${timezone}${durationInfo} | Generated: ${formatDateTimeDDMMYYYY12Hr(
+        metaLine: `Timezone: ${timezone}${durationInfo}${halfDayNote} | Generated: ${formatDateTimeDDMMYYYY12Hr(
           new Date().toISOString(),
           timezone
         )}`,
@@ -429,6 +461,7 @@ export function ReportsAuditTab({
           'Code',
           'Employee',
           'Days',
+          ...(halfDayRules.enabled ? ['Full', 'Half', 'Short', 'Payable'] : []),
           'Total',
           'Avg / Work',
           'Avg / Day',
@@ -443,6 +476,14 @@ export function ReportsAuditTab({
           r.emp_code,
           r.name,
           String(r.present_days),
+          ...(halfDayRules.enabled
+            ? [
+                String(r.full_days ?? 0),
+                String(r.half_days ?? 0),
+                String(r.short_days ?? 0),
+                String(r.payable_days ?? 0),
+              ]
+            : []),
           r.total_duration,
           r.avg_duration_worked,
           r.avg_duration_period,
@@ -453,7 +494,7 @@ export function ReportsAuditTab({
           String(r.rejected_count),
           String(r.manual_count),
         ]),
-        styles: { fontSize: 7.5 },
+        styles: { fontSize: 7 },
         headStyles: { fillColor: [37, 99, 235] },
       });
 
@@ -474,6 +515,7 @@ export function ReportsAuditTab({
             'In Time',
             'Out Time',
             'Duration',
+            ...(halfDayRules.enabled ? ['Day Type'] : []),
             'In Loc / Out Loc',
             'Dist (In/Out)',
             'Score (In/Out)',
@@ -487,6 +529,7 @@ export function ReportsAuditTab({
             s.in_time,
             s.out_time,
             s.duration,
+            ...(halfDayRules.enabled ? [s.day_type ?? 'Short'] : []),
             `${s.in_location} / ${s.out_location}`,
             `${s.in_distance_m !== null ? `${s.in_distance_m}m` : '—'} / ${
               s.out_distance_m !== null ? `${s.out_distance_m}m` : '—'
@@ -715,6 +758,12 @@ export function ReportsAuditTab({
                 ({workingDaysInDuration} working days / {periodMeta.elapsed_calendar_days} days
                 elapsed)
               </span>
+              {halfDayRules.enabled && (
+                <span className="ml-2 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                  Half &ge; {halfDayRules.half_day_hours}h &middot; Full &ge;{' '}
+                  {halfDayRules.full_day_hours}h
+                </span>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <span>
@@ -742,6 +791,19 @@ export function ReportsAuditTab({
               <tr>
                 <th className="px-3 py-2.5">Employee</th>
                 <th className="px-3 py-2.5">Present Days</th>
+                {halfDayRules.enabled && (
+                  <>
+                    <th className="px-3 py-2.5">Full</th>
+                    <th className="px-3 py-2.5">Half</th>
+                    <th className="px-3 py-2.5">Short</th>
+                    <th
+                      className="px-3 py-2.5"
+                      title="Full Days (1.0) + Half Days (0.5)"
+                    >
+                      Payable Days
+                    </th>
+                  </>
+                )}
                 <th className="px-3 py-2.5">Total Duration</th>
                 <th className="px-3 py-2.5" title="Total duration divided by days worked">
                   Avg / Worked Day
@@ -770,6 +832,20 @@ export function ReportsAuditTab({
                     </span>
                   </td>
                   <td className="px-3 py-2.5 font-bold">{r.present_days}</td>
+                  {halfDayRules.enabled && (
+                    <>
+                      <td className="px-3 py-2.5 font-semibold text-emerald-700">
+                        {r.full_days ?? 0}
+                      </td>
+                      <td className="px-3 py-2.5 font-semibold text-amber-700">
+                        {r.half_days ?? 0}
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-600">{r.short_days ?? 0}</td>
+                      <td className="px-3 py-2.5 font-bold text-indigo-700">
+                        {r.payable_days ?? 0}
+                      </td>
+                    </>
+                  )}
                   <td className="px-3 py-2.5 font-semibold text-slate-800">{r.total_duration}</td>
                   <td className="px-3 py-2.5 font-semibold text-blue-700">
                     {r.avg_duration_worked}
@@ -789,7 +865,10 @@ export function ReportsAuditTab({
               ))}
               {filteredSummary.length === 0 && (
                 <tr>
-                  <td colSpan={11} className="px-3 py-6 text-center text-slate-500">
+                  <td
+                    colSpan={halfDayRules.enabled ? 15 : 11}
+                    className="px-3 py-6 text-center text-slate-500"
+                  >
                     No attendance records match for {periodLabel}.
                   </td>
                 </tr>

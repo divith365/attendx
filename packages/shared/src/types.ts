@@ -137,6 +137,9 @@ export interface TenantSettings {
   photo_required: number;
   emp_gps_override: number;
   emp_photo_override: number;
+  half_day_enabled: number;
+  half_day_hours: number;
+  full_day_hours: number;
   updated_at: string;
 }
 
@@ -317,4 +320,7 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   photo_required: 1,
   emp_gps_override: 0,
   emp_photo_override: 0,
+  half_day_enabled: 0,
+  half_day_hours: 4,
+  full_day_hours: 8,
 };

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkGeofence,
+  classifyDailyAttendance,
   computeFaceQualityScore,
   computeNextEmpCode,
   deriveDefaultPinFromPhone,
@@ -470,4 +471,59 @@ describe('office Wi-Fi static IP matching & formatting', () => {
     );
   });
 });
+
+describe('half-day / full-day attendance classification', () => {
+  it('classifies Full Day, Half Day, Short, Open, and Missed Out accurately', () => {
+    expect(
+      classifyDailyAttendance({
+        totalDurationMs: 8 * 3_600_000,
+        hasOpenShift: false,
+        isMissedOutOrPast: false,
+        halfDayHours: 4,
+        fullDayHours: 8,
+      })
+    ).toMatchObject({ classification: 'Full Day', credit: 1 });
+
+    expect(
+      classifyDailyAttendance({
+        totalDurationMs: 5.5 * 3_600_000,
+        hasOpenShift: false,
+        isMissedOutOrPast: false,
+        halfDayHours: 4,
+        fullDayHours: 8,
+      })
+    ).toMatchObject({ classification: 'Half Day', credit: 0.5 });
+
+    expect(
+      classifyDailyAttendance({
+        totalDurationMs: 2 * 3_600_000,
+        hasOpenShift: false,
+        isMissedOutOrPast: false,
+        halfDayHours: 4,
+        fullDayHours: 8,
+      })
+    ).toMatchObject({ classification: 'Short', credit: 0 });
+
+    expect(
+      classifyDailyAttendance({
+        totalDurationMs: 0,
+        hasOpenShift: true,
+        isMissedOutOrPast: false,
+        halfDayHours: 4,
+        fullDayHours: 8,
+      })
+    ).toMatchObject({ classification: 'Open', credit: 0 });
+
+    expect(
+      classifyDailyAttendance({
+        totalDurationMs: 0,
+        hasOpenShift: true,
+        isMissedOutOrPast: true,
+        halfDayHours: 4,
+        fullDayHours: 8,
+      })
+    ).toMatchObject({ classification: 'Missed Out', credit: 0 });
+  });
+});
+
 

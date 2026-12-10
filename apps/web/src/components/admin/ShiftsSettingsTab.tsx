@@ -73,6 +73,9 @@ export function ShiftsSettingsTab({
       : settings.photo_required === 0
         ? 'all_off'
         : 'all_on') as 'all_on' | 'all_off' | 'per_employee',
+    half_day_enabled: settings.half_day_enabled === 1,
+    half_day_hours: String(settings.half_day_hours ?? 4),
+    full_day_hours: String(settings.full_day_hours ?? 8),
   });
 
   const [shiftForm, setShiftForm] = useState({
@@ -154,6 +157,20 @@ export function ShiftsSettingsTab({
       );
       return;
     }
+    const halfDayHrs = Number(rules.half_day_hours);
+    const fullDayHrs = Number(rules.full_day_hours);
+    if (
+      rules.half_day_enabled &&
+      (!Number.isFinite(halfDayHrs) ||
+        !Number.isFinite(fullDayHrs) ||
+        halfDayHrs < 0.5 ||
+        fullDayHrs <= halfDayHrs)
+    ) {
+      setError(
+        'Half-Day hours must be at least 0.5 and Full-Day hours must be greater than Half-Day hours.'
+      );
+      return;
+    }
     try {
       await apiRequest('/api/admin/settings', {
         method: 'PUT',
@@ -168,6 +185,13 @@ export function ShiftsSettingsTab({
           emp_code_start: trimmedEmpStart,
           block_shared_device: rules.block_shared_device ? 1 : 0,
           require_device_approval: rules.require_device_approval ? 1 : 0,
+          half_day_enabled: rules.half_day_enabled ? 1 : 0,
+          ...(Number.isFinite(halfDayHrs) && halfDayHrs >= 0.5
+            ? { half_day_hours: halfDayHrs }
+            : {}),
+          ...(Number.isFinite(fullDayHrs) && fullDayHrs >= 1 && fullDayHrs > halfDayHrs
+            ? { full_day_hours: fullDayHrs }
+            : {}),
           ...(settings.sa_gps_control === 1
             ? {
                 gps_required: rules.gps_mode === 'all_off' ? 0 : 1,
@@ -530,6 +554,74 @@ export function ShiftsSettingsTab({
               </div>
             )}
           </div>
+        </div>
+
+        <div className="space-y-3 border-t border-slate-100 pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold text-slate-800">
+                Half-Day / Full-Day Attendance Rules
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Classify daily worked hours into Full Day (1.0), Half Day (0.5), and Short (0.0) in
+                Attendance Reports.
+              </p>
+            </div>
+            <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800">
+              <input
+                type="checkbox"
+                checked={rules.half_day_enabled}
+                onChange={(e) =>
+                  setRules({ ...rules, half_day_enabled: e.target.checked })
+                }
+              />
+              <span>Enable Half-Day / Full-Day Calculation</span>
+            </label>
+          </div>
+
+          {rules.half_day_enabled && (
+            <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Half-Day Minimum Hours (0.5 day)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    max="12"
+                    value={rules.half_day_hours}
+                    onChange={(e) =>
+                      setRules({ ...rules, half_day_hours: e.target.value })
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Full-Day Minimum Hours (1.0 day)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="1"
+                    max="24"
+                    value={rules.full_day_hours}
+                    onChange={(e) =>
+                      setRules({ ...rules, full_day_hours: e.target.value })
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-600">
+                Rule: &lt; {rules.half_day_hours || '4'}h = Short (0.0) &middot;{' '}
+                {rules.half_day_hours || '4'}h to &lt; {rules.full_day_hours || '8'}h = Half Day
+                (0.5) &middot; &ge; {rules.full_day_hours || '8'}h = Full Day (1.0).
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="border-t border-slate-100 pt-3">

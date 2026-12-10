@@ -2458,6 +2458,115 @@ describe('Multi-tenant SaaS Attendance API', () => {
     };
     expect(auditSearchJson.logs.length).toBeGreaterThan(0);
 
+    // 12q. Half-Day / Full-Day attendance classification rules & payable days calculation
+    const badHalfDayRes = await apiFetch('/api/admin/settings', adminAJar, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        match_threshold: 0.5,
+        min_gps_accuracy_m: 50,
+        liveness_required: 1,
+        selfie_retention_days: 90,
+        half_day_enabled: 1,
+        half_day_hours: 8,
+        full_day_hours: 6,
+      }),
+    });
+    expect(badHalfDayRes.status).toBe(400);
+
+    const enableHalfDayRes = await apiFetch('/api/admin/settings', adminAJar, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        match_threshold: 0.5,
+        min_gps_accuracy_m: 50,
+        liveness_required: 1,
+        selfie_retention_days: 90,
+        half_day_enabled: 1,
+        half_day_hours: 4,
+        full_day_hours: 8,
+      }),
+    });
+    expect(enableHalfDayRes.status).toBe(200);
+
+    // Add manual punches in 2025-05: 9h (Full), 5h (Half), and 2h (Short)
+    const manualPairs: Array<{ inIso: string; outIso: string }> = [
+      { inIso: '2025-05-05T03:30:00.000Z', outIso: '2025-05-05T12:30:00.000Z' }, // 9h
+      { inIso: '2025-05-06T03:30:00.000Z', outIso: '2025-05-06T08:30:00.000Z' }, // 5h
+      { inIso: '2025-05-07T03:30:00.000Z', outIso: '2025-05-07T05:30:00.000Z' }, // 2h
+    ];
+    for (const pair of manualPairs) {
+      expect(
+        (
+          await apiFetch('/api/admin/punches', adminAJar, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              employee_id: empWifiId,
+              type: 'in',
+              effective_time: pair.inIso,
+              location_id: wifiLocId,
+              reason: 'Test half/full day classification IN',
+            }),
+          })
+        ).status
+      ).toBe(201);
+      expect(
+        (
+          await apiFetch('/api/admin/punches', adminAJar, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              employee_id: empWifiId,
+              type: 'out',
+              effective_time: pair.outIso,
+              location_id: wifiLocId,
+              reason: 'Test half/full day classification OUT',
+            }),
+          })
+        ).status
+      ).toBe(201);
+    }
+
+    const halfReportRes = await apiFetch(
+      `/api/admin/reports?month=2025-05&employee_id=${empWifiId}`,
+      adminAJar
+    );
+    expect(halfReportRes.status).toBe(200);
+    const halfReportJson = (await halfReportRes.json()) as {
+      half_day_rules: { enabled: boolean; half_day_hours: number; full_day_hours: number };
+      summary: Array<{
+        full_days: number;
+        half_days: number;
+        short_days: number;
+        payable_days: number;
+      }>;
+      sessions: Array<{ day_type: string }>;
+    };
+    expect(halfReportJson.half_day_rules).toEqual({
+      enabled: true,
+      half_day_hours: 4,
+      full_day_hours: 8,
+    });
+    expect(halfReportJson.summary[0].full_days).toBe(1);
+    expect(halfReportJson.summary[0].half_days).toBe(1);
+    expect(halfReportJson.summary[0].short_days).toBe(1);
+    expect(halfReportJson.summary[0].payable_days).toBe(1.5);
+    expect(halfReportJson.sessions.map((s) => s.day_type)).toEqual([
+      'Full Day',
+      'Half Day',
+      'Short',
+    ]);
+
+    const halfCsvRes = await apiFetch(
+      `/api/admin/reports?month=2025-05&employee_id=${empWifiId}&format=csv`,
+      adminAJar
+    );
+    expect(halfCsvRes.status).toBe(200);
+    const halfCsvText = await halfCsvRes.text();
+    expect(halfCsvText).toContain('Day Type');
+    expect(halfCsvText).toContain('Half Day');
+
     // 12b. Superadmin cannot delete the last admin, can add 2nd admin and delete 1st, then cannot delete remaining last admin
     const adminsBeforeRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}/admins`, saJar);
     expect(adminsBeforeRes.status).toBe(200);

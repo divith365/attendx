@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  classifyDailyAttendance,
   computeNextEmpCode,
   DEFAULT_EMP_CODE_START,
   deriveDefaultPinFromPhone,
@@ -136,6 +137,9 @@ const settingsSchema = z.object({
   photo_required: z.number().int().min(0).max(1).optional().default(1),
   emp_gps_override: z.number().int().min(0).max(1).optional().default(0),
   emp_photo_override: z.number().int().min(0).max(1).optional().default(0),
+  half_day_enabled: z.number().int().min(0).max(1).optional().default(0),
+  half_day_hours: z.number().min(0.5).max(12).optional().default(4),
+  full_day_hours: z.number().min(1).max(24).optional().default(8),
 });
 
 const manualPunchSchema = z.object({
@@ -1850,7 +1854,22 @@ adminRoutes.put('/settings', async (c) => {
           ? d.emp_photo_override
           : oldSettings.emp_photo_override
         : 0,
+    half_day_enabled: pickNum('half_day_enabled', d.half_day_enabled),
+    half_day_hours: pickNum('half_day_hours', d.half_day_hours),
+    full_day_hours: pickNum('full_day_hours', d.full_day_hours),
   };
+
+  if (
+    (merged.half_day_enabled === 1 ||
+      rawBody.half_day_hours !== undefined ||
+      rawBody.full_day_hours !== undefined) &&
+    merged.full_day_hours <= merged.half_day_hours
+  ) {
+    return c.json(
+      { error: 'Full-Day minimum hours must be greater than Half-Day minimum hours' },
+      400
+    );
+  }
 
   await c.env.DB.prepare(
     `INSERT INTO settings (
@@ -1860,8 +1879,9 @@ adminRoutes.put('/settings', async (c) => {
        audit_sample_pct, rereg_avg_dist_limit, rereg_pending_count_limit,
        rereg_spread_max, rereg_spread_min, weekly_off_days, emp_code_start,
        block_shared_device, require_device_approval,
-       gps_required, photo_required, emp_gps_override, emp_photo_override, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       gps_required, photo_required, emp_gps_override, emp_photo_override,
+       half_day_enabled, half_day_hours, full_day_hours, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        match_threshold = excluded.match_threshold,
        min_gps_accuracy_m = excluded.min_gps_accuracy_m,
@@ -1887,6 +1907,9 @@ adminRoutes.put('/settings', async (c) => {
        photo_required = excluded.photo_required,
        emp_gps_override = excluded.emp_gps_override,
        emp_photo_override = excluded.emp_photo_override,
+       half_day_enabled = excluded.half_day_enabled,
+       half_day_hours = excluded.half_day_hours,
+       full_day_hours = excluded.full_day_hours,
        updated_at = excluded.updated_at`
   )
     .bind(
@@ -1915,6 +1938,9 @@ adminRoutes.put('/settings', async (c) => {
       merged.photo_required,
       merged.emp_gps_override,
       merged.emp_photo_override,
+      merged.half_day_enabled,
+      merged.half_day_hours,
+      merged.full_day_hours,
       now
     )
     .run();
@@ -2829,42 +2855,115 @@ adminRoutes.get('/reports', async (c) => {
     'asc'
   );
 
+  const empDayStats = new Map<
+    string,
+    Map<string, { durationMs: number; hasOpen: boolean; hasMissedOut: boolean; ymd: string }>
+  >();
+
   for (const s of pairedSessions) {
+    const entry = summaryMap.get(s.employeeId);
+    if (!entry) continue;
+    let empDays = empDayStats.get(s.employeeId);
+    if (!empDays) {
+      empDays = new Map();
+      empDayStats.set(s.employeeId, empDays);
+    }
+    const [dd, mm, yyyy] = s.dateStr.split('-');
+    const ymd = dd && mm && yyyy ? `${yyyy}-${mm}-${dd}` : todayStr;
+    const dayStat = empDays.get(s.dateStr) ?? {
+      durationMs: 0,
+      hasOpen: false,
+      hasMissedOut: false,
+      ymd,
+    };
     if (s.durationMs !== null) {
-      const entry = summaryMap.get(s.employeeId);
-      if (entry) {
-        entry.total_duration_ms += s.durationMs;
-        entry.completed_days.add(s.dateStr);
+      entry.total_duration_ms += s.durationMs;
+      entry.completed_days.add(s.dateStr);
+      dayStat.durationMs += s.durationMs;
+    } else {
+      dayStat.hasOpen = true;
+    }
+    if (s.flags.includes('missed_out')) {
+      dayStat.hasMissedOut = true;
+    }
+    empDays.set(s.dateStr, dayStat);
+  }
+
+  const halfDayEnabled = settings.half_day_enabled === 1;
+  const halfDayHours = settings.half_day_hours ?? 4;
+  const fullDayHours = settings.full_day_hours ?? 8;
+
+  const dayClassificationByEmpDate = new Map<string, string>();
+  const empDayCounts = new Map<
+    string,
+    { fullDays: number; halfDays: number; shortDays: number; payableDays: number }
+  >();
+
+  for (const [empId, empDays] of empDayStats.entries()) {
+    const counts = { fullDays: 0, halfDays: 0, shortDays: 0, payableDays: 0 };
+    for (const [dateStr, stat] of empDays.entries()) {
+      const classified = classifyDailyAttendance({
+        totalDurationMs: stat.durationMs,
+        hasOpenShift: stat.hasOpen,
+        isMissedOutOrPast: stat.hasMissedOut || stat.ymd < todayStr,
+        halfDayHours,
+        fullDayHours,
+      });
+      dayClassificationByEmpDate.set(`${empId}:${dateStr}`, classified.classification);
+      if (classified.classification === 'Full Day') {
+        counts.fullDays++;
+        counts.payableDays += 1;
+      } else if (classified.classification === 'Half Day') {
+        counts.halfDays++;
+        counts.payableDays += 0.5;
+      } else if (
+        classified.classification === 'Short' ||
+        classified.classification === 'Missed Out'
+      ) {
+        counts.shortDays++;
       }
     }
+    empDayCounts.set(empId, counts);
   }
 
   const periodWorkingDenom = elapsedWorkingDays > 0 ? elapsedWorkingDays : elapsedCalendarDays;
 
-  const summary = Array.from(summaryMap.values()).map((s) => ({
-    employee_id: s.employee_id,
-    emp_code: s.emp_code,
-    name: s.name,
-    present_days: s.present_days.size,
-    completed_days: s.completed_days.size,
-    in_count: s.in_count,
-    out_count: s.out_count,
-    total_duration_ms: s.total_duration_ms,
-    total_duration: s.total_duration_ms > 0 ? formatDurationMs(s.total_duration_ms) : '0h 00m',
-    avg_duration_worked:
-      s.completed_days.size > 0
-        ? formatDurationMs(Math.round(s.total_duration_ms / s.completed_days.size))
-        : '0h 00m',
-    avg_duration_period:
-      periodWorkingDenom > 0
-        ? formatDurationMs(Math.round(s.total_duration_ms / periodWorkingDenom))
-        : '0h 00m',
-    late_count: s.late_count,
-    missed_out_count: s.missed_out_count,
-    pending_count: s.pending_count,
-    rejected_count: s.rejected_count,
-    manual_count: s.manual_count,
-  }));
+  const summary = Array.from(summaryMap.values()).map((s) => {
+    const counts = empDayCounts.get(s.employee_id) ?? {
+      fullDays: 0,
+      halfDays: 0,
+      shortDays: 0,
+      payableDays: 0,
+    };
+    return {
+      employee_id: s.employee_id,
+      emp_code: s.emp_code,
+      name: s.name,
+      present_days: s.present_days.size,
+      completed_days: s.completed_days.size,
+      full_days: counts.fullDays,
+      half_days: counts.halfDays,
+      short_days: counts.shortDays,
+      payable_days: counts.payableDays,
+      in_count: s.in_count,
+      out_count: s.out_count,
+      total_duration_ms: s.total_duration_ms,
+      total_duration: s.total_duration_ms > 0 ? formatDurationMs(s.total_duration_ms) : '0h 00m',
+      avg_duration_worked:
+        s.completed_days.size > 0
+          ? formatDurationMs(Math.round(s.total_duration_ms / s.completed_days.size))
+          : '0h 00m',
+      avg_duration_period:
+        periodWorkingDenom > 0
+          ? formatDurationMs(Math.round(s.total_duration_ms / periodWorkingDenom))
+          : '0h 00m',
+      late_count: s.late_count,
+      missed_out_count: s.missed_out_count,
+      pending_count: s.pending_count,
+      rejected_count: s.rejected_count,
+      manual_count: s.manual_count,
+    };
+  });
 
   const formatNewDev = (p: (typeof filteredPunches)[number] | null) =>
     p ? (p.new_device === 1 ? 'Yes' : 'No') : '—';
@@ -2880,6 +2979,7 @@ adminRoutes.get('/reports', async (c) => {
       out_time: s.outTimeLabel,
       duration: s.durationLabel,
       duration_minutes: s.durationMs !== null ? Math.round(s.durationMs / 60_000) : null,
+      day_type: dayClassificationByEmpDate.get(`${s.employeeId}:${s.dateStr}`) ?? 'Short',
       status: s.outPunch && s.inPunch ? 'completed' : 'open',
       in_location: formatPunchLocationText(s.inPunch),
       out_location: formatPunchLocationText(s.outPunch),
@@ -2950,6 +3050,7 @@ adminRoutes.get('/reports', async (c) => {
         s.in_time,
         s.out_time,
         s.duration,
+        ...(halfDayEnabled ? [s.day_type] : []),
         s.status,
         s.in_location,
         s.out_location,
@@ -2969,6 +3070,7 @@ adminRoutes.get('/reports', async (c) => {
         ex.type === 'in' ? ex.time : '—',
         ex.type === 'out' ? ex.time : '—',
         '—',
+        ...(halfDayEnabled ? ['—'] : []),
         ex.status,
         ex.type === 'in' ? ex.location_name : '—',
         ex.type === 'out' ? ex.location_name : '—',
@@ -2991,6 +3093,7 @@ adminRoutes.get('/reports', async (c) => {
         'In Time',
         'Out Time',
         'Duration',
+        ...(halfDayEnabled ? ['Day Type'] : []),
         'Status',
         'In Location',
         'Out Location',
@@ -3031,6 +3134,11 @@ adminRoutes.get('/reports', async (c) => {
       elapsed_working_days: elapsedWorkingDays,
       total_calendar_days: totalCalendarDays,
       total_working_days: totalWorkingDays,
+    },
+    half_day_rules: {
+      enabled: halfDayEnabled,
+      half_day_hours: halfDayHours,
+      full_day_hours: fullDayHours,
     },
     timezone: session.timezone,
     summary,

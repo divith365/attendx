@@ -145,3 +145,49 @@ export function pairAttendanceSessions<T extends PairablePunch>(
 
   return { sessions, exceptions };
 }
+
+export type DayAttendanceClassification =
+  | 'Full Day'
+  | 'Half Day'
+  | 'Short'
+  | 'Open'
+  | 'Missed Out';
+
+export interface DailyAttendanceBreakdown {
+  classification: DayAttendanceClassification;
+  credit: number;
+  totalDurationMs: number;
+}
+
+/**
+ * Classifies a local calendar day's total worked duration using company-wide Half-Day & Full-Day hour thresholds.
+ */
+export function classifyDailyAttendance(params: {
+  totalDurationMs: number;
+  hasOpenShift: boolean;
+  isMissedOutOrPast: boolean;
+  halfDayHours: number;
+  fullDayHours: number;
+}): DailyAttendanceBreakdown {
+  const halfMs = params.halfDayHours * 3_600_000;
+  const fullMs = params.fullDayHours * 3_600_000;
+
+  if (params.totalDurationMs >= fullMs) {
+    return { classification: 'Full Day', credit: 1, totalDurationMs: params.totalDurationMs };
+  }
+  if (params.totalDurationMs >= halfMs) {
+    return { classification: 'Half Day', credit: 0.5, totalDurationMs: params.totalDurationMs };
+  }
+  if (params.totalDurationMs > 0) {
+    return { classification: 'Short', credit: 0, totalDurationMs: params.totalDurationMs };
+  }
+  if (params.hasOpenShift) {
+    return {
+      classification: params.isMissedOutOrPast ? 'Missed Out' : 'Open',
+      credit: 0,
+      totalDurationMs: 0,
+    };
+  }
+  return { classification: 'Short', credit: 0, totalDurationMs: 0 };
+}
+
