@@ -3,14 +3,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Download, FileSpreadsheet, FileText, RefreshCw, Smartphone, Trash2 } from 'lucide-react';
 import {
+  formatDateDDMMYYYY,
   formatDateTimeDDMMYYYY12Hr,
+  formatDurationMs,
   formatMonthLabel,
   getLocalParts,
   MONTH_ABBR,
   type AuditLog,
   type Employee,
 } from '@attendance/shared';
-import { apiRequest, getApiBase, resolveFileUrl } from '@/lib/api';
+import { ApiError, apiRequest, getApiBase, resolveFileUrl } from '@/lib/api';
+import { CompactSearchInput, matchesSearchQuery } from '@/components/CompactSearchInput';
+import { autoFitSheetColumns } from '@/lib/excel';
 import {
   addCompanyPdfHeader,
   addTrustWorkPdfFooter,
@@ -23,14 +27,29 @@ interface ReportRow {
   emp_code: string;
   name: string;
   present_days: number;
+  completed_days: number;
   in_count: number;
   out_count: number;
+  total_duration_ms: number;
   total_duration: string;
+  avg_duration_worked: string;
+  avg_duration_period: string;
   late_count: number;
   missed_out_count: number;
   pending_count: number;
   rejected_count: number;
   manual_count: number;
+}
+
+interface PeriodMeta {
+  start_date: string;
+  end_date: string;
+  effective_end_date: string;
+  is_partial_period: boolean;
+  elapsed_calendar_days: number;
+  elapsed_working_days: number;
+  total_calendar_days: number;
+  total_working_days: number;
 }
 
 interface ReportSessionRow {
@@ -123,6 +142,12 @@ function auditBadgeClass(action: string): string {
   return 'bg-slate-100 text-slate-700';
 }
 
+function formatYmdForUi(ymd: string, tz: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return ymd;
+  const [y, m, d] = ymd.split('-').map(Number);
+  return formatDateDDMMYYYY(new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).toISOString(), tz);
+}
+
 export function ReportsAuditTab({
   employees = [],
   timezone,
@@ -138,55 +163,130 @@ export function ReportsAuditTab({
   tenantGst?: string | null;
   tenantLogoUrl?: string | null;
 }) {
-  const [month, setMonth] = useState(() =>
-    getLocalParts(new Date().toISOString(), timezone).dateStr.slice(0, 7)
+  const [todayLocal] = useState(
+    () => getLocalParts(new Date().toISOString(), timezone).dateStr
   );
+  const [rangeMode, setRangeMode] = useState<'month' | 'custom'>('month');
+  const [month, setMonth] = useState(() => todayLocal.slice(0, 7));
+  const [fromDate, setFromDate] = useState(() => `${todayLocal.slice(0, 7)}-01`);
+  const [toDate, setToDate] = useState(() => todayLocal);
+
+  const [reportEmpFilter, setReportEmpFilter] = useState<string>('all');
+  const [reportSearch, setReportSearch] = useState('');
+  const [reportPeriodLabel, setReportPeriodLabel] = useState(() => formatMonthLabel(month));
+  const [periodMeta, setPeriodMeta] = useState<PeriodMeta | null>(null);
+  const [reportError, setReportError] = useState<string | null>(null);
+
   const [summary, setSummary] = useState<ReportRow[]>([]);
   const [sessions, setSessions] = useState<ReportSessionRow[]>([]);
   const [exceptions, setExceptions] = useState<ReportExceptionRow[]>([]);
   const [sharedDevices, setSharedDevices] = useState<SharedDeviceRow[]>([]);
+
   const [auditLogs, setAuditLogs] = useState<TenantAuditRow[]>([]);
   const [auditEmpFilter, setAuditEmpFilter] = useState<string>('all');
   const [auditCategoryFilter, setAuditCategoryFilter] = useState<string>('all');
+  const [auditSearch, setAuditSearch] = useState('');
+  const [debouncedAuditSearch, setDebouncedAuditSearch] = useState('');
   const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
   const [clearingAudit, setClearingAudit] = useState(false);
 
   const [yearStr, monthNumStr] = month.split('-');
   const currentYear = Number(yearStr) || new Date().getFullYear();
   const years = Array.from({ length: 7 }, (_, i) => currentYear - 3 + i);
-  const periodLabel = formatMonthLabel(month);
+  const periodLabel =
+    rangeMode === 'custom'
+      ? reportPeriodLabel || `${fromDate} to ${toDate}`
+      : reportPeriodLabel || formatMonthLabel(month);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedAuditSearch(auditSearch.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [auditSearch]);
 
   const loadReports = useCallback(async () => {
-    const repRes = await apiRequest<{
-      summary: ReportRow[];
-      sessions: ReportSessionRow[];
-      exceptions: ReportExceptionRow[];
-      shared_devices: SharedDeviceRow[];
-    }>(`/api/admin/reports?month=${encodeURIComponent(month)}`);
-    setSummary(repRes.summary);
-    setSessions(repRes.sessions || []);
-    setExceptions(repRes.exceptions || []);
-    setSharedDevices(repRes.shared_devices);
-  }, [month]);
+    if (rangeMode === 'custom' && (!fromDate || !toDate || fromDate > toDate)) {
+      setReportError('Select a valid custom date range (From Date must be on or before To Date).');
+      return;
+    }
+    setReportError(null);
+    const params = new URLSearchParams();
+    if (rangeMode === 'custom') {
+      params.set('from', fromDate);
+      params.set('to', toDate);
+    } else {
+      params.set('month', month);
+    }
+    try {
+      const repRes = await apiRequest<{
+        period_label: string;
+        period_meta?: PeriodMeta;
+        summary: ReportRow[];
+        sessions: ReportSessionRow[];
+        exceptions: ReportExceptionRow[];
+        shared_devices: SharedDeviceRow[];
+      }>(`/api/admin/reports?${params.toString()}`);
+      setReportPeriodLabel(repRes.period_label);
+      setPeriodMeta(repRes.period_meta ?? null);
+      setSummary(repRes.summary);
+      setSessions(repRes.sessions || []);
+      setExceptions(repRes.exceptions || []);
+      setSharedDevices(repRes.shared_devices);
+    } catch (err) {
+      setReportError(err instanceof ApiError ? err.message : 'Failed to load attendance report');
+    }
+  }, [rangeMode, month, fromDate, toDate]);
 
   const loadAuditLogs = useCallback(async () => {
     const params = new URLSearchParams();
     if (auditEmpFilter !== 'all') params.set('employee_id', auditEmpFilter);
     if (auditCategoryFilter !== 'all') params.set('category', auditCategoryFilter);
+    if (debouncedAuditSearch) params.set('q', debouncedAuditSearch);
     const qs = params.toString();
     const audRes = await apiRequest<{ logs: TenantAuditRow[] }>(
       `/api/admin/audit${qs ? `?${qs}` : ''}`
     );
     setAuditLogs(audRes.logs);
-  }, [auditEmpFilter, auditCategoryFilter]);
+  }, [auditEmpFilter, auditCategoryFilter, debouncedAuditSearch]);
 
   useEffect(() => {
-    loadReports().catch(() => {});
+    void loadReports();
   }, [loadReports]);
 
   useEffect(() => {
     loadAuditLogs().catch(() => {});
   }, [loadAuditLogs]);
+
+  const filteredSummary = summary.filter((r) => {
+    if (reportEmpFilter !== 'all' && r.employee_id !== reportEmpFilter) return false;
+    return matchesSearchQuery(reportSearch, [r.name, r.emp_code]);
+  });
+  const matchedEmpCodes = new Set(filteredSummary.map((r) => r.emp_code));
+  const filteredSessions = sessions.filter((s) => matchedEmpCodes.has(s.emp_code));
+  const filteredExceptions = exceptions.filter((ex) => matchedEmpCodes.has(ex.emp_code));
+
+  const totalFilteredMs = filteredSummary.reduce((sum, r) => sum + (r.total_duration_ms || 0), 0);
+  const totalCompletedDays = filteredSummary.reduce((sum, r) => sum + (r.completed_days || 0), 0);
+  const workingDaysInDuration = periodMeta
+    ? periodMeta.elapsed_working_days > 0
+      ? periodMeta.elapsed_working_days
+      : periodMeta.elapsed_calendar_days
+    : 0;
+  const teamAvgWorkedDay =
+    totalCompletedDays > 0
+      ? formatDurationMs(Math.round(totalFilteredMs / totalCompletedDays))
+      : '0h 00m';
+  const teamAvgPeriodDay =
+    filteredSummary.length > 0 && workingDaysInDuration > 0
+      ? formatDurationMs(Math.round(totalFilteredMs / (filteredSummary.length * workingDaysInDuration)))
+      : '0h 00m';
+
+  const hasEmployeeFilter = reportEmpFilter !== 'all' || Boolean(reportSearch.trim());
+  const exportEmpPrefix =
+    hasEmployeeFilter && filteredSummary.length === 1 ? `${filteredSummary[0].emp_code}-` : '';
+  const filePeriodSlug =
+    rangeMode === 'custom' ? `${fromDate}_to_${toDate}` : formatMonthLabel(month);
 
   const handleClearAudit = async () => {
     if (
@@ -211,12 +311,14 @@ export function ReportsAuditTab({
       const XLSX = await import('xlsx');
       const wb = XLSX.utils.book_new();
 
-      const summarySheetData = summary.map((r) => ({
+      const summarySheetData = filteredSummary.map((r) => ({
         'Emp Code': r.emp_code,
         'Employee Name': r.name,
         Period: periodLabel,
         'Present Days': r.present_days,
         'Total Duration': r.total_duration,
+        'Avg / Worked Day': r.avg_duration_worked,
+        'Avg / Working Day': r.avg_duration_period,
         'In Count': r.in_count,
         'Out Count': r.out_count,
         Late: r.late_count,
@@ -230,9 +332,10 @@ export function ReportsAuditTab({
           ? summarySheetData
           : [{ Info: `No summary records for ${periodLabel}` }]
       );
+      autoFitSheetColumns(wsSummary);
       XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
 
-      const sessionSheetData = sessions.map((s) => ({
+      const sessionSheetData = filteredSessions.map((s) => ({
         'Emp Code': s.emp_code,
         'Employee Name': s.employee_name,
         Date: s.date,
@@ -256,9 +359,10 @@ export function ReportsAuditTab({
           ? sessionSheetData
           : [{ Info: `No punch sessions recorded for ${periodLabel}` }]
       );
+      autoFitSheetColumns(wsSessions);
       XLSX.utils.book_append_sheet(wb, wsSessions, 'Punch Sessions');
 
-      const exceptionSheetData = exceptions.map((ex) => ({
+      const exceptionSheetData = filteredExceptions.map((ex) => ({
         'Emp Code': ex.emp_code,
         'Employee Name': ex.employee_name,
         Date: ex.date,
@@ -278,9 +382,10 @@ export function ReportsAuditTab({
           ? exceptionSheetData
           : [{ Info: `No pending or rejected punches for ${periodLabel}` }]
       );
+      autoFitSheetColumns(wsExceptions);
       XLSX.utils.book_append_sheet(wb, wsExceptions, 'Rejected & Pending');
 
-      XLSX.writeFile(wb, `attendance-${periodLabel}.xlsx`);
+      XLSX.writeFile(wb, `attendance-${exportEmpPrefix}${filePeriodSlug}.xlsx`);
     } finally {
       setExporting(null);
     }
@@ -298,10 +403,17 @@ export function ReportsAuditTab({
         loadTrustWorkLogoDataUrl(),
         loadTenantLogoForPdf(tenantLogoUrl ? resolveFileUrl(tenantLogoUrl) : null),
       ]);
+      const filterTitleSuffix =
+        hasEmployeeFilter && filteredSummary.length === 1
+          ? ` — ${filteredSummary[0].name} (${filteredSummary[0].emp_code})`
+          : '';
+      const durationInfo = periodMeta
+        ? ` | Till ${formatYmdForUi(periodMeta.effective_end_date, timezone)} (${workingDaysInDuration} working / ${periodMeta.elapsed_calendar_days} days)`
+        : '';
       const startY = addCompanyPdfHeader(doc, {
         companyName: tenantName,
-        reportTitle: `Attendance Report (${periodLabel})`,
-        metaLine: `Timezone: ${timezone} | Generated: ${formatDateTimeDDMMYYYY12Hr(
+        reportTitle: `Attendance Report (${periodLabel})${filterTitleSuffix}`,
+        metaLine: `Timezone: ${timezone}${durationInfo} | Generated: ${formatDateTimeDDMMYYYY12Hr(
           new Date().toISOString(),
           timezone
         )}`,
@@ -317,7 +429,9 @@ export function ReportsAuditTab({
           'Code',
           'Employee',
           'Days',
-          'Total Duration',
+          'Total',
+          'Avg / Work',
+          'Avg / Day',
           'In / Out',
           'Late',
           'Missed Out',
@@ -325,11 +439,13 @@ export function ReportsAuditTab({
           'Rejected',
           'Manual',
         ]],
-        body: summary.map((r) => [
+        body: filteredSummary.map((r) => [
           r.emp_code,
           r.name,
           String(r.present_days),
           r.total_duration,
+          r.avg_duration_worked,
+          r.avg_duration_period,
           `${r.in_count} / ${r.out_count}`,
           String(r.late_count),
           String(r.missed_out_count),
@@ -337,14 +453,14 @@ export function ReportsAuditTab({
           String(r.rejected_count),
           String(r.manual_count),
         ]),
-        styles: { fontSize: 8 },
+        styles: { fontSize: 7.5 },
         headStyles: { fillColor: [37, 99, 235] },
       });
 
       const getFinalY = () =>
         (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 140;
 
-      if (sessions.length > 0) {
+      if (filteredSessions.length > 0) {
         const y = getFinalY();
         doc.setFontSize(11);
         doc.text(`Punch Sessions (${periodLabel})`, 40, y + 24);
@@ -364,7 +480,7 @@ export function ReportsAuditTab({
             'New Dev',
             'Flags',
           ]],
-          body: sessions.map((s) => [
+          body: filteredSessions.map((s) => [
             s.emp_code,
             s.employee_name,
             s.date,
@@ -384,7 +500,7 @@ export function ReportsAuditTab({
         });
       }
 
-      if (exceptions.length > 0) {
+      if (filteredExceptions.length > 0) {
         const y = getFinalY();
         doc.setFontSize(11);
         doc.text(`Rejected & Pending Punches (${periodLabel})`, 40, y + 24);
@@ -404,7 +520,7 @@ export function ReportsAuditTab({
             'New Dev',
             'Reason / Flags',
           ]],
-          body: exceptions.map((ex) => [
+          body: filteredExceptions.map((ex) => [
             ex.emp_code,
             ex.employee_name,
             ex.date,
@@ -423,85 +539,202 @@ export function ReportsAuditTab({
       }
 
       addTrustWorkPdfFooter(doc, logoDataUrl, tenantName);
-      doc.save(`attendance-${periodLabel}.pdf`);
+      doc.save(`attendance-${exportEmpPrefix}${filePeriodSlug}.pdf`);
     } finally {
       setExporting(null);
     }
   };
 
-  const exportCsvUrl = `${getApiBase()}/api/admin/reports?month=${encodeURIComponent(
-    month
-  )}&format=csv`;
+  const csvParams = new URLSearchParams();
+  if (rangeMode === 'custom') {
+    csvParams.set('from', fromDate);
+    csvParams.set('to', toDate);
+  } else {
+    csvParams.set('month', month);
+  }
+  if (reportEmpFilter !== 'all') csvParams.set('employee_id', reportEmpFilter);
+  if (reportSearch.trim()) csvParams.set('q', reportSearch.trim());
+  csvParams.set('format', 'csv');
+  const exportCsvUrl = `${getApiBase()}/api/admin/reports?${csvParams.toString()}`;
 
   return (
     <div className="space-y-6">
       <section className="rounded-2xl bg-white p-5 shadow-sm">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <h3 className="text-sm font-bold text-slate-900">
-              Monthly Attendance Report &middot;{' '}
+              Attendance Report &middot;{' '}
               <span className="rounded-lg bg-blue-50 px-2 py-0.5 font-mono text-xs text-blue-700">
                 {periodLabel}
               </span>
             </h3>
-            <div className="flex items-center gap-1.5">
-              <select
-                aria-label="Month"
-                value={monthNumStr}
-                onChange={(e) => setMonth(`${yearStr}-${e.target.value}`)}
-                className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+
+            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setRangeMode('month')}
+                className={`rounded-lg px-2.5 py-1 transition ${
+                  rangeMode === 'month'
+                    ? 'bg-white text-blue-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                {MONTH_ABBR.map((abbr, idx) => {
-                  const val = String(idx + 1).padStart(2, '0');
-                  return (
-                    <option key={abbr} value={val}>
-                      {abbr}
-                    </option>
-                  );
-                })}
-              </select>
-              <select
-                aria-label="Year"
-                value={yearStr}
-                onChange={(e) => setMonth(`${e.target.value}-${monthNumStr}`)}
-                className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+                Monthly
+              </button>
+              <button
+                type="button"
+                onClick={() => setRangeMode('custom')}
+                className={`rounded-lg px-2.5 py-1 transition ${
+                  rangeMode === 'custom'
+                    ? 'bg-white text-blue-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                {years.map((y) => (
-                  <option key={y} value={String(y)}>
-                    {y}
-                  </option>
-                ))}
-              </select>
+                Custom Range
+              </button>
             </div>
+
+            {rangeMode === 'month' ? (
+              <div className="flex items-center gap-1.5">
+                <select
+                  aria-label="Month"
+                  value={monthNumStr}
+                  onChange={(e) => setMonth(`${yearStr}-${e.target.value}`)}
+                  className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+                >
+                  {MONTH_ABBR.map((abbr, idx) => {
+                    const val = String(idx + 1).padStart(2, '0');
+                    return (
+                      <option key={abbr} value={val}>
+                        {abbr}
+                      </option>
+                    );
+                  })}
+                </select>
+                <select
+                  aria-label="Year"
+                  value={yearStr}
+                  onChange={(e) => setMonth(`${e.target.value}-${monthNumStr}`)}
+                  className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+                >
+                  {years.map((y) => (
+                    <option key={y} value={String(y)}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <input
+                  type="date"
+                  aria-label="From date"
+                  value={fromDate}
+                  max={todayLocal}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+                />
+                <span className="text-slate-400">to</span>
+                <input
+                  type="date"
+                  aria-label="To date"
+                  value={toDate}
+                  min={fromDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <CompactSearchInput
+              value={reportSearch}
+              onChange={setReportSearch}
+              placeholder="Search name / code..."
+              ariaLabel="Search attendance report employees"
+            />
+            <select
+              aria-label="Filter report by employee"
+              value={reportEmpFilter}
+              onChange={(e) => setReportEmpFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
+            >
+              <option value="all">All Employees</option>
+              {employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.name} ({emp.emp_code})
+                </option>
+              ))}
+            </select>
             <button
               type="button"
-              disabled={exporting !== null}
+              disabled={exporting !== null || Boolean(reportError)}
               onClick={handleExportExcel}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
             >
               <FileSpreadsheet className="h-4 w-4" />
               {exporting === 'excel' ? 'Exporting...' : 'Export Excel'}
             </button>
             <button
               type="button"
-              disabled={exporting !== null}
+              disabled={exporting !== null || Boolean(reportError)}
               onClick={handleExportPdf}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
             >
               <FileText className="h-4 w-4" />
               {exporting === 'pdf' ? 'Exporting...' : 'Export PDF'}
             </button>
             <a
               href={exportCsvUrl}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <Download className="h-4 w-4" /> CSV
             </a>
           </div>
         </div>
+
+        {reportError && (
+          <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {reportError}
+          </div>
+        )}
+
+        {periodMeta && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2 text-xs text-slate-600">
+            <div>
+              <span className="font-semibold text-slate-800">Duration:</span>{' '}
+              {formatYmdForUi(periodMeta.start_date, timezone)} –{' '}
+              {formatYmdForUi(periodMeta.effective_end_date, timezone)}
+              {periodMeta.is_partial_period && (
+                <span className="ml-1.5 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
+                  Till Today
+                </span>
+              )}{' '}
+              <span className="text-slate-500">
+                ({workingDaysInDuration} working days / {periodMeta.elapsed_calendar_days} days
+                elapsed)
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <span>
+                Employees: <strong className="text-slate-900">{filteredSummary.length}</strong>
+              </span>
+              <span>
+                Total Worked:{' '}
+                <strong className="text-slate-900">
+                  {totalFilteredMs > 0 ? formatDurationMs(totalFilteredMs) : '0h 00m'}
+                </strong>
+              </span>
+              <span>
+                Avg / Worked Day: <strong className="text-blue-700">{teamAvgWorkedDay}</strong>
+              </span>
+              <span>
+                Avg / Working Day: <strong className="text-emerald-700">{teamAvgPeriodDay}</strong>
+              </span>
+            </div>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -510,6 +743,15 @@ export function ReportsAuditTab({
                 <th className="px-3 py-2.5">Employee</th>
                 <th className="px-3 py-2.5">Present Days</th>
                 <th className="px-3 py-2.5">Total Duration</th>
+                <th className="px-3 py-2.5" title="Total duration divided by days worked">
+                  Avg / Worked Day
+                </th>
+                <th
+                  className="px-3 py-2.5"
+                  title="Total duration divided by working days elapsed in the selected duration"
+                >
+                  Avg / Working Day
+                </th>
                 <th className="px-3 py-2.5">In / Out</th>
                 <th className="px-3 py-2.5">Late</th>
                 <th className="px-3 py-2.5">Missed Out</th>
@@ -519,7 +761,7 @@ export function ReportsAuditTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {summary.map((r) => (
+              {filteredSummary.map((r) => (
                 <tr key={r.employee_id}>
                   <td className="px-3 py-2.5 font-semibold">
                     {r.name}{' '}
@@ -529,6 +771,12 @@ export function ReportsAuditTab({
                   </td>
                   <td className="px-3 py-2.5 font-bold">{r.present_days}</td>
                   <td className="px-3 py-2.5 font-semibold text-slate-800">{r.total_duration}</td>
+                  <td className="px-3 py-2.5 font-semibold text-blue-700">
+                    {r.avg_duration_worked}
+                  </td>
+                  <td className="px-3 py-2.5 font-semibold text-emerald-700">
+                    {r.avg_duration_period}
+                  </td>
                   <td className="px-3 py-2.5">
                     {r.in_count} / {r.out_count}
                   </td>
@@ -539,10 +787,10 @@ export function ReportsAuditTab({
                   <td className="px-3 py-2.5 text-blue-700">{r.manual_count}</td>
                 </tr>
               ))}
-              {summary.length === 0 && (
+              {filteredSummary.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="px-3 py-6 text-center text-slate-500">
-                    No attendance records for {periodLabel}.
+                  <td colSpan={11} className="px-3 py-6 text-center text-slate-500">
+                    No attendance records match for {periodLabel}.
                   </td>
                 </tr>
               )}
@@ -588,6 +836,12 @@ export function ReportsAuditTab({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <CompactSearchInput
+              value={auditSearch}
+              onChange={setAuditSearch}
+              placeholder="Search audit log..."
+              ariaLabel="Search audit logs"
+            />
             <select
               aria-label="Filter audit logs by employee"
               value={auditEmpFilter}

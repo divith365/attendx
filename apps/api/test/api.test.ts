@@ -2416,6 +2416,48 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(okWifiJson.punch.lng).toBeNull();
     expect(okWifiJson.punch.flags).toContain('wifi_ip');
 
+    // 12p. Reports custom range, per-employee search/export, average hours, and Audit search
+    const invalidRangeRes = await apiFetch(
+      '/api/admin/reports?from=2026-12-10&to=2026-12-01',
+      adminAJar
+    );
+    expect(invalidRangeRes.status).toBe(400);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const empReportRes = await apiFetch(
+      `/api/admin/reports?from=${todayStr.slice(0, 7)}-01&to=${todayStr}&employee_id=${empWifiId}`,
+      adminAJar
+    );
+    expect(empReportRes.status).toBe(200);
+    const empReportJson = (await empReportRes.json()) as {
+      period_meta: { elapsed_calendar_days: number; elapsed_working_days: number };
+      summary: Array<{
+        employee_id: string;
+        emp_code: string;
+        avg_duration_worked: string;
+        avg_duration_period: string;
+      }>;
+    };
+    expect(empReportJson.summary).toHaveLength(1);
+    expect(empReportJson.summary[0].emp_code).toBe('WIFI01');
+    expect(typeof empReportJson.summary[0].avg_duration_worked).toBe('string');
+    expect(typeof empReportJson.summary[0].avg_duration_period).toBe('string');
+    expect(empReportJson.period_meta.elapsed_calendar_days).toBeGreaterThanOrEqual(1);
+
+    const empCsvRes = await apiFetch(
+      `/api/admin/reports?from=${todayStr.slice(0, 7)}-01&to=${todayStr}&q=WIFI01&format=csv`,
+      adminAJar
+    );
+    expect(empCsvRes.status).toBe(200);
+    expect(empCsvRes.headers.get('content-disposition')).toContain('WIFI01-');
+
+    const auditSearchRes = await apiFetch('/api/admin/audit?q=wifi', adminAJar);
+    expect(auditSearchRes.status).toBe(200);
+    const auditSearchJson = (await auditSearchRes.json()) as {
+      logs: Array<{ id: string; reason: string | null }>;
+    };
+    expect(auditSearchJson.logs.length).toBeGreaterThan(0);
+
     // 12b. Superadmin cannot delete the last admin, can add 2nd admin and delete 1st, then cannot delete remaining last admin
     const adminsBeforeRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}/admins`, saJar);
     expect(adminsBeforeRes.status).toBe(200);

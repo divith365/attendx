@@ -391,10 +391,6 @@ export function ShiftsSettingsTab({
               <option value="full">Full Liveness (Blink / Head Turn)</option>
               <option value="fast">Fast Punch (Skip Liveness &mdash; Faster IN/OUT)</option>
             </select>
-            <p className="mt-1 text-[11px] text-slate-500">
-              Fast Punch skips the blink/head-turn check for quickest clock-in/out while keeping
-              GPS, selfie &amp; face match active.
-            </p>
           </div>
         </div>
 

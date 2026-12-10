@@ -61,6 +61,7 @@ import {
   downloadEmployeeImportTemplate,
 } from '@/components/admin/BulkEmployeeImportModal';
 import { getQualityBadge, REGISTRATION_POSE_STEPS } from '@/lib/face-quality-ui';
+import { autoFitSheetColumns } from '@/lib/excel';
 import {
   addCompanyPdfHeader,
   addTrustWorkPdfFooter,
@@ -1102,6 +1103,7 @@ export function EmployeesTab({
 
       const wb = XLSX.utils.book_new();
       const ws = XLSX.utils.aoa_to_sheet(sheetData);
+      autoFitSheetColumns(ws);
       XLSX.utils.book_append_sheet(wb, ws, 'Employees');
       XLSX.writeFile(wb, `employees-${onboardingFilter}.xlsx`);
     } finally {

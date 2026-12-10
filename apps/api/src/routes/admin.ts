@@ -2536,6 +2536,7 @@ adminRoutes.get('/audit', async (c) => {
   const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') || 150)));
   const employeeId = (c.req.query('employee_id') || '').trim();
   const category = (c.req.query('category') || 'all').trim();
+  const searchQuery = (c.req.query('q') || '').trim().toLowerCase();
 
   const placeholders = PLATFORM_SECURITY_ACTIONS.map(() => '?').join(', ');
   const where: string[] = [`a.tenant_id = ?`, `a.action NOT IN (${placeholders})`];
@@ -2558,6 +2559,14 @@ adminRoutes.get('/audit', async (c) => {
     );
   } else if (category === 'admin') {
     where.push(`a.actor_type IN ('admin', 'superadmin')`);
+  }
+
+  if (searchQuery) {
+    const like = `%${searchQuery}%`;
+    where.push(
+      `(LOWER(COALESCE(e.name, '')) LIKE ? OR LOWER(COALESCE(e.emp_code, '')) LIKE ? OR LOWER(COALESCE(sa.name, adm.name, emp.name, '')) LIKE ? OR LOWER(COALESCE(a.action, '')) LIKE ? OR LOWER(COALESCE(a.reason, '')) LIKE ?)`
+    );
+    params.push(like, like, like, like, like);
   }
 
   const rows = await c.env.DB.prepare(
@@ -2599,14 +2608,98 @@ adminRoutes.delete('/audit', async (c) => {
 
 // ==================== REPORTS ====================
 
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseYmdUtc(ymd: string): Date {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d));
+}
+
+function formatYmdUtc(dt: Date): string {
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function formatYmdShortLabel(ymd: string): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const abbr = MONTH_ABBR[(m || 1) - 1] || 'Jan';
+  return `${String(d).padStart(2, '0')} ${abbr} ${y}`;
+}
+
+function countPeriodDays(
+  startDate: string,
+  endDate: string,
+  weeklyOffDays: string
+): { calendarDays: number; workingDays: number } {
+  if (endDate < startDate) return { calendarDays: 0, workingDays: 0 };
+  const cur = parseYmdUtc(startDate);
+  const endMs = parseYmdUtc(endDate).getTime();
+  let calendarDays = 0;
+  let workingDays = 0;
+  while (cur.getTime() <= endMs) {
+    const dStr = formatYmdUtc(cur);
+    calendarDays++;
+    if (!isWeeklyOffDate(dStr, weeklyOffDays)) {
+      workingDays++;
+    }
+    cur.setUTCDate(cur.getUTCDate() + 1);
+  }
+  return { calendarDays, workingDays };
+}
+
 adminRoutes.get('/reports', async (c) => {
   const session = c.get('session');
   const tenantId = session.tenant_id!;
-  const month = c.req.query('month'); // YYYY-MM
-  const date = c.req.query('date'); // YYYY-MM-DD
+  const month = (c.req.query('month') || '').trim(); // YYYY-MM
+  const date = (c.req.query('date') || '').trim(); // YYYY-MM-DD
+  const fromDate = (c.req.query('from') || '').trim(); // YYYY-MM-DD
+  const toDate = (c.req.query('to') || '').trim(); // YYYY-MM-DD
+  const employeeId = (c.req.query('employee_id') || '').trim();
+  const searchQuery = (c.req.query('q') || '').trim().toLowerCase();
   const format = c.req.query('format'); // 'csv' or json
 
-  const [employeesRes, punchesRes, sharedDevicesRes] = await Promise.all([
+  const todayStr = getLocalParts(new Date().toISOString(), session.timezone).dateStr;
+  let startDateStr: string;
+  let endDateStr: string;
+  let targetMonth = /^\d{4}-\d{2}$/.test(month) ? month : todayStr.slice(0, 7);
+  let periodLabel: string;
+  let filePeriodSlug: string;
+
+  if (fromDate || toDate) {
+    if (!YMD_RE.test(fromDate) || !YMD_RE.test(toDate) || fromDate > toDate) {
+      return c.json({ error: 'Invalid date range (use YYYY-MM-DD with from <= to)' }, 400);
+    }
+    const diffDays =
+      Math.round(
+        (parseYmdUtc(toDate).getTime() - parseYmdUtc(fromDate).getTime()) / 86_400_000
+      ) + 1;
+    if (diffDays > 366) {
+      return c.json({ error: 'Custom date range cannot exceed 366 days' }, 400);
+    }
+    startDateStr = fromDate;
+    endDateStr = toDate;
+    periodLabel = `${formatYmdShortLabel(fromDate)} – ${formatYmdShortLabel(toDate)}`;
+    filePeriodSlug = `${fromDate}_to_${toDate}`;
+  } else if (date) {
+    if (!YMD_RE.test(date)) {
+      return c.json({ error: 'Invalid date (use YYYY-MM-DD)' }, 400);
+    }
+    startDateStr = date;
+    endDateStr = date;
+    periodLabel = formatYmdShortLabel(date);
+    filePeriodSlug = date;
+  } else {
+    const [ty, tm] = targetMonth.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
+    startDateStr = `${targetMonth}-01`;
+    endDateStr = `${targetMonth}-${String(lastDay).padStart(2, '0')}`;
+    periodLabel = formatMonthLabel(targetMonth);
+    filePeriodSlug = periodLabel;
+  }
+
+  const [employeesRes, punchesRes, sharedDevicesRes, settings] = await Promise.all([
     c.env.DB.prepare(
       'SELECT id, emp_code, name, phone, active FROM employees WHERE tenant_id = ? ORDER BY emp_code ASC'
     )
@@ -2633,15 +2726,39 @@ adminRoutes.get('/reports', async (c) => {
     )
       .bind(tenantId)
       .all<{ device_id: string; employee_count: number; employees: string }>(),
+    getTenantSettings(c.env.DB, tenantId),
   ]);
 
-  const targetMonth =
-    month || getLocalParts(new Date().toISOString(), session.timezone).dateStr.slice(0, 7);
+  const effectiveEndDateStr = endDateStr > todayStr ? todayStr : endDateStr;
+  const isPartialPeriod = effectiveEndDateStr < endDateStr;
+  const { calendarDays: elapsedCalendarDays, workingDays: elapsedWorkingDays } = countPeriodDays(
+    startDateStr,
+    effectiveEndDateStr,
+    settings.weekly_off_days
+  );
+  const { calendarDays: totalCalendarDays, workingDays: totalWorkingDays } = countPeriodDays(
+    startDateStr,
+    endDateStr,
+    settings.weekly_off_days
+  );
+
+  const matchedEmployees = employeesRes.results.filter((emp) => {
+    if (employeeId && employeeId !== 'all' && emp.id !== employeeId) return false;
+    if (
+      searchQuery &&
+      !emp.name.toLowerCase().includes(searchQuery) &&
+      !emp.emp_code.toLowerCase().includes(searchQuery)
+    ) {
+      return false;
+    }
+    return true;
+  });
+  const matchedEmpIds = new Set(matchedEmployees.map((e) => e.id));
 
   const filteredPunches = punchesRes.results.filter((p) => {
+    if (!matchedEmpIds.has(p.employee_id)) return false;
     const localDate = getLocalParts(p.effective_time, session.timezone).dateStr;
-    if (date) return localDate === date;
-    return localDate.startsWith(targetMonth);
+    return localDate >= startDateStr && localDate <= endDateStr;
   });
 
   const summaryMap = new Map<
@@ -2651,6 +2768,7 @@ adminRoutes.get('/reports', async (c) => {
       emp_code: string;
       name: string;
       present_days: Set<string>;
+      completed_days: Set<string>;
       in_count: number;
       out_count: number;
       late_count: number;
@@ -2662,12 +2780,13 @@ adminRoutes.get('/reports', async (c) => {
     }
   >();
 
-  for (const emp of employeesRes.results) {
+  for (const emp of matchedEmployees) {
     summaryMap.set(emp.id, {
       employee_id: emp.id,
       emp_code: emp.emp_code,
       name: emp.name,
       present_days: new Set<string>(),
+      completed_days: new Set<string>(),
       in_count: 0,
       out_count: 0,
       late_count: 0,
@@ -2703,7 +2822,7 @@ adminRoutes.get('/reports', async (c) => {
     if (flags.includes('manual') || p.source === 'admin') entry.manual_count++;
   }
 
-  const empMap = new Map(employeesRes.results.map((e) => [e.id, e]));
+  const empMap = new Map(matchedEmployees.map((e) => [e.id, e]));
   const { sessions: pairedSessions, exceptions: rawExceptions } = pairAttendanceSessions(
     filteredPunches,
     session.timezone,
@@ -2713,18 +2832,33 @@ adminRoutes.get('/reports', async (c) => {
   for (const s of pairedSessions) {
     if (s.durationMs !== null) {
       const entry = summaryMap.get(s.employeeId);
-      if (entry) entry.total_duration_ms += s.durationMs;
+      if (entry) {
+        entry.total_duration_ms += s.durationMs;
+        entry.completed_days.add(s.dateStr);
+      }
     }
   }
+
+  const periodWorkingDenom = elapsedWorkingDays > 0 ? elapsedWorkingDays : elapsedCalendarDays;
 
   const summary = Array.from(summaryMap.values()).map((s) => ({
     employee_id: s.employee_id,
     emp_code: s.emp_code,
     name: s.name,
     present_days: s.present_days.size,
+    completed_days: s.completed_days.size,
     in_count: s.in_count,
     out_count: s.out_count,
+    total_duration_ms: s.total_duration_ms,
     total_duration: s.total_duration_ms > 0 ? formatDurationMs(s.total_duration_ms) : '0h 00m',
+    avg_duration_worked:
+      s.completed_days.size > 0
+        ? formatDurationMs(Math.round(s.total_duration_ms / s.completed_days.size))
+        : '0h 00m',
+    avg_duration_period:
+      periodWorkingDenom > 0
+        ? formatDurationMs(Math.round(s.total_duration_ms / periodWorkingDenom))
+        : '0h 00m',
     late_count: s.late_count,
     missed_out_count: s.missed_out_count,
     pending_count: s.pending_count,
@@ -2807,8 +2941,6 @@ adminRoutes.get('/reports', async (c) => {
     };
   });
 
-  const periodLabel = date || formatMonthLabel(targetMonth);
-
   if (format === 'csv') {
     const csvRows = [
       ...sessions.map((s) => [
@@ -2874,17 +3006,32 @@ adminRoutes.get('/reports', async (c) => {
       csvRows
     );
 
+    const empPrefix =
+      matchedEmployees.length === 1 && (employeeId || searchQuery)
+        ? `${matchedEmployees[0].emp_code}-`
+        : '';
+
     return new Response(csv, {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="attendance-${periodLabel}.csv"`,
+        'Content-Disposition': `attachment; filename="attendance-${empPrefix}${filePeriodSlug}.csv"`,
       },
     });
   }
 
   return c.json({
-    period: date || targetMonth,
+    period: fromDate && toDate ? `${fromDate}..${toDate}` : date || targetMonth,
     period_label: periodLabel,
+    period_meta: {
+      start_date: startDateStr,
+      end_date: endDateStr,
+      effective_end_date: effectiveEndDateStr,
+      is_partial_period: isPartialPeriod,
+      elapsed_calendar_days: elapsedCalendarDays,
+      elapsed_working_days: elapsedWorkingDays,
+      total_calendar_days: totalCalendarDays,
+      total_working_days: totalWorkingDays,
+    },
     timezone: session.timezone,
     summary,
     sessions,
