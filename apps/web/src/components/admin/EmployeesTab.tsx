@@ -1721,7 +1721,7 @@ export function EmployeesTab({
             />
             <Home className="h-3.5 w-3.5 text-indigo-600" />
             <span>
-              Allow Work From Home (WFH) — skip office geofence checks and capture remote GPS
+              Allow Work From Home (WFH) — allow punching outside office geofence
             </span>
           </label>
 
@@ -2012,7 +2012,7 @@ export function EmployeesTab({
               />
               <Home className="h-3.5 w-3.5 text-indigo-600" />
               <span>
-                Allow Work From Home (WFH) — skip office geofence checks and capture remote GPS
+                Allow Work From Home (WFH) — allow punching outside office geofence
               </span>
             </label>
 
@@ -2521,7 +2521,7 @@ export function EmployeesTab({
                         <span className="flex items-center gap-1.5">
                           <Home className="h-3.5 w-3.5 text-indigo-600" />
                           <span>
-                            <strong>Work From Home (WFH)</strong> — skip office geofence checks
+                            <strong>Work From Home (WFH)</strong> — allow punching outside office geofence
                           </span>
                         </span>
                       </label>
