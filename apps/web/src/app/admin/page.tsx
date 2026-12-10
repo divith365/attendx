@@ -252,6 +252,7 @@ export default function AdminDashboardPage() {
             employees={employees}
             shifts={shifts}
             locations={locations}
+            settings={settings}
             timezone={user.timezone}
             empCodeStart={settings.emp_code_start}
             tenantName={user.tenant_name || 'Organization'}

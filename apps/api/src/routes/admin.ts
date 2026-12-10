@@ -63,6 +63,8 @@ const createEmployeeSchema = z.object({
   shift_id: z.string().uuid().nullable().optional(),
   location_ids: z.array(z.string().uuid()).optional().default([]),
   wfh_allowed: z.number().int().min(0).max(1).optional().default(0),
+  gps_required: z.number().int().min(0).max(1).nullable().optional().default(null),
+  photo_required: z.number().int().min(0).max(1).nullable().optional().default(null),
 });
 
 const updateEmployeeSchema = z.object({
@@ -72,6 +74,8 @@ const updateEmployeeSchema = z.object({
   shift_id: z.string().uuid().nullable().optional(),
   location_ids: z.array(z.string().uuid()).optional(),
   wfh_allowed: z.number().int().min(0).max(1).optional(),
+  gps_required: z.number().int().min(0).max(1).nullable().optional(),
+  photo_required: z.number().int().min(0).max(1).nullable().optional(),
   active: z.number().int().min(0).max(1).optional(),
 });
 
@@ -125,6 +129,10 @@ const settingsSchema = z.object({
     .optional(),
   block_shared_device: z.number().int().min(0).max(1).optional().default(1),
   require_device_approval: z.number().int().min(0).max(1).optional().default(1),
+  gps_required: z.number().int().min(0).max(1).optional().default(1),
+  photo_required: z.number().int().min(0).max(1).optional().default(1),
+  emp_gps_override: z.number().int().min(0).max(1).optional().default(0),
+  emp_photo_override: z.number().int().min(0).max(1).optional().default(0),
 });
 
 const manualPunchSchema = z.object({
@@ -151,7 +159,7 @@ adminRoutes.get('/employees', async (c) => {
   const rows = await c.env.DB.prepare(
     `SELECT e.id, e.tenant_id, e.emp_code, e.name, e.phone, e.must_change_pin,
             e.failed_pin_count, e.locked_until, e.shift_id, e.face_consent_at,
-            e.rereg_requested, e.wfh_allowed, e.active, e.created_at,
+            e.rereg_requested, e.wfh_allowed, e.gps_required, e.photo_required, e.active, e.created_at,
             s.name as shift_name,
             COALESCE(h.rereg_flag, 0) as rereg_flag,
             h.rereg_reason as rereg_reason,
@@ -213,16 +221,28 @@ adminRoutes.post('/employees', async (c) => {
   }
 
   const data = parsed.data;
+  const needsSettings =
+    !((data.emp_code ?? '').trim()) || data.gps_required !== null || data.photo_required !== null;
+  const settings = needsSettings ? await getTenantSettings(c.env.DB, tenantId) : null;
+
+  if (data.gps_required !== null && settings && !(settings.sa_gps_control === 1 && settings.emp_gps_override === 1)) {
+    return c.json({ error: 'Per-employee GPS override is not enabled for this organization' }, 403);
+  }
+  if (
+    data.photo_required !== null &&
+    settings &&
+    !(settings.sa_photo_control === 1 && settings.emp_photo_override === 1)
+  ) {
+    return c.json({ error: 'Per-employee Photo override is not enabled for this organization' }, 403);
+  }
+
   let empCode = (data.emp_code ?? '').trim();
   if (!empCode) {
-    const [settings, codeRows] = await Promise.all([
-      getTenantSettings(c.env.DB, tenantId),
-      c.env.DB.prepare('SELECT emp_code FROM employees WHERE tenant_id = ?')
-        .bind(tenantId)
-        .all<{ emp_code: string }>(),
-    ]);
+    const codeRows = await c.env.DB.prepare('SELECT emp_code FROM employees WHERE tenant_id = ?')
+      .bind(tenantId)
+      .all<{ emp_code: string }>();
     empCode = computeNextEmpCode(
-      settings.emp_code_start || DEFAULT_EMP_CODE_START,
+      settings!.emp_code_start || DEFAULT_EMP_CODE_START,
       codeRows.results.map((r) => r.emp_code)
     );
   }
@@ -253,8 +273,8 @@ adminRoutes.post('/employees', async (c) => {
 
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
-      `INSERT INTO employees (id, tenant_id, emp_code, name, phone, pin_hash, pin_salt, must_change_pin, shift_id, wfh_allowed, active, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 1, ?)`
+      `INSERT INTO employees (id, tenant_id, emp_code, name, phone, pin_hash, pin_salt, must_change_pin, shift_id, wfh_allowed, gps_required, photo_required, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?)`
     ).bind(
       id,
       tenantId,
@@ -265,6 +285,8 @@ adminRoutes.post('/employees', async (c) => {
       salt,
       data.shift_id ?? null,
       data.wfh_allowed,
+      data.gps_required ?? null,
+      data.photo_required ?? null,
       now
     ),
   ];
@@ -301,6 +323,8 @@ adminRoutes.post('/employees', async (c) => {
       name: data.name,
       phone: data.phone,
       wfh_allowed: data.wfh_allowed,
+      gps_required: data.gps_required ?? null,
+      photo_required: data.photo_required ?? null,
     },
     reason: 'Admin created employee',
   });
@@ -314,7 +338,7 @@ adminRoutes.get('/employees/:id', async (c) => {
 
   const emp = await c.env.DB.prepare(
     `SELECT id, tenant_id, emp_code, name, phone, must_change_pin, failed_pin_count,
-            locked_until, shift_id, face_consent_at, wfh_allowed, active, created_at
+            locked_until, shift_id, face_consent_at, wfh_allowed, gps_required, photo_required, active, created_at
      FROM employees WHERE id = ? AND tenant_id = ?`
   )
     .bind(empId, tenantId)
@@ -385,7 +409,7 @@ adminRoutes.patch('/employees/:id', async (c) => {
   }
 
   const existing = await c.env.DB.prepare(
-    'SELECT id, emp_code, name, phone, shift_id, wfh_allowed, active FROM employees WHERE id = ? AND tenant_id = ?'
+    'SELECT id, emp_code, name, phone, shift_id, wfh_allowed, gps_required, photo_required, active FROM employees WHERE id = ? AND tenant_id = ?'
   )
     .bind(empId, tenantId)
     .first<Record<string, unknown>>();
@@ -394,6 +418,22 @@ adminRoutes.patch('/employees/:id', async (c) => {
   }
 
   const data = parsed.data;
+  if (data.gps_required !== undefined || data.photo_required !== undefined) {
+    const settings = await getTenantSettings(c.env.DB, tenantId);
+    if (
+      data.gps_required !== undefined &&
+      !(settings.sa_gps_control === 1 && settings.emp_gps_override === 1)
+    ) {
+      return c.json({ error: 'Per-employee GPS control is not enabled for this organization' }, 403);
+    }
+    if (
+      data.photo_required !== undefined &&
+      !(settings.sa_photo_control === 1 && settings.emp_photo_override === 1)
+    ) {
+      return c.json({ error: 'Per-employee Photo control is not enabled for this organization' }, 403);
+    }
+  }
+
   if (data.emp_code !== undefined || data.phone !== undefined) {
     const nextCode = data.emp_code ?? String(existing.emp_code);
     const nextPhone = data.phone ?? String(existing.phone);
@@ -415,6 +455,8 @@ adminRoutes.patch('/employees/:id', async (c) => {
            phone = COALESCE(?, phone),
            shift_id = CASE WHEN ? THEN ? ELSE shift_id END,
            wfh_allowed = COALESCE(?, wfh_allowed),
+           gps_required = CASE WHEN ? THEN ? ELSE gps_required END,
+           photo_required = CASE WHEN ? THEN ? ELSE photo_required END,
            active = COALESCE(?, active)
        WHERE id = ? AND tenant_id = ?`
     ).bind(
@@ -424,6 +466,10 @@ adminRoutes.patch('/employees/:id', async (c) => {
       data.shift_id !== undefined ? 1 : 0,
       data.shift_id ?? null,
       data.wfh_allowed ?? null,
+      data.gps_required !== undefined ? 1 : 0,
+      data.gps_required ?? null,
+      data.photo_required !== undefined ? 1 : 0,
+      data.photo_required ?? null,
       data.active ?? null,
       empId,
       tenantId
@@ -645,6 +691,84 @@ adminRoutes.post('/employees/bulk-wfh', async (c) => {
   });
 
   return c.json({ ok: true, count: employee_ids.length });
+});
+
+const bulkSettingsSchema = z.object({
+  employee_ids: z.array(z.string().uuid()).min(1).max(200),
+  active: z.number().int().min(0).max(1).optional(),
+  wfh_allowed: z.number().int().min(0).max(1).optional(),
+  gps_required: z.number().int().min(0).max(1).nullable().optional(),
+  photo_required: z.number().int().min(0).max(1).nullable().optional(),
+});
+
+adminRoutes.post('/employees/bulk-settings', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = bulkSettingsSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid bulk settings payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const data = parsed.data;
+  if (
+    data.active === undefined &&
+    data.wfh_allowed === undefined &&
+    data.gps_required === undefined &&
+    data.photo_required === undefined
+  ) {
+    return c.json({ error: 'Select at least one setting to update' }, 400);
+  }
+
+  if (data.gps_required !== undefined || data.photo_required !== undefined) {
+    const settings = await getTenantSettings(c.env.DB, tenantId);
+    if (
+      data.gps_required !== undefined &&
+      !(settings.sa_gps_control === 1 && settings.emp_gps_override === 1)
+    ) {
+      return c.json({ error: 'Per-employee GPS control is not enabled for this organization' }, 403);
+    }
+    if (
+      data.photo_required !== undefined &&
+      !(settings.sa_photo_control === 1 && settings.emp_photo_override === 1)
+    ) {
+      return c.json({ error: 'Per-employee Photo control is not enabled for this organization' }, 403);
+    }
+  }
+
+  const stmts = data.employee_ids.map((empId) =>
+    c.env.DB.prepare(
+      `UPDATE employees
+       SET active = COALESCE(?, active),
+           wfh_allowed = COALESCE(?, wfh_allowed),
+           gps_required = CASE WHEN ? THEN ? ELSE gps_required END,
+           photo_required = CASE WHEN ? THEN ? ELSE photo_required END
+       WHERE id = ? AND tenant_id = ?`
+    ).bind(
+      data.active ?? null,
+      data.wfh_allowed ?? null,
+      data.gps_required !== undefined ? 1 : 0,
+      data.gps_required ?? null,
+      data.photo_required !== undefined ? 1 : 0,
+      data.photo_required ?? null,
+      empId,
+      tenantId
+    )
+  );
+  if (stmts.length > 0) {
+    await c.env.DB.batch(stmts);
+  }
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'bulk_update_employee_settings',
+    newValue: data,
+    reason: `Admin updated settings for ${data.employee_ids.length} employee(s)`,
+  });
+
+  return c.json({ ok: true, count: data.employee_ids.length });
 });
 
 adminRoutes.post('/employees/bulk-delete', async (c) => {
@@ -1588,6 +1712,29 @@ adminRoutes.put('/settings', async (c) => {
   const pickNum = (k: keyof typeof oldSettings, parsedVal: number) =>
     rawBody[k] !== undefined ? parsedVal : Number(oldSettings[k]);
 
+  if (oldSettings.sa_gps_control !== 1) {
+    if (
+      (rawBody.gps_required !== undefined && d.gps_required === 0) ||
+      (rawBody.emp_gps_override !== undefined && d.emp_gps_override === 1)
+    ) {
+      return c.json(
+        { error: 'GPS customization is locked by platform Superadmin for this organization' },
+        403
+      );
+    }
+  }
+  if (oldSettings.sa_photo_control !== 1) {
+    if (
+      (rawBody.photo_required !== undefined && d.photo_required === 0) ||
+      (rawBody.emp_photo_override !== undefined && d.emp_photo_override === 1)
+    ) {
+      return c.json(
+        { error: 'Photo customization is locked by platform Superadmin for this organization' },
+        403
+      );
+    }
+  }
+
   const merged = {
     match_threshold: d.match_threshold,
     min_gps_accuracy_m: d.min_gps_accuracy_m,
@@ -1624,6 +1771,30 @@ adminRoutes.put('/settings', async (c) => {
       rawBody.require_device_approval !== undefined
         ? d.require_device_approval
         : oldSettings.require_device_approval,
+    gps_required:
+      oldSettings.sa_gps_control === 1
+        ? rawBody.gps_required !== undefined
+          ? d.gps_required
+          : oldSettings.gps_required
+        : 1,
+    photo_required:
+      oldSettings.sa_photo_control === 1
+        ? rawBody.photo_required !== undefined
+          ? d.photo_required
+          : oldSettings.photo_required
+        : 1,
+    emp_gps_override:
+      oldSettings.sa_gps_control === 1
+        ? rawBody.emp_gps_override !== undefined
+          ? d.emp_gps_override
+          : oldSettings.emp_gps_override
+        : 0,
+    emp_photo_override:
+      oldSettings.sa_photo_control === 1
+        ? rawBody.emp_photo_override !== undefined
+          ? d.emp_photo_override
+          : oldSettings.emp_photo_override
+        : 0,
   };
 
   await c.env.DB.prepare(
@@ -1633,8 +1804,9 @@ adminRoutes.put('/settings', async (c) => {
        min_face_det_score, min_face_size_px, min_brightness, max_blur,
        audit_sample_pct, rereg_avg_dist_limit, rereg_pending_count_limit,
        rereg_spread_max, rereg_spread_min, weekly_off_days, emp_code_start,
-       block_shared_device, require_device_approval, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       block_shared_device, require_device_approval,
+       gps_required, photo_required, emp_gps_override, emp_photo_override, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        match_threshold = excluded.match_threshold,
        min_gps_accuracy_m = excluded.min_gps_accuracy_m,
@@ -1656,6 +1828,10 @@ adminRoutes.put('/settings', async (c) => {
        emp_code_start = excluded.emp_code_start,
        block_shared_device = excluded.block_shared_device,
        require_device_approval = excluded.require_device_approval,
+       gps_required = excluded.gps_required,
+       photo_required = excluded.photo_required,
+       emp_gps_override = excluded.emp_gps_override,
+       emp_photo_override = excluded.emp_photo_override,
        updated_at = excluded.updated_at`
   )
     .bind(
@@ -1680,6 +1856,10 @@ adminRoutes.put('/settings', async (c) => {
       merged.emp_code_start,
       merged.block_shared_device,
       merged.require_device_approval,
+      merged.gps_required,
+      merged.photo_required,
+      merged.emp_gps_override,
+      merged.emp_photo_override,
       now
     )
     .run();

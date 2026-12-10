@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Ban,
   Camera,
+  CameraOff,
   Check,
   Clock,
   Download,
@@ -12,9 +13,13 @@ import {
   Home,
   Hourglass,
   KeyRound,
+  MapPin,
+  MapPinOff,
   Pencil,
   Plus,
   RefreshCw,
+  Save,
+  Settings,
   Smartphone,
   Trash2,
   Upload,
@@ -24,6 +29,7 @@ import {
 import {
   computeNextEmpCode,
   DEFAULT_EMP_CODE_START,
+  DEFAULT_SETTINGS,
   formatDateTimeDDMMYYYY12Hr,
   formatDisplayDateTime,
   isValidEmpCodeStart,
@@ -31,11 +37,13 @@ import {
   normalizeTenDigitPhone,
   PHONE_FORMAT_ERROR,
   previewEmpCodeSequence,
+  resolveEmployeePunchRequirements,
   sanitizeTenDigitPhoneInput,
   type DeviceRecord,
   type Employee,
   type Location,
   type Shift,
+  type TenantSettings,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
 import { CompactSearchInput, matchesSearchQuery } from '@/components/CompactSearchInput';
@@ -108,10 +116,31 @@ function matchesOnboardingFilter(
   return true;
 }
 
+const DEFAULT_TENANT_SETTINGS: TenantSettings = {
+  tenant_id: '',
+  ...DEFAULT_SETTINGS,
+  updated_at: '',
+};
+
+type OverrideChoice = 'inherit' | '1' | '0';
+
+function toOverrideChoice(v: number | null | undefined): OverrideChoice {
+  if (v === 1) return '1';
+  if (v === 0) return '0';
+  return 'inherit';
+}
+
+function fromOverrideChoice(c: OverrideChoice): 0 | 1 | null {
+  if (c === '1') return 1;
+  if (c === '0') return 0;
+  return null;
+}
+
 export function EmployeesTab({
   employees,
   shifts,
   locations,
+  settings,
   timezone,
   empCodeStart = DEFAULT_EMP_CODE_START,
   tenantName = 'Organization',
@@ -126,6 +155,7 @@ export function EmployeesTab({
   >;
   shifts: Shift[];
   locations: Location[];
+  settings?: TenantSettings;
   timezone: string;
   empCodeStart?: string;
   tenantName?: string;
@@ -135,6 +165,8 @@ export function EmployeesTab({
   onReload: () => Promise<void>;
   onManualPunch?: (employeeId: string) => void;
 }) {
+  const activeSettings = settings ?? DEFAULT_TENANT_SETTINGS;
+  const tenantCaps = resolveEmployeePunchRequirements(activeSettings, null);
   const [error, setError] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [showBulkImport, setShowBulkImport] = useState(false);
@@ -143,7 +175,6 @@ export function EmployeesTab({
   const [employeeSort, setEmployeeSort] = useState<EmployeeSortDir>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkWorking, setBulkWorking] = useState(false);
-  const [togglingWfhId, setTogglingWfhId] = useState<string | null>(null);
   const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
 
   const activeEmpCodeStart = empCodeStart || DEFAULT_EMP_CODE_START;
@@ -223,6 +254,39 @@ export function EmployeesTab({
   >(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletingTarget, setDeletingTarget] = useState(false);
+
+  // Unified Settings Modal (single employee OR bulk selected employees)
+  const [settingsModal, setSettingsModal] = useState<
+    | { mode: 'single'; emp: Employee }
+    | { mode: 'bulk'; ids: string[] }
+    | null
+  >(null);
+  const [singleSettingsDraft, setSingleSettingsDraft] = useState<{
+    wfh_allowed: 0 | 1;
+    gps_required: OverrideChoice;
+    photo_required: OverrideChoice;
+  }>({ wfh_allowed: 0, gps_required: 'inherit', photo_required: 'inherit' });
+  const [savingEmpSettings, setSavingEmpSettings] = useState(false);
+  const [bulkSettingsDraft, setBulkSettingsDraft] = useState<{
+    applyActive: boolean;
+    active: 0 | 1;
+    applyWfh: boolean;
+    wfh_allowed: 0 | 1;
+    applyGps: boolean;
+    gps_required: OverrideChoice;
+    applyPhoto: boolean;
+    photo_required: OverrideChoice;
+  }>({
+    applyActive: false,
+    active: 1,
+    applyWfh: false,
+    wfh_allowed: 1,
+    applyGps: false,
+    gps_required: 'inherit',
+    applyPhoto: false,
+    photo_required: 'inherit',
+  });
+  const [confirmingBulkSettings, setConfirmingBulkSettings] = useState(false);
 
   const handleSaveStartCode = async () => {
     const trimmed = startCodeDraft.trim();
@@ -820,62 +884,89 @@ export function EmployeesTab({
     }
   };
 
-  const handleBulkStatus = async (active: 0 | 1) => {
-    if (selectedIds.length === 0) return;
-    if (active === 0) {
-      setError(null);
-      setDeleteConfirmText('');
-      setConfirmAction({ kind: 'deactivate', mode: 'bulk', ids: [...selectedIds] });
-      return;
-    }
-    setBulkWorking(true);
+  const openSingleSettings = (emp: Employee) => {
     setError(null);
-    try {
-      await apiRequest('/api/admin/employees/bulk-status', {
-        method: 'POST',
-        body: JSON.stringify({ employee_ids: selectedIds, active }),
-      });
-      setSelectedIds([]);
-      await onReload();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Bulk status update failed');
-    } finally {
-      setBulkWorking(false);
-    }
+    setSingleSettingsDraft({
+      wfh_allowed: emp.wfh_allowed === 1 ? 1 : 0,
+      gps_required: toOverrideChoice(emp.gps_required),
+      photo_required: toOverrideChoice(emp.photo_required),
+    });
+    setSettingsModal({ mode: 'single', emp });
   };
 
-  const handleBulkWfh = async (wfhAllowed: 0 | 1) => {
+  const openBulkSettings = () => {
     if (selectedIds.length === 0) return;
-    setBulkWorking(true);
     setError(null);
-    try {
-      await apiRequest('/api/admin/employees/bulk-wfh', {
-        method: 'POST',
-        body: JSON.stringify({ employee_ids: selectedIds, wfh_allowed: wfhAllowed }),
-      });
-      setSelectedIds([]);
-      await onReload();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Bulk WFH update failed');
-    } finally {
-      setBulkWorking(false);
-    }
+    setConfirmingBulkSettings(false);
+    setBulkSettingsDraft({
+      applyActive: false,
+      active: 1,
+      applyWfh: false,
+      wfh_allowed: 1,
+      applyGps: false,
+      gps_required: 'inherit',
+      applyPhoto: false,
+      photo_required: 'inherit',
+    });
+    setSettingsModal({ mode: 'bulk', ids: [...selectedIds] });
   };
 
-  const handleToggleWfh = async (emp: Employee) => {
+  const handleSaveSingleSettings = async () => {
+    if (!settingsModal || settingsModal.mode !== 'single') return;
+    const emp = settingsModal.emp;
     setError(null);
-    setTogglingWfhId(emp.id);
+    setSavingEmpSettings(true);
     try {
-      const next = emp.wfh_allowed === 1 ? 0 : 1;
+      const payload: Record<string, unknown> = {
+        wfh_allowed: singleSettingsDraft.wfh_allowed,
+      };
+      if (tenantCaps.canPerEmployeeGps) {
+        payload.gps_required = fromOverrideChoice(singleSettingsDraft.gps_required);
+      }
+      if (tenantCaps.canPerEmployeePhoto) {
+        payload.photo_required = fromOverrideChoice(singleSettingsDraft.photo_required);
+      }
       await apiRequest(`/api/admin/employees/${emp.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ wfh_allowed: next }),
+        body: JSON.stringify(payload),
       });
+      setSettingsModal(null);
       await onReload();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to update WFH setting');
+      setError(err instanceof ApiError ? err.message : 'Failed to save employee settings');
     } finally {
-      setTogglingWfhId(null);
+      setSavingEmpSettings(false);
+    }
+  };
+
+  const handleApplyBulkSettings = async () => {
+    if (!settingsModal || settingsModal.mode !== 'bulk') return;
+    const payload: Record<string, unknown> = {
+      employee_ids: settingsModal.ids,
+    };
+    if (bulkSettingsDraft.applyActive) payload.active = bulkSettingsDraft.active;
+    if (bulkSettingsDraft.applyWfh) payload.wfh_allowed = bulkSettingsDraft.wfh_allowed;
+    if (bulkSettingsDraft.applyGps && tenantCaps.canPerEmployeeGps) {
+      payload.gps_required = fromOverrideChoice(bulkSettingsDraft.gps_required);
+    }
+    if (bulkSettingsDraft.applyPhoto && tenantCaps.canPerEmployeePhoto) {
+      payload.photo_required = fromOverrideChoice(bulkSettingsDraft.photo_required);
+    }
+    setBulkWorking(true);
+    setError(null);
+    try {
+      await apiRequest('/api/admin/employees/bulk-settings', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      setConfirmingBulkSettings(false);
+      setSettingsModal(null);
+      setSelectedIds([]);
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Bulk settings update failed');
+    } finally {
+      setBulkWorking(false);
     }
   };
 
@@ -1083,111 +1174,143 @@ export function EmployeesTab({
   const renderFaceBadges = (
     emp: Employee & { shift_name?: string | null; rereg_flag?: number; rereg_reason?: string | null },
     unit: 'faces' | 'photos'
-  ) => (
-    <>
-      <button
-        type="button"
-        onClick={() => openFaceModal(emp)}
-        className={`rounded-full px-2.5 py-0.5 font-semibold ${
-          (emp.face_count || 0) >= 3
-            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-            : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
-        }`}
-      >
-        {emp.face_count || 0} {unit}
-      </button>
-      {(emp.pending_face_count || 0) > 0 && (
-        <button
-          type="button"
-          onClick={() => openFaceModal(emp, true)}
-          className="rounded-full bg-amber-100 px-2.5 py-0.5 font-semibold text-amber-800 hover:bg-amber-200"
-          title="Review submitted self-registered photos"
-        >
-          Pending Approval ({emp.pending_face_count})
-        </button>
-      )}
-      {typeof emp.avg_face_quality === 'number' && (emp.face_count || 0) > 0 && (
-        <span
-          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-            getQualityBadge(emp.avg_face_quality).className
-          }`}
-          title="Average approved face photo quality score"
-        >
-          Q: {Math.round(emp.avg_face_quality)}
-        </span>
-      )}
-      {(emp.rereg_flag === 1 || emp.rereg_requested === 1) && (
+  ) => {
+    const eff = resolveEmployeePunchRequirements(activeSettings, emp);
+    return (
+      <>
+        {!eff.photoRequired && (
+          <span
+            title="Photo & face verification disabled for this employee"
+            className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600"
+          >
+            <CameraOff className="h-3 w-3" /> Photo Off
+          </span>
+        )}
         <button
           type="button"
           onClick={() => openFaceModal(emp)}
-          title={
-            emp.rereg_requested === 1
-              ? 'Re-registration requested by admin'
-              : emp.rereg_reason || 'Face health alert — please re-register photos'
-          }
           className={`rounded-full px-2.5 py-0.5 font-semibold ${
-            emp.rereg_requested === 1
-              ? 'bg-purple-100 text-purple-800 hover:bg-purple-200'
-              : 'bg-red-100 text-red-700 hover:bg-red-200'
+            (emp.face_count || 0) >= 3 || !eff.photoRequired
+              ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+              : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
           }`}
         >
-          {emp.rereg_requested === 1 ? 'Re-reg Requested' : 'Re-register'}
+          {emp.face_count || 0} {unit}
         </button>
-      )}
-    </>
-  );
+        {(emp.pending_face_count || 0) > 0 && (
+          <button
+            type="button"
+            onClick={() => openFaceModal(emp, true)}
+            className="rounded-full bg-amber-100 px-2.5 py-0.5 font-semibold text-amber-800 hover:bg-amber-200"
+            title="Review submitted self-registered photos"
+          >
+            Pending Approval ({emp.pending_face_count})
+          </button>
+        )}
+        {typeof emp.avg_face_quality === 'number' && (emp.face_count || 0) > 0 && (
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+              getQualityBadge(emp.avg_face_quality).className
+            }`}
+            title="Average approved face photo quality score"
+          >
+            Q: {Math.round(emp.avg_face_quality)}
+          </span>
+        )}
+        {(emp.rereg_flag === 1 || emp.rereg_requested === 1) && (
+          <button
+            type="button"
+            onClick={() => openFaceModal(emp)}
+            title={
+              emp.rereg_requested === 1
+                ? 'Re-registration requested by admin'
+                : emp.rereg_reason || 'Face health alert — please re-register photos'
+            }
+            className={`rounded-full px-2.5 py-0.5 font-semibold ${
+              emp.rereg_requested === 1
+                ? 'bg-purple-100 text-purple-800 hover:bg-purple-200'
+                : 'bg-red-100 text-red-700 hover:bg-red-200'
+            }`}
+          >
+            {emp.rereg_requested === 1 ? 'Re-reg Requested' : 'Re-register'}
+          </button>
+        )}
+      </>
+    );
+  };
 
-  const renderStatusIcons = (emp: Employee) => (
-    <div className="inline-flex flex-wrap items-center gap-1">
-      {emp.active === 1 ? (
-        <span
-          title="Active"
-          aria-label="Active"
-          className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-50 text-emerald-700"
-        >
-          <Check className="h-3.5 w-3.5" />
-        </span>
-      ) : (
-        <span
-          title="Inactive"
-          aria-label="Inactive"
-          className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-slate-500"
-        >
-          <Ban className="h-3.5 w-3.5" />
-        </span>
-      )}
-      {emp.active === 1 && (
-        <span
-          title={
-            emp.must_change_pin === 1
-              ? 'Waiting Login (temporary PIN not changed yet)'
-              : 'Logged In (PIN Set)'
-          }
-          aria-label={emp.must_change_pin === 1 ? 'Waiting Login' : 'PIN Set'}
-          className={`inline-flex h-6 w-6 items-center justify-center rounded-full ${
-            emp.must_change_pin === 1
-              ? 'bg-amber-50 text-amber-700'
-              : 'bg-sky-50 text-sky-700'
-          }`}
-        >
-          {emp.must_change_pin === 1 ? (
-            <Hourglass className="h-3.5 w-3.5" />
-          ) : (
-            <KeyRound className="h-3.5 w-3.5" />
-          )}
-        </span>
-      )}
-      {emp.wfh_allowed === 1 && (
-        <span
-          title="WFH Allowed"
-          aria-label="WFH Allowed"
-          className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-indigo-50 text-indigo-700"
-        >
-          <Home className="h-3.5 w-3.5" />
-        </span>
-      )}
-    </div>
-  );
+  const renderStatusIcons = (emp: Employee) => {
+    const eff = resolveEmployeePunchRequirements(activeSettings, emp);
+    return (
+      <div className="inline-flex flex-wrap items-center gap-1">
+        {emp.active === 1 ? (
+          <span
+            title="Active"
+            aria-label="Active"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-50 text-emerald-700"
+          >
+            <Check className="h-3.5 w-3.5" />
+          </span>
+        ) : (
+          <span
+            title="Inactive"
+            aria-label="Inactive"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-slate-500"
+          >
+            <Ban className="h-3.5 w-3.5" />
+          </span>
+        )}
+        {emp.active === 1 && (
+          <span
+            title={
+              emp.must_change_pin === 1
+                ? 'Waiting Login (temporary PIN not changed yet)'
+                : 'Logged In (PIN Set)'
+            }
+            aria-label={emp.must_change_pin === 1 ? 'Waiting Login' : 'PIN Set'}
+            className={`inline-flex h-6 w-6 items-center justify-center rounded-full ${
+              emp.must_change_pin === 1
+                ? 'bg-amber-50 text-amber-700'
+                : 'bg-sky-50 text-sky-700'
+            }`}
+          >
+            {emp.must_change_pin === 1 ? (
+              <Hourglass className="h-3.5 w-3.5" />
+            ) : (
+              <KeyRound className="h-3.5 w-3.5" />
+            )}
+          </span>
+        )}
+        {emp.wfh_allowed === 1 && (
+          <span
+            title="WFH Allowed"
+            aria-label="WFH Allowed"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-indigo-50 text-indigo-700"
+          >
+            <Home className="h-3.5 w-3.5" />
+          </span>
+        )}
+        {!eff.gpsRequired && (
+          <span
+            title="GPS Verification Disabled"
+            aria-label="GPS Verification Disabled"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-amber-50 text-amber-700"
+          >
+            <MapPinOff className="h-3.5 w-3.5" />
+          </span>
+        )}
+        {!eff.photoRequired && (
+          <span
+            title="Photo & Face Verification Disabled"
+            aria-label="Photo & Face Verification Disabled"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-purple-50 text-purple-700"
+          >
+            <CameraOff className="h-3.5 w-3.5" />
+          </span>
+        )}
+      </div>
+    );
+  };
 
   const renderActionButtons = (emp: Employee) => (
     <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
@@ -1199,24 +1322,6 @@ export function EmployeesTab({
         className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100"
       >
         <Pencil className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        disabled={togglingWfhId === emp.id}
-        onClick={() => handleToggleWfh(emp)}
-        aria-label={emp.wfh_allowed === 1 ? 'Disable WFH' : 'Enable WFH'}
-        title={
-          emp.wfh_allowed === 1
-            ? 'WFH Enabled — Click to disable'
-            : 'WFH Disabled — Click to enable'
-        }
-        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-50 ${
-          emp.wfh_allowed === 1
-            ? 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200'
-            : 'border border-slate-200 text-slate-400 hover:bg-slate-100 hover:text-indigo-600'
-        }`}
-      >
-        <Home className="h-3.5 w-3.5" />
       </button>
       {onManualPunch && (
         <button
@@ -1231,52 +1336,13 @@ export function EmployeesTab({
       )}
       <button
         type="button"
-        onClick={() => openFaceModal(emp)}
-        aria-label="Manage face photos"
-        title="Faces"
-        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
+        onClick={() => openSingleSettings(emp)}
+        aria-label="Employee settings (WFH, GPS, Photo, Faces, Devices, PIN, Status)"
+        title="Settings (WFH, GPS, Photo, Faces, Devices, PIN, Status)"
+        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
       >
-        <Camera className="h-3.5 w-3.5" />
+        <Settings className="h-3.5 w-3.5" />
       </button>
-      <button
-        type="button"
-        onClick={() => openDevices(emp)}
-        aria-label="View registered devices"
-        title="Devices"
-        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
-      >
-        <Smartphone className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={() => handleResetPin(emp)}
-        aria-label="Reset PIN"
-        title="Reset PIN"
-        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
-      >
-        <KeyRound className="h-3.5 w-3.5" />
-      </button>
-      {emp.active === 1 ? (
-        <button
-          type="button"
-          onClick={() => handleDeactivate(emp)}
-          aria-label="Deactivate employee"
-          title="Deactivate"
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100"
-        >
-          <UserX className="h-3.5 w-3.5" />
-        </button>
-      ) : (
-        <button
-          type="button"
-          onClick={() => handleActivate(emp)}
-          aria-label="Activate employee"
-          title="Activate"
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-        >
-          <UserCheck className="h-3.5 w-3.5" />
-        </button>
-      )}
       <button
         type="button"
         onClick={() => handlePermanentDelete(emp)}
@@ -1319,49 +1385,18 @@ export function EmployeesTab({
             />
           )}
           {selectedIds.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs">
               <span className="font-semibold text-blue-900">
                 {selectedIds.length} selected
               </span>
               <button
                 type="button"
                 disabled={bulkWorking}
-                onClick={() => handleBulkStatus(1)}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                onClick={openBulkSettings}
+                aria-label="Bulk settings for selected employees"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
               >
-                <UserCheck className="h-3.5 w-3.5" /> Activate Selected
-              </button>
-              <button
-                type="button"
-                disabled={bulkWorking}
-                onClick={() => handleBulkStatus(0)}
-                className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
-              >
-                <UserX className="h-3.5 w-3.5" /> Deactivate Selected
-              </button>
-              <button
-                type="button"
-                disabled={bulkWorking}
-                onClick={() => handleBulkWfh(1)}
-                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-              >
-                <Home className="h-3.5 w-3.5" /> Enable WFH
-              </button>
-              <button
-                type="button"
-                disabled={bulkWorking}
-                onClick={() => handleBulkWfh(0)}
-                className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
-              >
-                <Home className="h-3.5 w-3.5" /> Disable WFH
-              </button>
-              <button
-                type="button"
-                disabled={bulkWorking}
-                onClick={handleBulkDelete}
-                className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
-              >
-                <Trash2 className="h-3.5 w-3.5" /> Delete Selected
+                <Settings className="h-3.5 w-3.5" /> Settings
               </button>
               <button
                 type="button"
@@ -2418,6 +2453,531 @@ export function EmployeesTab({
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {settingsModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="flex items-center gap-2 text-base font-bold text-slate-900">
+                  <Settings className="h-4 w-4 text-slate-700" />
+                  {settingsModal.mode === 'single'
+                    ? `Employee Settings · ${settingsModal.emp.name}`
+                    : `Bulk Settings · ${settingsModal.ids.length} Selected`}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {settingsModal.mode === 'single'
+                    ? `${settingsModal.emp.emp_code} · ${settingsModal.emp.phone}`
+                    : `Select one or more configuration changes to apply to ${settingsModal.ids.length} employee(s).`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmingBulkSettings(false);
+                  setSettingsModal(null);
+                }}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+              >
+                Close
+              </button>
+            </div>
+
+            {settingsModal.mode === 'single' ? (
+              (() => {
+                const emp = settingsModal.emp;
+                const initWfh: 0 | 1 = emp.wfh_allowed === 1 ? 1 : 0;
+                const initGps = toOverrideChoice(emp.gps_required);
+                const initPhoto = toOverrideChoice(emp.photo_required);
+                const isSingleDirty =
+                  singleSettingsDraft.wfh_allowed !== initWfh ||
+                  (tenantCaps.canPerEmployeeGps && singleSettingsDraft.gps_required !== initGps) ||
+                  (tenantCaps.canPerEmployeePhoto && singleSettingsDraft.photo_required !== initPhoto);
+                const effNow = resolveEmployeePunchRequirements(activeSettings, {
+                  gps_required: fromOverrideChoice(singleSettingsDraft.gps_required),
+                  photo_required: fromOverrideChoice(singleSettingsDraft.photo_required),
+                });
+
+                return (
+                  <div className="space-y-4">
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                      <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                        Attendance &amp; Verification Rules
+                      </p>
+
+                      <label className="flex items-start gap-2.5 rounded-xl border border-indigo-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-800">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={singleSettingsDraft.wfh_allowed === 1}
+                          onChange={(e) =>
+                            setSingleSettingsDraft((prev) => ({
+                              ...prev,
+                              wfh_allowed: e.target.checked ? 1 : 0,
+                            }))
+                          }
+                        />
+                        <span className="flex items-center gap-1.5">
+                          <Home className="h-3.5 w-3.5 text-indigo-600" />
+                          <span>
+                            <strong>Work From Home (WFH)</strong> — skip office geofence checks
+                          </span>
+                        </span>
+                      </label>
+
+                      <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 font-semibold text-slate-800">
+                            {effNow.gpsRequired ? (
+                              <MapPin className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <MapPinOff className="h-3.5 w-3.5 text-amber-600" />
+                            )}
+                            GPS Verification
+                          </span>
+                          {tenantCaps.canPerEmployeeGps ? (
+                            <select
+                              aria-label="Employee GPS Verification"
+                              value={singleSettingsDraft.gps_required}
+                              onChange={(e) =>
+                                setSingleSettingsDraft((prev) => ({
+                                  ...prev,
+                                  gps_required: e.target.value as OverrideChoice,
+                                }))
+                              }
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800"
+                            >
+                              <option value="inherit">
+                                Follow Tenant ({activeSettings.gps_required !== 0 ? 'On' : 'Off'})
+                              </option>
+                              <option value="1">Enable GPS</option>
+                              <option value="0">Disable GPS</option>
+                            </select>
+                          ) : (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                              {effNow.gpsRequired ? 'Enabled' : 'Disabled'}
+                            </span>
+                          )}
+                        </div>
+                        {!tenantCaps.canPerEmployeeGps && (
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            {!tenantCaps.canAdminControlGps
+                              ? 'Controlled by platform Superadmin.'
+                              : 'Enable "Allow per-employee GPS setting" in Shifts & Rules to customize per employee.'}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 font-semibold text-slate-800">
+                            {effNow.photoRequired ? (
+                              <Camera className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <CameraOff className="h-3.5 w-3.5 text-purple-600" />
+                            )}
+                            Photo &amp; Face Verification
+                          </span>
+                          {tenantCaps.canPerEmployeePhoto ? (
+                            <select
+                              aria-label="Employee Photo Verification"
+                              value={singleSettingsDraft.photo_required}
+                              onChange={(e) =>
+                                setSingleSettingsDraft((prev) => ({
+                                  ...prev,
+                                  photo_required: e.target.value as OverrideChoice,
+                                }))
+                              }
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800"
+                            >
+                              <option value="inherit">
+                                Follow Tenant ({activeSettings.photo_required !== 0 ? 'On' : 'Off'})
+                              </option>
+                              <option value="1">Enable Photo</option>
+                              <option value="0">Disable Photo</option>
+                            </select>
+                          ) : (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                              {effNow.photoRequired ? 'Enabled' : 'Disabled'}
+                            </span>
+                          )}
+                        </div>
+                        {!tenantCaps.canPerEmployeePhoto && (
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            {!tenantCaps.canAdminControlPhoto
+                              ? 'Controlled by platform Superadmin.'
+                              : 'Enable "Allow per-employee Photo setting" in Shifts & Rules to customize per employee.'}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="button"
+                          disabled={!isSingleDirty || savingEmpSettings}
+                          onClick={() => void handleSaveSingleSettings()}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          {savingEmpSettings ? 'Saving...' : 'Save Settings'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                        Employee Actions
+                      </p>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSettingsModal(null);
+                            openFaceModal(emp);
+                          }}
+                          className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Camera className="h-3.5 w-3.5 text-slate-600" />
+                          Faces ({emp.face_count || 0})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSettingsModal(null);
+                            void openDevices(emp);
+                          }}
+                          className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Smartphone className="h-3.5 w-3.5 text-slate-600" />
+                          Devices
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSettingsModal(null);
+                            handleResetPin(emp);
+                          }}
+                          className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <KeyRound className="h-3.5 w-3.5 text-slate-600" />
+                          Reset PIN
+                        </button>
+                        {emp.active === 1 ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettingsModal(null);
+                              handleDeactivate(emp);
+                            }}
+                            className="flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 font-semibold text-amber-800 hover:bg-amber-100"
+                          >
+                            <UserX className="h-3.5 w-3.5" />
+                            Deactivate
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettingsModal(null);
+                              void handleActivate(emp);
+                            }}
+                            className="flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2 font-semibold text-emerald-700 hover:bg-emerald-100"
+                          >
+                            <UserCheck className="h-3.5 w-3.5" />
+                            Activate
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSettingsModal(null);
+                            openEditModal(emp);
+                          }}
+                          className="flex items-center gap-2 rounded-xl bg-blue-50 px-3 py-2 font-semibold text-blue-700 hover:bg-blue-100"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Edit Profile &amp; Sites
+                        </button>
+                        {onManualPunch && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettingsModal(null);
+                              onManualPunch(emp.id);
+                            }}
+                            className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            <Clock className="h-3.5 w-3.5 text-slate-600" />
+                            Manual Punch
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettingsModal(null);
+                          handlePermanentDelete(emp);
+                        }}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete Permanently
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()
+            ) : (
+              (() => {
+                const hasAnyBulkChange =
+                  bulkSettingsDraft.applyActive ||
+                  bulkSettingsDraft.applyWfh ||
+                  (tenantCaps.canPerEmployeeGps && bulkSettingsDraft.applyGps) ||
+                  (tenantCaps.canPerEmployeePhoto && bulkSettingsDraft.applyPhoto);
+
+                const summaryItems: string[] = [];
+                if (bulkSettingsDraft.applyActive) {
+                  summaryItems.push(
+                    bulkSettingsDraft.active === 1 ? 'Activate accounts' : 'Deactivate accounts'
+                  );
+                }
+                if (bulkSettingsDraft.applyWfh) {
+                  summaryItems.push(
+                    bulkSettingsDraft.wfh_allowed === 1 ? 'Enable WFH' : 'Disable WFH'
+                  );
+                }
+                if (tenantCaps.canPerEmployeeGps && bulkSettingsDraft.applyGps) {
+                  summaryItems.push(
+                    `GPS: ${
+                      bulkSettingsDraft.gps_required === 'inherit'
+                        ? 'Follow Tenant'
+                        : bulkSettingsDraft.gps_required === '1'
+                          ? 'Enable'
+                          : 'Disable'
+                    }`
+                  );
+                }
+                if (tenantCaps.canPerEmployeePhoto && bulkSettingsDraft.applyPhoto) {
+                  summaryItems.push(
+                    `Photo: ${
+                      bulkSettingsDraft.photo_required === 'inherit'
+                        ? 'Follow Tenant'
+                        : bulkSettingsDraft.photo_required === '1'
+                          ? 'Enable'
+                          : 'Disable'
+                    }`
+                  );
+                }
+
+                return (
+                  <div className="space-y-4">
+                    <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs">
+                      <p className="font-bold uppercase tracking-wide text-slate-600">
+                        Tick Settings to Update
+                      </p>
+
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+                        <label className="flex items-center gap-2 font-semibold text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={bulkSettingsDraft.applyActive}
+                            onChange={(e) => {
+                              setConfirmingBulkSettings(false);
+                              setBulkSettingsDraft((prev) => ({
+                                ...prev,
+                                applyActive: e.target.checked,
+                              }));
+                            }}
+                          />
+                          <span>Account Status</span>
+                        </label>
+                        <select
+                          disabled={!bulkSettingsDraft.applyActive}
+                          value={String(bulkSettingsDraft.active)}
+                          onChange={(e) => {
+                            setConfirmingBulkSettings(false);
+                            setBulkSettingsDraft((prev) => ({
+                              ...prev,
+                              active: Number(e.target.value) === 1 ? 1 : 0,
+                            }));
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
+                        >
+                          <option value="1">Activate</option>
+                          <option value="0">Deactivate</option>
+                        </select>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+                        <label className="flex items-center gap-2 font-semibold text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={bulkSettingsDraft.applyWfh}
+                            onChange={(e) => {
+                              setConfirmingBulkSettings(false);
+                              setBulkSettingsDraft((prev) => ({
+                                ...prev,
+                                applyWfh: e.target.checked,
+                              }));
+                            }}
+                          />
+                          <span>Work From Home (WFH)</span>
+                        </label>
+                        <select
+                          disabled={!bulkSettingsDraft.applyWfh}
+                          value={String(bulkSettingsDraft.wfh_allowed)}
+                          onChange={(e) => {
+                            setConfirmingBulkSettings(false);
+                            setBulkSettingsDraft((prev) => ({
+                              ...prev,
+                              wfh_allowed: Number(e.target.value) === 1 ? 1 : 0,
+                            }));
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
+                        >
+                          <option value="1">Enable WFH</option>
+                          <option value="0">Disable WFH</option>
+                        </select>
+                      </div>
+
+                      {tenantCaps.canPerEmployeeGps && (
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+                          <label className="flex items-center gap-2 font-semibold text-slate-800">
+                            <input
+                              type="checkbox"
+                              checked={bulkSettingsDraft.applyGps}
+                              onChange={(e) => {
+                                setConfirmingBulkSettings(false);
+                                setBulkSettingsDraft((prev) => ({
+                                  ...prev,
+                                  applyGps: e.target.checked,
+                                }));
+                              }}
+                            />
+                            <span>GPS Verification</span>
+                          </label>
+                          <select
+                            disabled={!bulkSettingsDraft.applyGps}
+                            value={bulkSettingsDraft.gps_required}
+                            onChange={(e) => {
+                              setConfirmingBulkSettings(false);
+                              setBulkSettingsDraft((prev) => ({
+                                ...prev,
+                                gps_required: e.target.value as OverrideChoice,
+                              }));
+                            }}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
+                          >
+                            <option value="inherit">Follow Tenant</option>
+                            <option value="1">Enable GPS</option>
+                            <option value="0">Disable GPS</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {tenantCaps.canPerEmployeePhoto && (
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+                          <label className="flex items-center gap-2 font-semibold text-slate-800">
+                            <input
+                              type="checkbox"
+                              checked={bulkSettingsDraft.applyPhoto}
+                              onChange={(e) => {
+                                setConfirmingBulkSettings(false);
+                                setBulkSettingsDraft((prev) => ({
+                                  ...prev,
+                                  applyPhoto: e.target.checked,
+                                }));
+                              }}
+                            />
+                            <span>Photo &amp; Face</span>
+                          </label>
+                          <select
+                            disabled={!bulkSettingsDraft.applyPhoto}
+                            value={bulkSettingsDraft.photo_required}
+                            onChange={(e) => {
+                              setConfirmingBulkSettings(false);
+                              setBulkSettingsDraft((prev) => ({
+                                ...prev,
+                                photo_required: e.target.value as OverrideChoice,
+                              }));
+                            }}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
+                          >
+                            <option value="inherit">Follow Tenant</option>
+                            <option value="1">Enable Photo</option>
+                            <option value="0">Disable Photo</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {(!tenantCaps.canPerEmployeeGps || !tenantCaps.canPerEmployeePhoto) && (
+                        <p className="text-[11px] text-slate-500">
+                          Per-employee GPS/Photo options appear here once unlocked by Superadmin
+                          and enabled in Shifts &amp; Rules.
+                        </p>
+                      )}
+                    </div>
+
+                    {confirmingBulkSettings ? (
+                      <div className="space-y-2.5 rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
+                        <p className="font-bold">
+                          Apply to {settingsModal.ids.length} selected employee(s)?
+                        </p>
+                        <ul className="list-disc pl-4 text-[11px]">
+                          {summaryItems.map((item) => (
+                            <li key={item}>{item}</li>
+                          ))}
+                        </ul>
+                        <div className="flex justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={bulkWorking}
+                            onClick={() => setConfirmingBulkSettings(false)}
+                            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-700"
+                          >
+                            Back
+                          </button>
+                          <button
+                            type="button"
+                            disabled={bulkWorking}
+                            onClick={() => void handleApplyBulkSettings()}
+                            className="rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            {bulkWorking ? 'Applying...' : 'Confirm & Apply'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          disabled={bulkWorking}
+                          onClick={() => {
+                            setSettingsModal(null);
+                            handleBulkDelete();
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete {settingsModal.ids.length} Selected
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!hasAnyBulkChange || bulkWorking}
+                          onClick={() => setConfirmingBulkSettings(true)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          Save Changes
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
+            )}
+          </div>
         </div>
       )}
       {confirmAction && (

@@ -45,6 +45,12 @@ interface TenantRow extends Tenant {
   admin_count: number;
   employee_count: number;
   punch_count: number;
+  sa_gps_control?: number;
+  sa_photo_control?: number;
+  gps_required?: number;
+  photo_required?: number;
+  emp_gps_override?: number;
+  emp_photo_override?: number;
 }
 
 interface SuperadminAuditRow extends AuditLog {
@@ -117,6 +123,8 @@ export default function SuperadminDashboard() {
     address: '',
     gst_number: '',
     email: '',
+    sa_gps_control: false,
+    sa_photo_control: false,
   });
   const [editLogoFile, setEditLogoFile] = useState<File | null>(null);
   const [removeEditLogo, setRemoveEditLogo] = useState(false);
@@ -245,6 +253,8 @@ export default function SuperadminDashboard() {
       address: t.address || '',
       gst_number: t.gst_number || '',
       email: t.email || '',
+      sa_gps_control: t.sa_gps_control === 1,
+      sa_photo_control: t.sa_photo_control === 1,
     });
     setEditLogoFile(null);
     setRemoveEditLogo(false);
@@ -272,10 +282,27 @@ export default function SuperadminDashboard() {
       } else if (removeEditLogo) {
         fd.append('remove_logo', 'true');
       }
-      await apiRequest(`/api/superadmin/tenants/${editTenant.id}`, {
-        method: 'PATCH',
-        body: fd,
-      });
+      const nextSaGps = editForm.sa_gps_control ? 1 : 0;
+      const nextSaPhoto = editForm.sa_photo_control ? 1 : 0;
+      const controlsChanged =
+        nextSaGps !== (editTenant.sa_gps_control === 1 ? 1 : 0) ||
+        nextSaPhoto !== (editTenant.sa_photo_control === 1 ? 1 : 0);
+
+      await Promise.all([
+        apiRequest(`/api/superadmin/tenants/${editTenant.id}`, {
+          method: 'PATCH',
+          body: fd,
+        }),
+        controlsChanged
+          ? apiRequest(`/api/superadmin/tenants/${editTenant.id}/punch-controls`, {
+              method: 'PUT',
+              body: JSON.stringify({
+                sa_gps_control: nextSaGps,
+                sa_photo_control: nextSaPhoto,
+              }),
+            })
+          : Promise.resolve(),
+      ]);
       setEditTenant(null);
       setEditLogoFile(null);
       await loadData();
@@ -713,20 +740,38 @@ export default function SuperadminDashboard() {
                       <td className="px-4 py-3">{t.employee_count}</td>
                       <td className="px-4 py-3">{t.punch_count}</td>
                       <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                            t.status === 'active'
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-red-50 text-red-700'
-                          }`}
-                        >
-                          {t.status === 'active' ? (
-                            <CheckCircle2 className="h-3 w-3" />
-                          ) : (
-                            <Ban className="h-3 w-3" />
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                              t.status === 'active'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-red-50 text-red-700'
+                            }`}
+                          >
+                            {t.status === 'active' ? (
+                              <CheckCircle2 className="h-3 w-3" />
+                            ) : (
+                              <Ban className="h-3 w-3" />
+                            )}
+                            {t.status}
+                          </span>
+                          {t.sa_gps_control === 1 && (
+                            <span
+                              title="Admin can configure/disable GPS"
+                              className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700"
+                            >
+                              GPS Flex
+                            </span>
                           )}
-                          {t.status}
-                        </span>
+                          {t.sa_photo_control === 1 && (
+                            <span
+                              title="Admin can configure/disable Photo & Face"
+                              className="rounded-full bg-purple-50 px-2 py-0.5 text-[10px] font-semibold text-purple-700"
+                            >
+                              Photo Flex
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex gap-2">
@@ -1265,6 +1310,35 @@ export default function SuperadminDashboard() {
                     }}
                     className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:px-3 file:py-1.5 file:font-semibold file:text-indigo-700 hover:file:bg-indigo-100"
                   />
+                </div>
+                <div className="sm:col-span-2 space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+                  <p className="text-xs font-bold text-slate-800">
+                    Punch Verification Feature Permissions
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    By default, GPS and Photo verification are strictly enforced. Enable below to
+                    allow this tenant&apos;s Admin to turn them off globally or per employee.
+                  </p>
+                  <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={editForm.sa_gps_control}
+                      onChange={(e) =>
+                        setEditForm({ ...editForm, sa_gps_control: e.target.checked })
+                      }
+                    />
+                    <span>Allow Tenant Admin to disable / configure GPS verification</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={editForm.sa_photo_control}
+                      onChange={(e) =>
+                        setEditForm({ ...editForm, sa_photo_control: e.target.checked })
+                      }
+                    />
+                    <span>Allow Tenant Admin to disable / configure Photo &amp; Face verification</span>
+                  </label>
                 </div>
               </div>
 

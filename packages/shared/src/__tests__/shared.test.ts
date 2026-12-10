@@ -12,6 +12,7 @@ import {
   formatDateTimeDDMMYYYY12Hr,
   formatDurationMs,
   formatMonthLabel,
+  formatPunchLocationText,
   formatTenantAppName,
   formatTime12Hour,
   getLocalParts,
@@ -28,6 +29,7 @@ import {
   parseWfhCell,
   previewEmpCodeSequence,
   recommendMatchThreshold,
+  resolveEmployeePunchRequirements,
   scoreBucketLabel,
   toCsv,
   type Location,
@@ -347,5 +349,55 @@ describe('bulk-employee', () => {
     expect(parseWfhCell('')).toEqual({ ok: true, value: 0 });
     expect(parseWfhCell('Yes')).toEqual({ ok: true, value: 1 });
     expect(parseWfhCell('maybe').ok).toBe(false);
+  });
+});
+
+describe('punch verification controls & location formatting', () => {
+  it('resolves 3-tier Superadmin -> Tenant Admin -> Employee GPS/Photo rules', () => {
+    // Locked by Superadmin (defaults to always enabled even if stale flags exist)
+    expect(
+      resolveEmployeePunchRequirements(
+        { sa_gps_control: 0, sa_photo_control: 0, gps_required: 0, photo_required: 0, emp_gps_override: 1 },
+        { gps_required: 0, photo_required: 0 }
+      )
+    ).toEqual({
+      gpsRequired: true,
+      photoRequired: true,
+      canAdminControlGps: false,
+      canAdminControlPhoto: false,
+      canPerEmployeeGps: false,
+      canPerEmployeePhoto: false,
+    });
+
+    // Unlocked by Superadmin, global off, per-employee override off -> follows tenant
+    expect(
+      resolveEmployeePunchRequirements(
+        { sa_gps_control: 1, sa_photo_control: 1, gps_required: 0, photo_required: 1, emp_gps_override: 0, emp_photo_override: 0 },
+        { gps_required: 1, photo_required: 0 }
+      )
+    ).toMatchObject({ gpsRequired: false, photoRequired: true });
+
+    // Unlocked by Superadmin + per-employee override on -> respects employee override or inherits tenant
+    expect(
+      resolveEmployeePunchRequirements(
+        { sa_gps_control: 1, sa_photo_control: 1, gps_required: 1, photo_required: 1, emp_gps_override: 1, emp_photo_override: 1 },
+        { gps_required: 0, photo_required: null }
+      )
+    ).toMatchObject({ gpsRequired: false, photoRequired: true });
+
+    expect(
+      resolveEmployeePunchRequirements(
+        { sa_gps_control: 1, sa_photo_control: 1, gps_required: 0, photo_required: 0, emp_gps_override: 1, emp_photo_override: 1 },
+        { gps_required: 1, photo_required: 0 }
+      )
+    ).toMatchObject({ gpsRequired: true, photoRequired: false });
+  });
+
+  it('formats no_gps and WFH punches cleanly', () => {
+    expect(formatPunchLocationText({ flags: 'no_gps' })).toBe('GPS Disabled');
+    expect(formatPunchLocationText({ flags: 'wfh,no_gps' })).toBe('WFH (GPS Disabled)');
+    expect(formatPunchLocationText({ flags: 'wfh', lat: 19.076, lng: 72.8777 })).toBe(
+      'WFH (19.07600, 72.87770)'
+    );
   });
 });

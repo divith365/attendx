@@ -76,11 +76,23 @@ export function checkGeofence(
   };
 }
 
-export function isWfhPunchFlags(flags?: string | null): boolean {
+export function hasPunchFlag(flags: string | null | undefined, flag: string): boolean {
   return (flags ?? '')
     .split(',')
     .map((f) => f.trim())
-    .includes('wfh');
+    .includes(flag);
+}
+
+export function isWfhPunchFlags(flags?: string | null): boolean {
+  return hasPunchFlag(flags, 'wfh');
+}
+
+export function isNoGpsPunchFlags(flags?: string | null): boolean {
+  return hasPunchFlag(flags, 'no_gps');
+}
+
+export function isNoPhotoPunchFlags(flags?: string | null): boolean {
+  return hasPunchFlag(flags, 'no_photo');
 }
 
 export function formatPunchLocationText(punch?: {
@@ -91,6 +103,7 @@ export function formatPunchLocationText(punch?: {
 } | null): string {
   if (!punch) return '—';
   const isWfh = isWfhPunchFlags(punch.flags);
+  const noGps = isNoGpsPunchFlags(punch.flags);
   if (punch.location_name) {
     return isWfh ? `${punch.location_name} (WFH)` : punch.location_name;
   }
@@ -103,8 +116,80 @@ export function formatPunchLocationText(punch?: {
     ) {
       return `WFH (${punch.lat.toFixed(5)}, ${punch.lng.toFixed(5)})`;
     }
-    return 'WFH';
+    return noGps ? 'WFH (GPS Disabled)' : 'WFH';
+  }
+  if (noGps) {
+    return 'GPS Disabled';
   }
   return '—';
 }
+
+export interface EffectivePunchRequirements {
+  gpsRequired: boolean;
+  photoRequired: boolean;
+  canAdminControlGps: boolean;
+  canAdminControlPhoto: boolean;
+  canPerEmployeeGps: boolean;
+  canPerEmployeePhoto: boolean;
+}
+
+/**
+ * Resolves effective GPS and Photo enforcement from the 3-tier hierarchy:
+ * Superadmin tenant unlock -> Tenant Admin global & override settings -> Employee override.
+ */
+export function resolveEmployeePunchRequirements(
+  settings: {
+    sa_gps_control?: number | null;
+    sa_photo_control?: number | null;
+    gps_required?: number | null;
+    photo_required?: number | null;
+    emp_gps_override?: number | null;
+    emp_photo_override?: number | null;
+  },
+  employee?: {
+    gps_required?: number | null;
+    photo_required?: number | null;
+  } | null
+): EffectivePunchRequirements {
+  const canAdminControlGps = settings.sa_gps_control === 1;
+  const canAdminControlPhoto = settings.sa_photo_control === 1;
+  const canPerEmployeeGps = canAdminControlGps && settings.emp_gps_override === 1;
+  const canPerEmployeePhoto = canAdminControlPhoto && settings.emp_photo_override === 1;
+
+  let gpsRequired = true;
+  if (canAdminControlGps) {
+    if (
+      canPerEmployeeGps &&
+      employee &&
+      (employee.gps_required === 0 || employee.gps_required === 1)
+    ) {
+      gpsRequired = employee.gps_required === 1;
+    } else {
+      gpsRequired = settings.gps_required !== 0;
+    }
+  }
+
+  let photoRequired = true;
+  if (canAdminControlPhoto) {
+    if (
+      canPerEmployeePhoto &&
+      employee &&
+      (employee.photo_required === 0 || employee.photo_required === 1)
+    ) {
+      photoRequired = employee.photo_required === 1;
+    } else {
+      photoRequired = settings.photo_required !== 0;
+    }
+  }
+
+  return {
+    gpsRequired,
+    photoRequired,
+    canAdminControlGps,
+    canAdminControlPhoto,
+    canPerEmployeeGps,
+    canPerEmployeePhoto,
+  };
+}
+
 

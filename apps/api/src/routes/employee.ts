@@ -8,6 +8,7 @@ import {
   isWeeklyOffDate,
   MIN_REGISTRATION_QUALITY_SCORE,
   parseWeeklyOffDays,
+  resolveEmployeePunchRequirements,
   type Location,
   type Punch,
 } from '@attendance/shared';
@@ -39,13 +40,15 @@ function buildPunchAuditSummary(params: {
   threshold: number;
   distanceM: number | null;
   locationName: string | null;
-  accuracy: number;
+  accuracy: number | null;
   minGpsAccuracyM: number;
   newDevice: number;
   sharedOwnerName?: string | null;
   isWfh?: boolean;
-  lat?: number;
-  lng?: number;
+  gpsDisabled?: boolean;
+  photoDisabled?: boolean;
+  lat?: number | null;
+  lng?: number | null;
 }): { action: string; summary: string } {
   const dir = params.type.toUpperCase();
   const scoreTxt = params.score !== null ? params.score.toFixed(2) : 'N/A';
@@ -55,13 +58,17 @@ function buildPunchAuditSummary(params: {
     params.isWfh && typeof params.lat === 'number' && typeof params.lng === 'number'
       ? `WFH (${params.lat.toFixed(5)}, ${params.lng.toFixed(5)})`
       : params.isWfh
-        ? 'WFH'
+        ? params.gpsDisabled
+          ? 'WFH (GPS off)'
+          : 'WFH'
         : null;
 
   if (params.status === 'accepted') {
-    const parts = [`score ${scoreTxt}`];
+    const parts = [params.photoDisabled ? 'photo off' : `score ${scoreTxt}`];
     if (wfhCoordTxt) {
       parts.push(wfhCoordTxt);
+    } else if (params.gpsDisabled) {
+      parts.push('GPS off');
     } else if (distTxt && params.locationName) {
       parts.push(`${distTxt} from ${params.locationName}`);
     }
@@ -87,7 +94,9 @@ function buildPunchAuditSummary(params: {
       }`;
       break;
     case 'poor_gps_accuracy':
-      summary = `${params.employeeName} tried punch ${dir} with poor GPS accuracy (${Math.round(params.accuracy)}m > ${params.minGpsAccuracyM}m)`;
+      summary = `${params.employeeName} tried punch ${dir} with poor GPS accuracy (${
+        params.accuracy !== null ? `${Math.round(params.accuracy)}m` : 'N/A'
+      } > ${params.minGpsAccuracyM}m)`;
       break;
     case 'no_assigned_location':
       summary = `${params.employeeName} tried punch ${dir} without an assigned work site`;
@@ -332,7 +341,7 @@ employeeRoutes.get('/me/status', async (c) => {
   const tenantId = session.tenant_id!;
 
   const emp = await c.env.DB.prepare(
-    'SELECT id, emp_code, name, phone, shift_id, face_consent_at, active, rereg_requested, wfh_allowed FROM employees WHERE id = ? AND tenant_id = ?'
+    'SELECT id, emp_code, name, phone, shift_id, face_consent_at, active, rereg_requested, wfh_allowed, gps_required, photo_required FROM employees WHERE id = ? AND tenant_id = ?'
   )
     .bind(session.sub, tenantId)
     .first<{
@@ -345,6 +354,8 @@ employeeRoutes.get('/me/status', async (c) => {
       active: number;
       rereg_requested: number;
       wfh_allowed: number;
+      gps_required: number | null;
+      photo_required: number | null;
     }>();
 
   if (!emp) {
@@ -386,12 +397,17 @@ employeeRoutes.get('/me/status', async (c) => {
     settings.one_punch_per_day !== 0 &&
     !openPunch &&
     hasCompletedDailyAttendanceFromRows(todayPunches, session.timezone, nowIso);
+  const effectiveReqs = resolveEmployeePunchRequirements(settings, emp);
 
   return c.json({
     employee: {
       ...emp,
       face_count: faceCountsRow?.approved_cnt ?? 0,
       pending_face_count: faceCountsRow?.pending_cnt ?? 0,
+    },
+    effective_requirements: {
+      gps_required: effectiveReqs.gpsRequired,
+      photo_required: effectiveReqs.photoRequired,
     },
     open_punch: openPunch,
     daily_completed: dailyCompleted,
@@ -447,27 +463,23 @@ employeeRoutes.post('/punch', async (c) => {
     return c.json({ error: 'Punch type must be in or out' }, 400);
   }
 
-  const lat = Number(form.get('lat'));
-  const lng = Number(form.get('lng'));
-  const accuracy = Number(form.get('accuracy'));
-  const scoreRaw = form.get('score');
-  const matchScore =
-    scoreRaw !== null && scoreRaw !== '' && Number.isFinite(Number(scoreRaw))
-      ? Number(scoreRaw)
-      : null;
-  const livenessRaw = String(form.get('liveness') ?? '');
-  const livenessPassed = livenessRaw === 'true' || livenessRaw === '1' ? 1 : 0;
-
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(accuracy)) {
-    return c.json({ error: 'Valid GPS coordinates (lat, lng, accuracy) are required' }, 400);
-  }
-
   const parseOptNum = (key: string): number | null => {
     const v = form.get(key);
     if (v === null || v === '') return null;
     const n = Number(v);
     return Number.isFinite(n) ? n : null;
   };
+  const rawLat = parseOptNum('lat');
+  const rawLng = parseOptNum('lng');
+  const rawAccuracy = parseOptNum('accuracy');
+  const scoreRaw = form.get('score');
+  const matchScore =
+    scoreRaw !== null && scoreRaw !== '' && Number.isFinite(Number(scoreRaw))
+      ? Number(scoreRaw)
+      : null;
+  const livenessRaw = String(form.get('liveness') ?? '');
+  const livenessPassedRaw = livenessRaw === 'true' || livenessRaw === '1' ? 1 : 0;
+
   const faceDetScore = parseOptNum('face_det_score');
   const faceSizePx = parseOptNum('face_size_px');
   const brightness = parseOptNum('brightness');
@@ -504,27 +516,23 @@ employeeRoutes.post('/punch', async (c) => {
       ? (selfieRaw as { arrayBuffer: () => Promise<ArrayBuffer>; type?: string })
       : null;
 
-  // Run independent employee, status, settings, location, own-face, device, and selfie buffer reads in parallel
-  const [emp, openPunch, settings, allowedLocations, ownFacesRes, deviceRows, selfieBuf] =
-    await Promise.all([
-      c.env.DB.prepare(
-        'SELECT id, shift_id, active, wfh_allowed FROM employees WHERE id = ? AND tenant_id = ?'
-      )
-        .bind(session.sub, tenantId)
-        .first<{ id: string; shift_id: string | null; active: number; wfh_allowed: number }>(),
-      findOpenPunchIn(c.env.DB, tenantId, session.sub),
-      getTenantSettings(c.env.DB, tenantId),
-      getEmployeeLocations(c.env.DB, tenantId, session.sub),
-      c.env.DB.prepare(
-        `SELECT id, employee_id, descriptor_json
-         FROM employee_faces
-         WHERE tenant_id = ? AND employee_id = ? AND status = 'approved'`
-      )
-        .bind(tenantId, session.sub)
-        .all<{ id: string; employee_id: string; descriptor_json: string }>(),
-      fetchEmployeeAndSharedDevices(c.env.DB, tenantId, session.sub, deviceId),
-      selfieFile ? selfieFile.arrayBuffer() : Promise.resolve(null),
-    ]);
+  const [emp, openPunch, settings, deviceRows] = await Promise.all([
+    c.env.DB.prepare(
+      'SELECT id, shift_id, active, wfh_allowed, gps_required, photo_required FROM employees WHERE id = ? AND tenant_id = ?'
+    )
+      .bind(session.sub, tenantId)
+      .first<{
+        id: string;
+        shift_id: string | null;
+        active: number;
+        wfh_allowed: number;
+        gps_required: number | null;
+        photo_required: number | null;
+      }>(),
+    findOpenPunchIn(c.env.DB, tenantId, session.sub),
+    getTenantSettings(c.env.DB, tenantId),
+    fetchEmployeeAndSharedDevices(c.env.DB, tenantId, session.sub, deviceId),
+  ]);
 
   if (!emp || emp.active !== 1) {
     return c.json({ error: 'Employee not active' }, 403);
@@ -541,34 +549,56 @@ employeeRoutes.post('/punch', async (c) => {
       409
     );
   }
+
+  const { gpsRequired, photoRequired } = resolveEmployeePunchRequirements(settings, emp);
+  if (gpsRequired && (rawLat === null || rawLng === null || rawAccuracy === null)) {
+    return c.json({ error: 'Valid GPS coordinates (lat, lng, accuracy) are required' }, 400);
+  }
+
+  const lat = gpsRequired ? rawLat : null;
+  const lng = gpsRequired ? rawLng : null;
+  const accuracy = gpsRequired ? rawAccuracy : null;
+
+  const serverTime = new Date().toISOString();
+  const [shift, dailyCompleted, allowedLocations, ownFacesRes, otherFacesRes, selfieBuf] =
+    await Promise.all([
+      getEmployeeShift(c.env.DB, tenantId, emp.shift_id),
+      type === 'in' && settings.one_punch_per_day !== 0
+        ? hasCompletedDailyAttendance(
+            c.env.DB,
+            tenantId,
+            session.sub,
+            session.timezone,
+            serverTime
+          )
+        : Promise.resolve(false),
+      gpsRequired ? getEmployeeLocations(c.env.DB, tenantId, session.sub) : Promise.resolve([]),
+      photoRequired
+        ? c.env.DB.prepare(
+            `SELECT id, employee_id, descriptor_json
+             FROM employee_faces
+             WHERE tenant_id = ? AND employee_id = ? AND status = 'approved'`
+          )
+            .bind(tenantId, session.sub)
+            .all<{ id: string; employee_id: string; descriptor_json: string }>()
+        : Promise.resolve({ results: [] as Array<{ id: string; employee_id: string; descriptor_json: string }> }),
+      // Only scan active coworkers' faces when photo & lookalike detection are enabled
+      photoRequired && probeDescriptor && settings.lookalike_margin > 0
+        ? c.env.DB.prepare(
+            `SELECT f.id, f.employee_id, f.descriptor_json
+             FROM employee_faces f
+             INNER JOIN employees e ON e.id = f.employee_id AND e.tenant_id = f.tenant_id
+             WHERE f.tenant_id = ? AND f.employee_id != ? AND e.active = 1 AND f.status = 'approved'`
+          )
+            .bind(tenantId, session.sub)
+            .all<{ id: string; employee_id: string; descriptor_json: string }>()
+        : Promise.resolve(null),
+      photoRequired && selfieFile ? selfieFile.arrayBuffer() : Promise.resolve(null),
+    ]);
+
   if (selfieBuf && selfieBuf.byteLength > 2 * 1024 * 1024) {
     return c.json({ error: 'Selfie exceeds 2 MB limit' }, 400);
   }
-
-  const serverTime = new Date().toISOString();
-  const [shift, dailyCompleted, otherFacesRes] = await Promise.all([
-    getEmployeeShift(c.env.DB, tenantId, emp.shift_id),
-    type === 'in' && settings.one_punch_per_day !== 0
-      ? hasCompletedDailyAttendance(
-          c.env.DB,
-          tenantId,
-          session.sub,
-          session.timezone,
-          serverTime
-        )
-      : Promise.resolve(false),
-    // Only scan active coworkers' faces when lookalike detection is explicitly enabled (> 0)
-    probeDescriptor && settings.lookalike_margin > 0
-      ? c.env.DB.prepare(
-          `SELECT f.id, f.employee_id, f.descriptor_json
-           FROM employee_faces f
-           INNER JOIN employees e ON e.id = f.employee_id AND e.tenant_id = f.tenant_id
-           WHERE f.tenant_id = ? AND f.employee_id != ? AND e.active = 1 AND f.status = 'approved'`
-        )
-          .bind(tenantId, session.sub)
-          .all<{ id: string; employee_id: string; descriptor_json: string }>()
-      : Promise.resolve(null),
-  ]);
 
   if (dailyCompleted) {
     return c.json(
@@ -580,7 +610,10 @@ employeeRoutes.post('/punch', async (c) => {
     );
   }
 
-  const geofence = checkGeofence(lat, lng, allowedLocations);
+  const geofence =
+    gpsRequired && lat !== null && lng !== null
+      ? checkGeofence(lat, lng, allowedLocations)
+      : { inside: false, location: null, distance_m: null };
   const approvedFaceCount = ownFacesRes.results.length;
   const { existingDevice, ownCount, sharedOwner, newDevice } = evaluateEmployeeDevice(
     deviceRows,
@@ -591,13 +624,15 @@ employeeRoutes.post('/punch', async (c) => {
   let status: 'accepted' | 'pending' | 'rejected' = 'accepted';
   let reason: string | null = null;
   let flags: string | null = null;
+  if (!gpsRequired) flags = appendFlag(flags, 'no_gps');
+  if (!photoRequired) flags = appendFlag(flags, 'no_photo');
 
-  let bestDistance: number | null = matchScore;
+  let bestDistance: number | null = photoRequired ? matchScore : null;
   let bestFaceId: string | null = null;
   let nearestOtherDist: number | null = null;
   let nearestOtherEmpId: string | null = null;
 
-  if (probeDescriptor) {
+  if (photoRequired && probeDescriptor) {
     let ownBest = Infinity;
     for (const tf of ownFacesRes.results) {
       try {
@@ -637,7 +672,8 @@ employeeRoutes.post('/punch', async (c) => {
     }
   }
 
-  const effectiveScore = bestDistance ?? matchScore;
+  const effectiveScore = photoRequired ? (bestDistance ?? matchScore) : null;
+  const livenessPassed = photoRequired ? livenessPassedRaw : null;
 
   const isWfhEnabled = emp.wfh_allowed === 1;
   let isWfhPunch = false;
@@ -647,17 +683,17 @@ employeeRoutes.post('/punch', async (c) => {
     status = 'rejected';
     reason = 'shared_device';
     flags = appendFlag(flags, 'shared_device');
-  } else if (!isWfhEnabled && accuracy > settings.min_gps_accuracy_m) {
+  } else if (gpsRequired && !isWfhEnabled && accuracy !== null && accuracy > settings.min_gps_accuracy_m) {
     status = 'rejected';
     reason = 'poor_gps_accuracy';
-  } else if (!isWfhEnabled && allowedLocations.length === 0) {
+  } else if (gpsRequired && !isWfhEnabled && allowedLocations.length === 0) {
     status = 'rejected';
     reason = 'no_assigned_location';
-  } else if (!isWfhEnabled && !geofence.inside) {
+  } else if (gpsRequired && !isWfhEnabled && !geofence.inside) {
     status = 'rejected';
     reason = 'outside_fence';
   } else {
-    if (isWfhEnabled && !geofence.inside) {
+    if (isWfhEnabled && (!gpsRequired || !geofence.inside)) {
       isWfhPunch = true;
       flags = appendFlag(flags, 'wfh');
     }
@@ -688,24 +724,27 @@ employeeRoutes.post('/punch', async (c) => {
     }
 
     if (status === 'accepted') {
-      if (settings.liveness_required === 1 && livenessPassed !== 1) {
-        status = 'rejected';
-        reason = 'liveness_failed';
-      } else if (approvedFaceCount === 0) {
-        status = 'pending';
-        reason = 'no_registered_faces';
-      } else if (effectiveScore === null || effectiveScore > settings.match_threshold) {
-        status = 'rejected';
-        reason = 'face_mismatch';
-      } else if (
-        settings.lookalike_margin > 0 &&
-        nearestOtherDist !== null &&
-        (nearestOtherDist <= effectiveScore || nearestOtherDist - effectiveScore < settings.lookalike_margin)
-      ) {
-        status = 'pending';
-        reason = 'lookalike_flag';
-        flags = appendFlag(flags, 'lookalike');
-      } else if (newDevice === 1 && settings.require_device_approval !== 0) {
+      if (photoRequired) {
+        if (settings.liveness_required === 1 && livenessPassed !== 1) {
+          status = 'rejected';
+          reason = 'liveness_failed';
+        } else if (approvedFaceCount === 0) {
+          status = 'pending';
+          reason = 'no_registered_faces';
+        } else if (effectiveScore === null || effectiveScore > settings.match_threshold) {
+          status = 'rejected';
+          reason = 'face_mismatch';
+        } else if (
+          settings.lookalike_margin > 0 &&
+          nearestOtherDist !== null &&
+          (nearestOtherDist <= effectiveScore || nearestOtherDist - effectiveScore < settings.lookalike_margin)
+        ) {
+          status = 'pending';
+          reason = 'lookalike_flag';
+          flags = appendFlag(flags, 'lookalike');
+        }
+      }
+      if (status === 'accepted' && newDevice === 1 && settings.require_device_approval !== 0) {
         status = 'pending';
         reason = 'new_device_approval';
         flags = appendFlag(flags, 'new_device');
@@ -714,21 +753,24 @@ employeeRoutes.post('/punch', async (c) => {
   }
 
   const auditSampled =
-    status === 'accepted' && settings.audit_sample_pct > 0 && Math.random() * 100 < settings.audit_sample_pct
+    photoRequired &&
+    status === 'accepted' &&
+    settings.audit_sample_pct > 0 &&
+    Math.random() * 100 < settings.audit_sample_pct
       ? 1
       : 0;
 
   const punchId = crypto.randomUUID();
-  const hasSelfie = Boolean(selfieBuf && selfieBuf.byteLength > 0);
+  const hasSelfie = Boolean(photoRequired && selfieBuf && selfieBuf.byteLength > 0);
   const selfieR2Key = hasSelfie ? `tenants/${tenantId}/selfies/${punchId}.jpg` : null;
 
-  const locationId = isWfhPunch ? null : (geofence.location?.id ?? null);
-  const locationName = isWfhPunch ? null : (geofence.location?.name ?? null);
-  const roundedFaceSizePx = faceSizePx !== null ? Math.round(faceSizePx) : null;
-  const roundedLivenessMs = livenessMs !== null ? Math.round(livenessMs) : null;
+  const locationId = isWfhPunch || !gpsRequired ? null : (geofence.location?.id ?? null);
+  const locationName = isWfhPunch || !gpsRequired ? null : (geofence.location?.name ?? null);
+  const roundedFaceSizePx = photoRequired && faceSizePx !== null ? Math.round(faceSizePx) : null;
+  const roundedLivenessMs = photoRequired && livenessMs !== null ? Math.round(livenessMs) : null;
 
   const dbWrites: D1PreparedStatement[] = [];
-  if (status === 'accepted' && bestFaceId) {
+  if (photoRequired && status === 'accepted' && bestFaceId) {
     dbWrites.push(
       c.env.DB.prepare(
         'UPDATE employee_faces SET best_match_count = best_match_count + 1 WHERE id = ? AND tenant_id = ?'
@@ -786,10 +828,10 @@ employeeRoutes.post('/punch', async (c) => {
       bestDistance,
       nearestOtherDist,
       nearestOtherEmpId,
-      faceDetScore,
+      photoRequired ? faceDetScore : null,
       roundedFaceSizePx,
-      brightness,
-      blurScore,
+      photoRequired ? brightness : null,
+      photoRequired ? blurScore : null,
       roundedLivenessMs,
       phoneModel,
       platformName,
@@ -812,6 +854,8 @@ employeeRoutes.post('/punch', async (c) => {
     newDevice,
     sharedOwnerName: sharedOwner?.employee_name ?? null,
     isWfh: isWfhPunch,
+    gpsDisabled: !gpsRequired,
+    photoDisabled: !photoRequired,
     lat,
     lng,
   });
@@ -832,12 +876,20 @@ employeeRoutes.post('/punch', async (c) => {
         score: effectiveScore,
         threshold: settings.match_threshold,
         distance_m: geofence.distance_m !== null ? Math.round(geofence.distance_m) : null,
-        accuracy: Math.round(accuracy),
+        accuracy: accuracy !== null ? Math.round(accuracy) : null,
         location: isWfhPunch
-          ? `WFH (${lat.toFixed(5)}, ${lng.toFixed(5)})`
-          : locationName,
-        lat: isWfhPunch ? lat : undefined,
-        lng: isWfhPunch ? lng : undefined,
+          ? lat !== null && lng !== null
+            ? `WFH (${lat.toFixed(5)}, ${lng.toFixed(5)})`
+            : !gpsRequired
+              ? 'WFH (GPS Disabled)'
+              : 'WFH'
+          : !gpsRequired
+            ? 'GPS Disabled'
+            : locationName,
+        lat: isWfhPunch && lat !== null ? lat : undefined,
+        lng: isWfhPunch && lng !== null ? lng : undefined,
+        gps_required: gpsRequired,
+        photo_required: photoRequired,
         new_device: newDevice === 1,
         flags,
       },

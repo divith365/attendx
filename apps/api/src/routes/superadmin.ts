@@ -150,10 +150,17 @@ async function withTenantLogoUrl<T extends Record<string, unknown>>(
 superadminRoutes.get('/tenants', async (c) => {
   const rows = await c.env.DB.prepare(
     `SELECT t.*,
+       COALESCE(s.sa_gps_control, 0) as sa_gps_control,
+       COALESCE(s.sa_photo_control, 0) as sa_photo_control,
+       COALESCE(s.gps_required, 1) as gps_required,
+       COALESCE(s.photo_required, 1) as photo_required,
+       COALESCE(s.emp_gps_override, 0) as emp_gps_override,
+       COALESCE(s.emp_photo_override, 0) as emp_photo_override,
        (SELECT COUNT(*) FROM admins a WHERE a.tenant_id = t.id AND a.active = 1) as admin_count,
        (SELECT COUNT(*) FROM employees e WHERE e.tenant_id = t.id AND e.active = 1) as employee_count,
        (SELECT COUNT(*) FROM punches p WHERE p.tenant_id = t.id) as punch_count
      FROM tenants t
+     LEFT JOIN settings s ON s.tenant_id = t.id
      ORDER BY t.created_at DESC`
   ).all<Record<string, unknown>>();
 
@@ -1018,6 +1025,66 @@ superadminRoutes.put('/tenants/:id/face-settings', async (c) => {
     oldValue: oldSettings,
     newValue: d,
     reason: 'Superadmin updated tenant face quality & threshold settings',
+  });
+
+  const updated = await getTenantSettings(c.env.DB, tenantId);
+  return c.json({ settings: updated });
+});
+
+const punchControlsSchema = z.object({
+  sa_gps_control: z.number().int().min(0).max(1),
+  sa_photo_control: z.number().int().min(0).max(1),
+});
+
+superadminRoutes.put('/tenants/:id/punch-controls', async (c) => {
+  const session = c.get('session');
+  const tenantId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = punchControlsSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid punch controls payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const tenant = await c.env.DB.prepare('SELECT id FROM tenants WHERE id = ?').bind(tenantId).first();
+  if (!tenant) return c.json({ error: 'Tenant not found' }, 404);
+
+  const oldSettings = await getTenantSettings(c.env.DB, tenantId);
+  const { sa_gps_control, sa_photo_control } = parsed.data;
+  const now = new Date().toISOString();
+
+  await c.env.DB.prepare(
+    `INSERT INTO settings (
+       tenant_id, match_threshold, min_gps_accuracy_m, liveness_required,
+       selfie_retention_days, sa_gps_control, sa_photo_control, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(tenant_id) DO UPDATE SET
+       sa_gps_control = excluded.sa_gps_control,
+       sa_photo_control = excluded.sa_photo_control,
+       updated_at = excluded.updated_at`
+  )
+    .bind(
+      tenantId,
+      oldSettings.match_threshold,
+      oldSettings.min_gps_accuracy_m,
+      oldSettings.liveness_required,
+      oldSettings.selfie_retention_days,
+      sa_gps_control,
+      sa_photo_control,
+      now
+    )
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'superadmin',
+    actorId: session.sub,
+    action: 'superadmin_update_punch_controls',
+    oldValue: {
+      sa_gps_control: oldSettings.sa_gps_control,
+      sa_photo_control: oldSettings.sa_photo_control,
+    },
+    newValue: { sa_gps_control, sa_photo_control },
+    reason: `Superadmin updated tenant GPS/Photo control permissions (GPS=${sa_gps_control}, Photo=${sa_photo_control})`,
   });
 
   const updated = await getTenantSettings(c.env.DB, tenantId);

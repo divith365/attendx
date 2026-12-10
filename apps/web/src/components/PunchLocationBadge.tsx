@@ -1,7 +1,11 @@
 'use client';
 
-import { Home, MapPin } from 'lucide-react';
-import { formatPunchLocationText, isWfhPunchFlags } from '@attendance/shared';
+import { Home, MapPin, MapPinOff } from 'lucide-react';
+import {
+  formatPunchLocationText,
+  isNoGpsPunchFlags,
+  isWfhPunchFlags,
+} from '@attendance/shared';
 
 interface PunchLocationInfo {
   location_name?: string | null;
@@ -24,6 +28,7 @@ export function PunchLocationBadge({
   }
 
   const isWfh = isWfhPunchFlags(punch.flags);
+  const noGps = isNoGpsPunchFlags(punch.flags);
   const hasCoords =
     typeof punch.lat === 'number' &&
     typeof punch.lng === 'number' &&
@@ -32,6 +37,17 @@ export function PunchLocationBadge({
   const label = formatPunchLocationText(punch);
 
   if (!isWfh) {
+    if (noGps && !punch.location_name) {
+      return (
+        <span className="inline-flex items-center gap-1">
+          {prefix && <span className="text-slate-500">{prefix}</span>}
+          <span className="inline-flex items-center gap-0.5 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+            <MapPinOff className="h-2.5 w-2.5" />
+            GPS Disabled
+          </span>
+        </span>
+      );
+    }
     return (
       <span>
         {prefix}

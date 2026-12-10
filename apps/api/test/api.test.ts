@@ -2065,6 +2065,143 @@ describe('Multi-tenant SaaS Attendance API', () => {
     );
     expect(unbindRes.status).toBe(200);
 
+    // 12n. 3-tier GPS & Photo verification controls (Superadmin -> Admin -> Employee + bulk-settings)
+    // 12n-1: Admin cannot disable GPS/Photo or enable per-employee overrides while Superadmin gate is locked
+    const lockedAdminRes = await apiFetch('/api/admin/settings', adminAJar, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        match_threshold: 0.5,
+        min_gps_accuracy_m: 50,
+        liveness_required: 1,
+        selfie_retention_days: 90,
+        gps_required: 0,
+      }),
+    });
+    expect(lockedAdminRes.status).toBe(403);
+
+    const lockedEmpOverrideRes = await apiFetch(`/api/admin/employees/${empId}`, adminAJar, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gps_required: 0 }),
+    });
+    expect(lockedEmpOverrideRes.status).toBe(403);
+
+    // 12n-2: Superadmin unlocks GPS & Photo controls for Tenant A
+    const saUnlockRes = await apiFetch(
+      `/api/superadmin/tenants/${tAData.tenant.id}/punch-controls`,
+      saJar,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sa_gps_control: 1, sa_photo_control: 1 }),
+      }
+    );
+    expect(saUnlockRes.status).toBe(200);
+
+    // 12n-3: Admin enables per-employee GPS & Photo overrides (keeping global defaults ON)
+    const adminEnableOverridesRes = await apiFetch('/api/admin/settings', adminAJar, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        match_threshold: 0.5,
+        min_gps_accuracy_m: 50,
+        liveness_required: 1,
+        selfie_retention_days: 90,
+        one_punch_per_day: 0,
+        gps_required: 1,
+        photo_required: 1,
+        emp_gps_override: 1,
+        emp_photo_override: 1,
+      }),
+    });
+    expect(adminEnableOverridesRes.status).toBe(200);
+
+    // 12n-4: Create an employee with 0 registered faces, enable WFH + disable GPS & Photo via bulk-settings
+    const empFlexCreate = await apiFetch('/api/admin/employees', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emp_code: 'FLEX01',
+        name: 'Flex Worker',
+        phone: '9876543299',
+        pin: '112233',
+      }),
+    });
+    expect(empFlexCreate.status).toBe(201);
+    const { id: empFlexId } = (await empFlexCreate.json()) as { id: string };
+
+    const bulkSettingsRes = await apiFetch('/api/admin/employees/bulk-settings', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        employee_ids: [empFlexId],
+        wfh_allowed: 1,
+        gps_required: 0,
+        photo_required: 0,
+      }),
+    });
+    expect(bulkSettingsRes.status).toBe(200);
+
+    const empFlexJar = new CookieJar();
+    expect(
+      (
+        await apiFetch('/api/auth/login', empFlexJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenant_slug: 'acme',
+            phone: '9876543299',
+            pin: '112233',
+            role: 'employee',
+          }),
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await apiFetch('/api/auth/change-pin', empFlexJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ current_pin: '112233', new_pin: '445566' }),
+        })
+      ).status
+    ).toBe(200);
+
+    const flexStatusJson = (await (await apiFetch('/api/me/status', empFlexJar)).json()) as {
+      effective_requirements: { gps_required: boolean; photo_required: boolean };
+    };
+    expect(flexStatusJson.effective_requirements).toEqual({
+      gps_required: false,
+      photo_required: false,
+    });
+
+    // 12n-5: Punch IN with NO GPS coords and NO selfie/face photos succeeds cleanly as accepted
+    const flexPunchForm = new FormData();
+    flexPunchForm.append('type', 'in');
+    const flexPunchRes = await apiFetch('/api/punch', empFlexJar, {
+      method: 'POST',
+      headers: { 'X-Device-Id': 'dev-flex-1' },
+      body: flexPunchForm,
+    });
+    expect(flexPunchRes.status).toBe(201);
+    const flexPunchJson = (await flexPunchRes.json()) as {
+      punch: {
+        status: string;
+        flags: string | null;
+        lat: number | null;
+        lng: number | null;
+        selfie_r2_key: string | null;
+      };
+    };
+    expect(flexPunchJson.punch.status).toBe('accepted');
+    expect(flexPunchJson.punch.lat).toBeNull();
+    expect(flexPunchJson.punch.lng).toBeNull();
+    expect(flexPunchJson.punch.selfie_r2_key).toBeNull();
+    expect(flexPunchJson.punch.flags).toContain('no_gps');
+    expect(flexPunchJson.punch.flags).toContain('no_photo');
+    expect(flexPunchJson.punch.flags).toContain('wfh');
+
     // 12b. Superadmin cannot delete the last admin, can add 2nd admin and delete 1st, then cannot delete remaining last admin
     const adminsBeforeRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}/admins`, saJar);
     expect(adminsBeforeRes.status).toBe(200);

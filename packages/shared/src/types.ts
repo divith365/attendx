@@ -65,6 +65,8 @@ export interface Employee {
   pending_face_count?: number;
   rereg_requested?: number;
   wfh_allowed?: number;
+  gps_required?: number | null;
+  photo_required?: number | null;
   avg_face_quality?: number | null;
 }
 
@@ -127,6 +129,12 @@ export interface TenantSettings {
   emp_code_start: string;
   block_shared_device: number;
   require_device_approval: number;
+  sa_gps_control: number;
+  sa_photo_control: number;
+  gps_required: number;
+  photo_required: number;
+  emp_gps_override: number;
+  emp_photo_override: number;
   updated_at: string;
 }
 
@@ -300,4 +308,10 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   emp_code_start: 'EMP001',
   block_shared_device: 1,
   require_device_approval: 1,
+  sa_gps_control: 0,
+  sa_photo_control: 0,
+  gps_required: 1,
+  photo_required: 1,
+  emp_gps_override: 0,
+  emp_photo_override: 0,
 };

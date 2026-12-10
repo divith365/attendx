@@ -10,6 +10,7 @@ import {
   Hourglass,
   LogOut,
   MapPin,
+  MapPinOff,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -21,6 +22,7 @@ import {
   formatDisplayTime,
   formatTenantAppName,
   pairAttendanceSessions,
+  resolveEmployeePunchRequirements,
   type Location,
   type Punch,
   type PunchType,
@@ -63,6 +65,12 @@ interface StatusPayload {
     pending_face_count?: number;
     rereg_requested?: number;
     wfh_allowed?: number;
+    gps_required?: number | null;
+    photo_required?: number | null;
+  };
+  effective_requirements?: {
+    gps_required: boolean;
+    photo_required: boolean;
   };
   open_punch: Punch | null;
   daily_completed?: boolean;
@@ -160,20 +168,26 @@ export default function EmployeePage() {
 
   const loadData = useCallback(async (refreshFaces = true) => {
     try {
-      const [st, hist, fc] = await Promise.all([
+      const [st, hist] = await Promise.all([
         apiRequest<StatusPayload>('/api/me/status'),
         apiRequest<{ punches: Array<Punch & { location_name?: string | null }> }>(
           '/api/me/history'
         ),
-        refreshFaces
-          ? apiRequest<{ faces: Array<{ descriptor: number[] }> }>('/api/me/faces')
-          : Promise.resolve(null),
       ]);
+      const photoReq =
+        st.effective_requirements?.photo_required ??
+        resolveEmployeePunchRequirements(st.settings, st.employee).photoRequired;
+      const fc =
+        refreshFaces && photoReq
+          ? await apiRequest<{ faces: Array<{ descriptor: number[] }> }>('/api/me/faces')
+          : null;
       lastStatusCheckRef.current = Date.now();
       setStatusData(st);
       setHistory(hist.punches);
       if (fc) {
         setDescriptors(fc.faces.map((f) => f.descriptor));
+      } else if (!photoReq) {
+        setDescriptors([]);
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load attendance data');
@@ -352,16 +366,26 @@ export default function EmployeePage() {
   // Pre-warm face models & single-shot GPS warmup (no continuous watchPosition battery drain)
   useEffect(() => {
     if (!statusData) return;
-    getFaceApi().catch(() => {});
-    if (statusData.settings.liveness_required !== 0) {
-      getFaceLandmarker().catch(() => {});
+    const reqs =
+      statusData.effective_requirements
+        ? {
+            gpsRequired: statusData.effective_requirements.gps_required,
+            photoRequired: statusData.effective_requirements.photo_required,
+          }
+        : resolveEmployeePunchRequirements(statusData.settings, statusData.employee);
+
+    if (reqs.photoRequired) {
+      getFaceApi().catch(() => {});
+      if (statusData.settings.liveness_required !== 0) {
+        getFaceLandmarker().catch(() => {});
+      }
     }
 
     let active = true;
     let geoPermStatus: PermissionStatus | null = null;
 
     const triggerWarmupIfNeeded = () => {
-      if (!active || document.visibilityState !== 'visible') return;
+      if (!reqs.gpsRequired || !active || document.visibilityState !== 'visible') return;
       const cached = cachedGpsRef.current;
       if (cached && Date.now() - cached.at < 15_000) return;
       void fetchGpsPreview({ maximumAge: 10000, userInitiated: false });
@@ -369,15 +393,21 @@ export default function EmployeePage() {
 
     if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
       Promise.allSettled([
-        navigator.permissions.query({ name: 'geolocation' as PermissionName }),
-        navigator.permissions.query({ name: 'camera' as PermissionName }),
+        reqs.gpsRequired
+          ? navigator.permissions.query({ name: 'geolocation' as PermissionName })
+          : Promise.resolve(null),
+        reqs.photoRequired
+          ? navigator.permissions.query({ name: 'camera' as PermissionName })
+          : Promise.resolve(null),
       ]).then(([geoRes, camRes]) => {
         if (!active) return;
-        const geoState = geoRes.status === 'fulfilled' ? geoRes.value.state : 'unknown';
-        const camState = camRes.status === 'fulfilled' ? camRes.value.state : 'unknown';
+        const geoState =
+          geoRes.status === 'fulfilled' && geoRes.value ? geoRes.value.state : 'unknown';
+        const camState =
+          camRes.status === 'fulfilled' && camRes.value ? camRes.value.state : 'unknown';
         setPermState({ geo: geoState, cam: camState });
 
-        if (geoRes.status === 'fulfilled') {
+        if (geoRes.status === 'fulfilled' && geoRes.value) {
           geoPermStatus = geoRes.value;
           geoPermStatus.onchange = () => {
             if (!geoPermStatus) return;
@@ -385,11 +415,11 @@ export default function EmployeePage() {
             if (geoPermStatus.state === 'granted') triggerWarmupIfNeeded();
           };
         }
-        if (geoState !== 'denied') {
+        if (reqs.gpsRequired && geoState !== 'denied') {
           triggerWarmupIfNeeded();
         }
       });
-    } else {
+    } else if (reqs.gpsRequired) {
       triggerWarmupIfNeeded();
     }
 
@@ -448,9 +478,14 @@ export default function EmployeePage() {
     if (statusRefreshing) return;
     setStatusRefreshing(true);
     try {
+      const gpsReq =
+        statusData?.effective_requirements?.gps_required ??
+        (statusData
+          ? resolveEmployeePunchRequirements(statusData.settings, statusData.employee).gpsRequired
+          : true);
       await Promise.all([
         loadData(),
-        fetchGpsPreview({ maximumAge: 5000, userInitiated: true }),
+        gpsReq ? fetchGpsPreview({ maximumAge: 5000, userInitiated: true }) : Promise.resolve(),
       ]);
     } finally {
       setStatusRefreshing(false);
@@ -504,341 +539,368 @@ export default function EmployeePage() {
     setResultPunch(null);
     setPunchType(type);
 
+    const reqs =
+      statusData.effective_requirements
+        ? {
+            gpsRequired: statusData.effective_requirements.gps_required,
+            photoRequired: statusData.effective_requirements.photo_required,
+          }
+        : resolveEmployeePunchRequirements(statusData.settings, statusData.employee);
+
     const isWfh = statusData.employee.wfh_allowed === 1;
-    // Run GPS in parallel whenever geo is already granted/warmed; only prompt sequentially when geo is still 'prompt'/'unknown'
-    const canParallelGps = permState.geo === 'granted' || gpsPreview !== null;
     let coords: { lat: number; lng: number; accuracy: number } | null = null;
     let parallelGpsPromise: Promise<{ lat: number; lng: number; accuracy: number }> | null = null;
 
-    if (canParallelGps) {
-      // Run live GPS in parallel while opening camera & verifying face (0ms wait)
-      parallelGpsPromise = validateCoords(statusData.settings.min_gps_accuracy_m, isWfh);
-      parallelGpsPromise.catch(() => {});
-      setStep('models');
-    } else {
-      // Sequential only when browser geolocation permission prompt may still appear
-      setStep('gps');
-      try {
-        coords = await validateCoords(statusData.settings.min_gps_accuracy_m, isWfh);
-      } catch (err) {
-        setStep('idle');
-        setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
-        return;
-      }
-      setStep('models');
-    }
-
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
-      setPermState((prev) => ({ ...prev, cam: 'granted' }));
-      streamRef.current = stream;
-    } catch {
-      setStep('idle');
-      setError('Camera permission denied. Allow camera access to punch.');
-      return;
-    }
-
-    const fastPunch = statusData.settings.liveness_required === 0;
-    setStep(fastPunch ? 'capturing' : 'liveness');
-    setLiveHint(fastPunch ? 'Warming up camera...' : '');
-    // Wait for video element to mount & play
-    await new Promise((r) => setTimeout(r, 150));
-    const video = videoRef.current;
-    if (!video) {
-      stopCamera();
-      setStep('idle');
-      return;
-    }
-    video.srcObject = stream;
-    await video.play();
-
-    // Ensure the camera stream has produced a real frame before running detection
-    const frameReadyDeadline = performance.now() + 2_000;
-    while (
-      (video.readyState < 2 || video.videoWidth === 0) &&
-      performance.now() < frameReadyDeadline &&
-      !cancelFlowRef.current
-    ) {
-      await new Promise((r) => setTimeout(r, 50));
-    }
-
-    if (cancelFlowRef.current) {
-      setStep('idle');
-      return;
-    }
-
-    const livenessStartMs = Date.now();
-    let livenessPassed = fastPunch;
-    let passedTurnChallenge = false;
-
-    if (!fastPunch) {
-      try {
-        const landmarker = await getFaceLandmarker();
-        let prevChallenge: LivenessChallengeType | null = null;
-
-        for (
-          let att = 1;
-          att <= LIVENESS_MAX_ATTEMPTS && !livenessPassed && !cancelFlowRef.current;
-          att++
-        ) {
-          let ch = pickRandomChallenge();
-          if (prevChallenge && ch === prevChallenge) {
-            const alt = (['blink', 'turn_left', 'turn_right'] as const).filter(
-              (c) => c !== prevChallenge
-            );
-            ch = alt[Math.floor(Math.random() * alt.length)];
-          }
-          prevChallenge = ch;
-
-          setAttempt(att);
-          setChallenge(ch);
-          setSecondsLeft(Math.ceil(LIVENESS_ATTEMPT_MS / 1000));
-          setLiveHint(getChallengeLabel(ch));
-
-          const tracker = createLivenessTracker();
-          const deadline = performance.now() + LIVENESS_ATTEMPT_MS;
-
-          while (performance.now() < deadline && !cancelFlowRef.current) {
-            const remaining = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
-            setSecondsLeft(remaining);
-
-            const frameStart = performance.now();
-            if (video.readyState >= 2) {
-              const { passed, metrics } = evaluateLivenessFrame(
-                landmarker,
-                video,
-                performance.now(),
-                ch,
-                tracker
-              );
-              setLiveHint(
-                metrics.faceDetected
-                  ? getChallengeLabel(ch)
-                  : 'Position your face clearly in the oval'
-              );
-              if (passed) {
-                livenessPassed = true;
-                passedTurnChallenge = ch === 'turn_left' || ch === 'turn_right';
-                break;
-              }
-            }
-            const elapsed = performance.now() - frameStart;
-            await new Promise((r) => setTimeout(r, Math.max(16, 40 - elapsed)));
-          }
+    if (reqs.gpsRequired) {
+      // Run GPS in parallel whenever geo is already granted/warmed; only prompt sequentially when geo is still 'prompt'/'unknown'
+      const canParallelGps = permState.geo === 'granted' || gpsPreview !== null;
+      if (canParallelGps && reqs.photoRequired) {
+        // Run live GPS in parallel while opening camera & verifying face (0ms wait)
+        parallelGpsPromise = validateCoords(statusData.settings.min_gps_accuracy_m, isWfh);
+        parallelGpsPromise.catch(() => {});
+        setStep('models');
+      } else {
+        // Sequential when geo permission prompt may appear or when photo is disabled
+        setStep('gps');
+        try {
+          coords = await validateCoords(statusData.settings.min_gps_accuracy_m, isWfh);
+        } catch (err) {
+          setStep('idle');
+          setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
+          return;
         }
-
-        // Wait briefly for a frontal face after a head-turn challenge before snapping the selfie
-        if (livenessPassed && passedTurnChallenge && !cancelFlowRef.current) {
-          setLiveHint('Great! Look straight at the camera...');
-          const settleDeadline = performance.now() + FRONTAL_SETTLE_MAX_MS;
-          const settleTracker = createLivenessTracker();
-          while (performance.now() < settleDeadline && !cancelFlowRef.current) {
-            const frameStart = performance.now();
-            if (video.readyState >= 2) {
-              const { metrics } = evaluateLivenessFrame(
-                landmarker,
-                video,
-                performance.now(),
-                'blink',
-                settleTracker
-              );
-              if (metrics.faceDetected && metrics.isFrontal) break;
-            }
-            const elapsed = performance.now() - frameStart;
-            await new Promise((r) => setTimeout(r, Math.max(16, 40 - elapsed)));
-          }
+        if (reqs.photoRequired) {
+          setStep('models');
         }
-      } catch {
-        stopCamera();
-        setStep('idle');
-        setError('Liveness models failed to load. Check network or retry.');
-        return;
       }
-
-      if (cancelFlowRef.current) {
-        setStep('idle');
-        return;
-      }
-
-      if (!livenessPassed) {
-        stopCamera();
-        setStep('idle');
-        setError(
-          'Liveness check timed out. Keep your face centered in good lighting and try again.'
-        );
-        return;
-      }
-    } else {
-      // Allow camera auto-exposure and focus to settle before auto-capturing
-      await new Promise((r) => setTimeout(r, FAST_PUNCH_WARMUP_MS));
-      if (cancelFlowRef.current) {
-        setStep('idle');
-        return;
-      }
-      setLiveHint('Look into the oval...');
     }
 
-    const livenessMs = fastPunch ? 0 : Math.max(0, Date.now() - livenessStartMs);
-    if (!fastPunch) {
-      setStep('matching');
-    }
-
-    let selfieBlob: Blob;
+    let selfieBlob: Blob | null = null;
     let score = 9.99;
     let telemetry: PunchFaceTelemetry | null = null;
+    let livenessPassed = true;
+    let livenessMs = 0;
 
-    try {
-      let faceApiReady = false;
-      try {
-        await getFaceApi();
-        faceApiReady = true;
-      } catch {
-        faceApiReady = false;
+    if (reqs.photoRequired) {
+      if (!reqs.gpsRequired) {
+        setStep('models');
       }
 
-      if (!faceApiReady) {
-        stopCamera();
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false,
+        });
+        setPermState((prev) => ({ ...prev, cam: 'granted' }));
+        streamRef.current = stream;
+      } catch {
         setStep('idle');
-        setError('Face verification models failed to load. Check network and retry.');
+        setError('Camera permission denied. Allow camera access to punch.');
         return;
       }
 
-      const retryWindowMs = fastPunch ? FAST_PUNCH_TIMEOUT_MS : 900;
-      const captureDeadline = performance.now() + retryWindowMs;
-      let capturedBlob: Blob | null = null;
-      let capturedTelemetry: PunchFaceTelemetry | null = null;
-      let capturedScore: number | null = null;
-      let fallbackBlob: Blob | null = null;
-      let fallbackTelemetry: PunchFaceTelemetry | null = null;
-      let fallbackScore = Infinity;
-      let mismatchDeadline: number | null = null;
-      let lastIssue: string | null = null;
+      const fastPunch = statusData.settings.liveness_required === 0;
+      setStep(fastPunch ? 'capturing' : 'liveness');
+      setLiveHint(fastPunch ? 'Warming up camera...' : '');
+      // Wait for video element to mount & play
+      await new Promise((r) => setTimeout(r, 150));
+      const video = videoRef.current;
+      if (!video) {
+        stopCamera();
+        setStep('idle');
+        return;
+      }
+      video.srcObject = stream;
+      await video.play();
 
-      do {
-        try {
-          const { blob, canvas } = await captureCompressedSelfie(video, 640, 0.7);
-          const t = await extractPunchFaceTelemetry(canvas);
-          const issue = getTelemetryQualityIssue(t, statusData.settings);
-          if (!issue) {
-            if (descriptors.length === 0) {
-              capturedBlob = blob;
-              capturedTelemetry = t;
-              capturedScore = 9.99;
-              break;
-            }
-            const dist = computeMinFaceDistance(t.descriptor, descriptors);
-            if (dist <= statusData.settings.match_threshold) {
-              capturedBlob = blob;
-              capturedTelemetry = t;
-              capturedScore = dist;
-              break;
-            }
-            if (dist < fallbackScore) {
-              fallbackBlob = blob;
-              fallbackTelemetry = t;
-              fallbackScore = dist;
-            }
-            if (mismatchDeadline === null) {
-              mismatchDeadline = Math.min(captureDeadline, performance.now() + 900);
-            }
-            lastIssue = 'Face did not match. Look straight at the camera.';
-            if (fastPunch) setLiveHint('Face not matched yet — look straight at camera');
-          } else {
-            lastIssue = issue;
-            if (fastPunch) setLiveHint(issue);
-          }
-        } catch (err) {
-          lastIssue =
-            err instanceof Error ? err.message : 'Face not clearly visible. Retry.';
-          if (fastPunch) setLiveHint(lastIssue);
-        }
-        const effectiveDeadline =
-          mismatchDeadline !== null ? Math.min(captureDeadline, mismatchDeadline) : captureDeadline;
-        if (performance.now() >= effectiveDeadline || cancelFlowRef.current) break;
-        await new Promise((r) => setTimeout(r, 180));
-      } while (
-        performance.now() <
-          (mismatchDeadline !== null ? Math.min(captureDeadline, mismatchDeadline) : captureDeadline) &&
+      // Ensure the camera stream has produced a real frame before running detection
+      const frameReadyDeadline = performance.now() + 2_000;
+      while (
+        (video.readyState < 2 || video.videoWidth === 0) &&
+        performance.now() < frameReadyDeadline &&
         !cancelFlowRef.current
-      );
+      ) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
 
       if (cancelFlowRef.current) {
         setStep('idle');
         return;
       }
 
-      const finalBlob = capturedBlob ?? fallbackBlob;
-      const finalTelemetry = capturedTelemetry ?? fallbackTelemetry;
-      const finalScore =
-        capturedScore ?? (Number.isFinite(fallbackScore) ? fallbackScore : null);
+      const livenessStartMs = Date.now();
+      livenessPassed = fastPunch;
+      let passedTurnChallenge = false;
 
-      if (!finalBlob || !finalTelemetry || finalScore === null) {
+      if (!fastPunch) {
+        try {
+          const landmarker = await getFaceLandmarker();
+          let prevChallenge: LivenessChallengeType | null = null;
+
+          for (
+            let att = 1;
+            att <= LIVENESS_MAX_ATTEMPTS && !livenessPassed && !cancelFlowRef.current;
+            att++
+          ) {
+            let ch = pickRandomChallenge();
+            if (prevChallenge && ch === prevChallenge) {
+              const alt = (['blink', 'turn_left', 'turn_right'] as const).filter(
+                (c) => c !== prevChallenge
+              );
+              ch = alt[Math.floor(Math.random() * alt.length)];
+            }
+            prevChallenge = ch;
+
+            setAttempt(att);
+            setChallenge(ch);
+            setSecondsLeft(Math.ceil(LIVENESS_ATTEMPT_MS / 1000));
+            setLiveHint(getChallengeLabel(ch));
+
+            const tracker = createLivenessTracker();
+            const deadline = performance.now() + LIVENESS_ATTEMPT_MS;
+
+            while (performance.now() < deadline && !cancelFlowRef.current) {
+              const remaining = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+              setSecondsLeft(remaining);
+
+              const frameStart = performance.now();
+              if (video.readyState >= 2) {
+                const { passed, metrics } = evaluateLivenessFrame(
+                  landmarker,
+                  video,
+                  performance.now(),
+                  ch,
+                  tracker
+                );
+                setLiveHint(
+                  metrics.faceDetected
+                    ? getChallengeLabel(ch)
+                    : 'Position your face clearly in the oval'
+                );
+                if (passed) {
+                  livenessPassed = true;
+                  passedTurnChallenge = ch === 'turn_left' || ch === 'turn_right';
+                  break;
+                }
+              }
+              const elapsed = performance.now() - frameStart;
+              await new Promise((r) => setTimeout(r, Math.max(16, 40 - elapsed)));
+            }
+          }
+
+          // Wait briefly for a frontal face after a head-turn challenge before snapping the selfie
+          if (livenessPassed && passedTurnChallenge && !cancelFlowRef.current) {
+            setLiveHint('Great! Look straight at the camera...');
+            const settleDeadline = performance.now() + FRONTAL_SETTLE_MAX_MS;
+            const settleTracker = createLivenessTracker();
+            while (performance.now() < settleDeadline && !cancelFlowRef.current) {
+              const frameStart = performance.now();
+              if (video.readyState >= 2) {
+                const { metrics } = evaluateLivenessFrame(
+                  landmarker,
+                  video,
+                  performance.now(),
+                  'blink',
+                  settleTracker
+                );
+                if (metrics.faceDetected && metrics.isFrontal) break;
+              }
+              const elapsed = performance.now() - frameStart;
+              await new Promise((r) => setTimeout(r, Math.max(16, 40 - elapsed)));
+            }
+          }
+        } catch {
+          stopCamera();
+          setStep('idle');
+          setError('Liveness models failed to load. Check network or retry.');
+          return;
+        }
+
+        if (cancelFlowRef.current) {
+          setStep('idle');
+          return;
+        }
+
+        if (!livenessPassed) {
+          stopCamera();
+          setStep('idle');
+          setError(
+            'Liveness check timed out. Keep your face centered in good lighting and try again.'
+          );
+          return;
+        }
+      } else {
+        // Allow camera auto-exposure and focus to settle before auto-capturing
+        await new Promise((r) => setTimeout(r, FAST_PUNCH_WARMUP_MS));
+        if (cancelFlowRef.current) {
+          setStep('idle');
+          return;
+        }
+        setLiveHint('Look into the oval...');
+      }
+
+      livenessMs = fastPunch ? 0 : Math.max(0, Date.now() - livenessStartMs);
+      if (!fastPunch) {
+        setStep('matching');
+      }
+
+      try {
+        let faceApiReady = false;
+        try {
+          await getFaceApi();
+          faceApiReady = true;
+        } catch {
+          faceApiReady = false;
+        }
+
+        if (!faceApiReady) {
+          stopCamera();
+          setStep('idle');
+          setError('Face verification models failed to load. Check network and retry.');
+          return;
+        }
+
+        const retryWindowMs = fastPunch ? FAST_PUNCH_TIMEOUT_MS : 900;
+        const captureDeadline = performance.now() + retryWindowMs;
+        let capturedBlob: Blob | null = null;
+        let capturedTelemetry: PunchFaceTelemetry | null = null;
+        let capturedScore: number | null = null;
+        let fallbackBlob: Blob | null = null;
+        let fallbackTelemetry: PunchFaceTelemetry | null = null;
+        let fallbackScore = Infinity;
+        let mismatchDeadline: number | null = null;
+        let lastIssue: string | null = null;
+
+        do {
+          try {
+            const { blob, canvas } = await captureCompressedSelfie(video, 640, 0.7);
+            const t = await extractPunchFaceTelemetry(canvas);
+            const issue = getTelemetryQualityIssue(t, statusData.settings);
+            if (!issue) {
+              if (descriptors.length === 0) {
+                capturedBlob = blob;
+                capturedTelemetry = t;
+                capturedScore = 9.99;
+                break;
+              }
+              const dist = computeMinFaceDistance(t.descriptor, descriptors);
+              if (dist <= statusData.settings.match_threshold) {
+                capturedBlob = blob;
+                capturedTelemetry = t;
+                capturedScore = dist;
+                break;
+              }
+              if (dist < fallbackScore) {
+                fallbackBlob = blob;
+                fallbackTelemetry = t;
+                fallbackScore = dist;
+              }
+              if (mismatchDeadline === null) {
+                mismatchDeadline = Math.min(captureDeadline, performance.now() + 900);
+              }
+              lastIssue = 'Face did not match. Look straight at the camera.';
+              if (fastPunch) setLiveHint('Face not matched yet — look straight at camera');
+            } else {
+              lastIssue = issue;
+              if (fastPunch) setLiveHint(issue);
+            }
+          } catch (err) {
+            lastIssue =
+              err instanceof Error ? err.message : 'Face not clearly visible. Retry.';
+            if (fastPunch) setLiveHint(lastIssue);
+          }
+          const effectiveDeadline =
+            mismatchDeadline !== null ? Math.min(captureDeadline, mismatchDeadline) : captureDeadline;
+          if (performance.now() >= effectiveDeadline || cancelFlowRef.current) break;
+          await new Promise((r) => setTimeout(r, 180));
+        } while (
+          performance.now() <
+            (mismatchDeadline !== null ? Math.min(captureDeadline, mismatchDeadline) : captureDeadline) &&
+          !cancelFlowRef.current
+        );
+
+        if (cancelFlowRef.current) {
+          setStep('idle');
+          return;
+        }
+
+        const finalBlob = capturedBlob ?? fallbackBlob;
+        const finalTelemetry = capturedTelemetry ?? fallbackTelemetry;
+        const finalScore =
+          capturedScore ?? (Number.isFinite(fallbackScore) ? fallbackScore : null);
+
+        if (!finalBlob || !finalTelemetry || finalScore === null) {
+          stopCamera();
+          setStep('idle');
+          setError(
+            lastIssue ||
+              'Could not capture a clear face photo. Center your face in good light and retry.'
+          );
+          return;
+        }
+
+        selfieBlob = finalBlob;
+        telemetry = finalTelemetry;
+        score = finalScore;
+
+        if (fastPunch) {
+          setStep('matching');
+        }
+      } catch (err) {
         stopCamera();
         setStep('idle');
-        setError(
-          lastIssue ||
-            'Could not capture a clear face photo. Center your face in good light and retry.'
-        );
+        setError(err instanceof Error ? err.message : 'Failed to capture selfie');
         return;
       }
 
-      selfieBlob = finalBlob;
-      telemetry = finalTelemetry;
-      score = finalScore;
-
-      if (fastPunch) {
-        setStep('matching');
-      }
-    } catch (err) {
       stopCamera();
-      setStep('idle');
-      setError(err instanceof Error ? err.message : 'Failed to capture selfie');
-      return;
     }
 
-    stopCamera();
     // Release the camera view immediately after face match while saving in the background
     setStep('idle');
     setSubmittingPunch(type);
 
-    if (!coords && parallelGpsPromise) {
-      try {
-        coords = await parallelGpsPromise;
-      } catch (err) {
+    if (reqs.gpsRequired) {
+      if (!coords && parallelGpsPromise) {
+        try {
+          coords = await parallelGpsPromise;
+        } catch (err) {
+          setSubmittingPunch(null);
+          setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
+          return;
+        }
+      }
+      if (!coords) {
         setSubmittingPunch(null);
-        setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
+        setError('Unable to capture GPS location');
         return;
       }
-    }
-    if (!coords) {
-      setSubmittingPunch(null);
-      setError('Unable to capture GPS location');
-      return;
     }
 
     try {
       const devId = deviceId || (await ensureDeviceId());
       const form = new FormData();
       form.append('type', type);
-      form.append('lat', String(coords.lat));
-      form.append('lng', String(coords.lng));
-      form.append('accuracy', String(coords.accuracy));
-      form.append('score', String(score));
-      form.append('liveness', String(livenessPassed));
-      form.append('liveness_ms', String(livenessMs));
-      if (telemetry) {
-        form.append('descriptor', JSON.stringify(telemetry.descriptor));
-        form.append('face_det_score', String(telemetry.detScore));
-        form.append('face_size_px', String(telemetry.faceSizePx));
-        form.append('brightness', String(telemetry.brightness));
-        form.append('blur_score', String(telemetry.blurScore));
+      if (reqs.gpsRequired && coords) {
+        form.append('lat', String(coords.lat));
+        form.append('lng', String(coords.lng));
+        form.append('accuracy', String(coords.accuracy));
+      }
+      if (reqs.photoRequired && selfieBlob) {
+        form.append('score', String(score));
+        form.append('liveness', String(livenessPassed));
+        form.append('liveness_ms', String(livenessMs));
+        if (telemetry) {
+          form.append('descriptor', JSON.stringify(telemetry.descriptor));
+          form.append('face_det_score', String(telemetry.detScore));
+          form.append('face_size_px', String(telemetry.faceSizePx));
+          form.append('brightness', String(telemetry.brightness));
+          form.append('blur_score', String(telemetry.blurScore));
+        }
+        form.append('selfie', selfieBlob, 'selfie.jpg');
       }
       form.append('device_meta', JSON.stringify(getDeviceFingerprint()));
-      form.append('selfie', selfieBlob, 'selfie.jpg');
 
       const res = await apiRequest<{ punch: Punch }>('/api/punch', {
         method: 'POST',
@@ -889,8 +951,16 @@ export default function EmployeePage() {
 
   const tz = user.timezone || 'Asia/Kolkata';
   const openPunch = statusData?.open_punch;
+  const effectiveReqs = statusData
+    ? statusData.effective_requirements
+      ? {
+          gpsRequired: statusData.effective_requirements.gps_required,
+          photoRequired: statusData.effective_requirements.photo_required,
+        }
+      : resolveEmployeePunchRequirements(statusData.settings, statusData.employee)
+    : { gpsRequired: true, photoRequired: true };
   const fenceStatus =
-    statusData && statusData.locations.length > 0 && gpsPreview
+    effectiveReqs.gpsRequired && statusData && statusData.locations.length > 0 && gpsPreview
       ? checkGeofence(gpsPreview.lat, gpsPreview.lng, statusData.locations)
       : null;
 
@@ -990,7 +1060,16 @@ export default function EmployeePage() {
                   </div>
                 )}
 
-                {statusData.employee.wfh_allowed === 1 && !fenceStatus?.inside ? (
+                {!effectiveReqs.gpsRequired ? (
+                  <div className="mt-2 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-600">
+                    <MapPinOff className="h-4 w-4 shrink-0 text-slate-500" />
+                    <span>
+                      {statusData.employee.wfh_allowed === 1
+                        ? 'WFH Allowed · GPS verification disabled'
+                        : 'GPS verification disabled'}
+                    </span>
+                  </div>
+                ) : statusData.employee.wfh_allowed === 1 && !fenceStatus?.inside ? (
                   <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
                     <div className="flex min-w-0 items-center gap-2">
                       <Home className="h-4 w-4 shrink-0 text-indigo-600" />
@@ -1107,19 +1186,32 @@ export default function EmployeePage() {
                   </button>
                 )}
 
-                {(permState.geo === 'prompt' ||
-                  permState.cam === 'prompt' ||
-                  permState.geo === 'denied' ||
-                  permState.cam === 'denied') && (
+                {((effectiveReqs.gpsRequired &&
+                  (permState.geo === 'prompt' || permState.geo === 'denied')) ||
+                  (effectiveReqs.photoRequired &&
+                    (permState.cam === 'prompt' || permState.cam === 'denied'))) && (
                   <div className="mt-2 rounded-xl bg-slate-50 px-3 py-2 text-[11px]">
-                    {(permState.geo === 'denied' || permState.cam === 'denied') ? (
+                    {(effectiveReqs.gpsRequired && permState.geo === 'denied') ||
+                    (effectiveReqs.photoRequired && permState.cam === 'denied') ? (
                       <span className="font-semibold text-red-600">
-                        Enable Location/Camera in browser site settings
+                        Enable{' '}
+                        {[
+                          effectiveReqs.gpsRequired && permState.geo === 'denied' ? 'Location' : '',
+                          effectiveReqs.photoRequired && permState.cam === 'denied' ? 'Camera' : '',
+                        ]
+                          .filter(Boolean)
+                          .join('/')}{' '}
+                        in browser site settings
                       </span>
                     ) : (
                       <span className="text-blue-600">
-                        Choose &ldquo;Allow while visiting site&rdquo; when prompted for
-                        location/camera
+                        Choose &ldquo;Allow while visiting site&rdquo; when prompted for{' '}
+                        {[
+                          effectiveReqs.gpsRequired ? 'location' : '',
+                          effectiveReqs.photoRequired ? 'camera' : '',
+                        ]
+                          .filter(Boolean)
+                          .join('/')}
                       </span>
                     )}
                   </div>
@@ -1194,7 +1286,7 @@ export default function EmployeePage() {
                   </div>
                 )}
 
-                {statusData && (() => {
+                {statusData && effectiveReqs.photoRequired && (() => {
                   const approvedCount = statusData.employee.face_count ?? 0;
                   const pendingCount = statusData.employee.pending_face_count ?? 0;
                   const allowSelfReg = statusData.settings.allow_self_face_reg === 1;
@@ -1283,23 +1375,29 @@ export default function EmployeePage() {
 
                 <div className="grid grid-cols-2 gap-3">
                   {(() => {
-                    const hasFace = (statusData?.employee.face_count ?? 0) > 0;
-                    const locationMissing = Boolean(statusData && hasFace && !gpsPreview);
+                    const hasFace = effectiveReqs.photoRequired
+                      ? (statusData?.employee.face_count ?? 0) > 0
+                      : true;
+                    const gpsReady = effectiveReqs.gpsRequired ? Boolean(gpsPreview) : true;
+                    const locationMissing = Boolean(
+                      statusData && hasFace && effectiveReqs.gpsRequired && !gpsPreview
+                    );
                     const locationHint = gpsRefreshing ? 'Checking location…' : 'Location required';
                     const canPunchInNow = Boolean(
                       statusData && hasFace && !openPunch && !statusData.daily_completed
                     );
                     const canPunchOutNow = Boolean(statusData && hasFace && openPunch);
                     const isSaving = submittingPunch !== null;
+                    const PunchIcon = effectiveReqs.photoRequired ? Camera : CheckCircle2;
 
                     return (
                       <>
                         <button
-                          disabled={!canPunchInNow || !gpsPreview || isSaving}
+                          disabled={!canPunchInNow || !gpsReady || isSaving}
                           onClick={() => startPunchFlow('in')}
                           className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-6 text-white shadow-md transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                         >
-                          <Camera className="h-7 w-7" />
+                          <PunchIcon className="h-7 w-7" />
                           <span className="text-base font-bold">Punch In</span>
                           {canPunchInNow && locationMissing && (
                             <span className="text-[11px] font-medium opacity-90">
@@ -1309,11 +1407,11 @@ export default function EmployeePage() {
                         </button>
 
                         <button
-                          disabled={!canPunchOutNow || !gpsPreview || isSaving}
+                          disabled={!canPunchOutNow || !gpsReady || isSaving}
                           onClick={() => startPunchFlow('out')}
                           className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-blue-600 py-6 text-white shadow-md transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                         >
-                          <Camera className="h-7 w-7" />
+                          <PunchIcon className="h-7 w-7" />
                           <span className="text-base font-bold">Punch Out</span>
                           {canPunchOutNow && locationMissing && (
                             <span className="text-[11px] font-medium opacity-90">
