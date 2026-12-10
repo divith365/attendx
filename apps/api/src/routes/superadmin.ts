@@ -152,6 +152,7 @@ superadminRoutes.get('/tenants', async (c) => {
     `SELECT t.*,
        COALESCE(s.sa_gps_control, 0) as sa_gps_control,
        COALESCE(s.sa_photo_control, 0) as sa_photo_control,
+       COALESCE(s.sa_wifi_ip_control, 0) as sa_wifi_ip_control,
        COALESCE(s.gps_required, 1) as gps_required,
        COALESCE(s.photo_required, 1) as photo_required,
        COALESCE(s.emp_gps_override, 0) as emp_gps_override,
@@ -1034,6 +1035,7 @@ superadminRoutes.put('/tenants/:id/face-settings', async (c) => {
 const punchControlsSchema = z.object({
   sa_gps_control: z.number().int().min(0).max(1),
   sa_photo_control: z.number().int().min(0).max(1),
+  sa_wifi_ip_control: z.number().int().min(0).max(1).optional(),
 });
 
 superadminRoutes.put('/tenants/:id/punch-controls', async (c) => {
@@ -1049,17 +1051,23 @@ superadminRoutes.put('/tenants/:id/punch-controls', async (c) => {
   if (!tenant) return c.json({ error: 'Tenant not found' }, 404);
 
   const oldSettings = await getTenantSettings(c.env.DB, tenantId);
-  const { sa_gps_control, sa_photo_control } = parsed.data;
+  const sa_gps_control = parsed.data.sa_gps_control;
+  const sa_photo_control = parsed.data.sa_photo_control;
+  const sa_wifi_ip_control =
+    parsed.data.sa_wifi_ip_control !== undefined
+      ? parsed.data.sa_wifi_ip_control
+      : oldSettings.sa_wifi_ip_control;
   const now = new Date().toISOString();
 
   await c.env.DB.prepare(
     `INSERT INTO settings (
        tenant_id, match_threshold, min_gps_accuracy_m, liveness_required,
-       selfie_retention_days, sa_gps_control, sa_photo_control, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       selfie_retention_days, sa_gps_control, sa_photo_control, sa_wifi_ip_control, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        sa_gps_control = excluded.sa_gps_control,
        sa_photo_control = excluded.sa_photo_control,
+       sa_wifi_ip_control = excluded.sa_wifi_ip_control,
        updated_at = excluded.updated_at`
   )
     .bind(
@@ -1070,6 +1078,7 @@ superadminRoutes.put('/tenants/:id/punch-controls', async (c) => {
       oldSettings.selfie_retention_days,
       sa_gps_control,
       sa_photo_control,
+      sa_wifi_ip_control,
       now
     )
     .run();
@@ -1082,9 +1091,10 @@ superadminRoutes.put('/tenants/:id/punch-controls', async (c) => {
     oldValue: {
       sa_gps_control: oldSettings.sa_gps_control,
       sa_photo_control: oldSettings.sa_photo_control,
+      sa_wifi_ip_control: oldSettings.sa_wifi_ip_control,
     },
-    newValue: { sa_gps_control, sa_photo_control },
-    reason: `Superadmin updated tenant GPS/Photo control permissions (GPS=${sa_gps_control}, Photo=${sa_photo_control})`,
+    newValue: { sa_gps_control, sa_photo_control, sa_wifi_ip_control },
+    reason: `Superadmin updated tenant punch control permissions (GPS=${sa_gps_control}, Photo=${sa_photo_control}, WiFi_IP=${sa_wifi_ip_control})`,
   });
 
   const updated = await getTenantSettings(c.env.DB, tenantId);

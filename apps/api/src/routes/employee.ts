@@ -4,6 +4,7 @@ import {
   euclideanDistance,
   evaluatePunchInShift,
   evaluatePunchOutShift,
+  findMatchingWifiLocation,
   getLocalParts,
   isWeeklyOffDate,
   MIN_REGISTRATION_QUALITY_SCORE,
@@ -21,6 +22,7 @@ import {
   evaluateEmployeeDevice,
   fetchEmployeeAndSharedDevices,
   findOpenPunchIn,
+  getClientIp,
   getEmployeeShift,
   getTenantSettings,
   hasCompletedDailyAttendance,
@@ -45,6 +47,7 @@ function buildPunchAuditSummary(params: {
   newDevice: number;
   sharedOwnerName?: string | null;
   isWfh?: boolean;
+  usedWifiFallback?: boolean;
   gpsDisabled?: boolean;
   photoDisabled?: boolean;
   lat?: number | null;
@@ -69,6 +72,8 @@ function buildPunchAuditSummary(params: {
       parts.push(wfhCoordTxt);
     } else if (params.gpsDisabled) {
       parts.push('GPS off');
+    } else if (params.usedWifiFallback && params.locationName) {
+      parts.push(`${params.locationName} (Office Wi-Fi)`);
     } else if (distTxt && params.locationName) {
       parts.push(`${distTxt} from ${params.locationName}`);
     }
@@ -398,6 +403,13 @@ employeeRoutes.get('/me/status', async (c) => {
     !openPunch &&
     hasCompletedDailyAttendanceFromRows(todayPunches, session.timezone, nowIso);
   const effectiveReqs = resolveEmployeePunchRequirements(settings, emp);
+  const wifiFallbackEnabled =
+    effectiveReqs.gpsRequired &&
+    settings.sa_wifi_ip_control === 1 &&
+    locations.some((l) => l.active === 1 && Boolean(l.static_ips));
+  const wifiMatchedLoc = wifiFallbackEnabled
+    ? findMatchingWifiLocation(getClientIp(c.req.raw), locations)
+    : null;
 
   return c.json({
     employee: {
@@ -408,6 +420,10 @@ employeeRoutes.get('/me/status', async (c) => {
     effective_requirements: {
       gps_required: effectiveReqs.gpsRequired,
       photo_required: effectiveReqs.photoRequired,
+      wifi_fallback_available: wifiFallbackEnabled,
+      wifi_matched_location: wifiMatchedLoc
+        ? { id: wifiMatchedLoc.id, name: wifiMatchedLoc.name }
+        : null,
     },
     open_punch: openPunch,
     daily_completed: dailyCompleted,
@@ -550,17 +566,27 @@ employeeRoutes.post('/punch', async (c) => {
     );
   }
 
+  const clientIp = getClientIp(c.req.raw);
   const { gpsRequired, photoRequired } = resolveEmployeePunchRequirements(settings, emp);
-  if (gpsRequired && (rawLat === null || rawLng === null || rawAccuracy === null)) {
+  const allowedLocations = gpsRequired
+    ? await getEmployeeLocations(c.env.DB, tenantId, session.sub)
+    : [];
+  const wifiMatchedLoc =
+    gpsRequired && settings.sa_wifi_ip_control === 1
+      ? findMatchingWifiLocation(clientIp, allowedLocations)
+      : null;
+
+  const missingCoords = rawLat === null || rawLng === null || rawAccuracy === null;
+  if (gpsRequired && missingCoords && !wifiMatchedLoc) {
     return c.json({ error: 'Valid GPS coordinates (lat, lng, accuracy) are required' }, 400);
   }
 
-  const lat = gpsRequired ? rawLat : null;
-  const lng = gpsRequired ? rawLng : null;
-  const accuracy = gpsRequired ? rawAccuracy : null;
+  const lat = gpsRequired && !missingCoords ? rawLat : null;
+  const lng = gpsRequired && !missingCoords ? rawLng : null;
+  const accuracy = gpsRequired && !missingCoords ? rawAccuracy : null;
 
   const serverTime = new Date().toISOString();
-  const [shift, dailyCompleted, allowedLocations, ownFacesRes, otherFacesRes, selfieBuf] =
+  const [shift, dailyCompleted, ownFacesRes, otherFacesRes, selfieBuf] =
     await Promise.all([
       getEmployeeShift(c.env.DB, tenantId, emp.shift_id),
       type === 'in' && settings.one_punch_per_day !== 0
@@ -572,7 +598,6 @@ employeeRoutes.post('/punch', async (c) => {
             serverTime
           )
         : Promise.resolve(false),
-      gpsRequired ? getEmployeeLocations(c.env.DB, tenantId, session.sub) : Promise.resolve([]),
       photoRequired
         ? c.env.DB.prepare(
             `SELECT id, employee_id, descriptor_json
@@ -677,23 +702,34 @@ employeeRoutes.post('/punch', async (c) => {
 
   const isWfhEnabled = emp.wfh_allowed === 1;
   let isWfhPunch = false;
+  let usedWifiFallback = false;
+  const gpsOkInFence =
+    !missingCoords &&
+    accuracy !== null &&
+    accuracy <= settings.min_gps_accuracy_m &&
+    geofence.inside;
 
-  // Evaluate rules in server-authoritative order (shared device -> GPS -> geofence -> shift -> liveness/face -> new device)
+  // Evaluate rules in server-authoritative order (shared device -> GPS / Wi-Fi IP fallback -> geofence -> shift -> liveness/face -> new device)
   if (sharedOwner && settings.block_shared_device !== 0) {
     status = 'rejected';
     reason = 'shared_device';
     flags = appendFlag(flags, 'shared_device');
-  } else if (gpsRequired && !isWfhEnabled && accuracy !== null && accuracy > settings.min_gps_accuracy_m) {
-    status = 'rejected';
-    reason = 'poor_gps_accuracy';
   } else if (gpsRequired && !isWfhEnabled && allowedLocations.length === 0) {
     status = 'rejected';
     reason = 'no_assigned_location';
-  } else if (gpsRequired && !isWfhEnabled && !geofence.inside) {
-    status = 'rejected';
-    reason = 'outside_fence';
+  } else if (gpsRequired && !isWfhEnabled && !gpsOkInFence && !wifiMatchedLoc) {
+    if (accuracy !== null && accuracy > settings.min_gps_accuracy_m) {
+      status = 'rejected';
+      reason = 'poor_gps_accuracy';
+    } else {
+      status = 'rejected';
+      reason = 'outside_fence';
+    }
   } else {
-    if (isWfhEnabled && (!gpsRequired || !geofence.inside)) {
+    if (gpsRequired && !gpsOkInFence && wifiMatchedLoc) {
+      usedWifiFallback = true;
+      flags = appendFlag(flags, 'wifi_ip');
+    } else if (isWfhEnabled && (!gpsRequired || !geofence.inside)) {
       isWfhPunch = true;
       flags = appendFlag(flags, 'wfh');
     }
@@ -764,8 +800,19 @@ employeeRoutes.post('/punch', async (c) => {
   const hasSelfie = Boolean(photoRequired && selfieBuf && selfieBuf.byteLength > 0);
   const selfieR2Key = hasSelfie ? `tenants/${tenantId}/selfies/${punchId}.jpg` : null;
 
-  const locationId = isWfhPunch || !gpsRequired ? null : (geofence.location?.id ?? null);
-  const locationName = isWfhPunch || !gpsRequired ? null : (geofence.location?.name ?? null);
+  const locationId =
+    isWfhPunch || !gpsRequired
+      ? null
+      : usedWifiFallback
+        ? (wifiMatchedLoc?.id ?? null)
+        : (geofence.location?.id ?? null);
+  const locationName =
+    isWfhPunch || !gpsRequired
+      ? null
+      : usedWifiFallback
+        ? (wifiMatchedLoc?.name ?? null)
+        : (geofence.location?.name ?? null);
+  const punchDistanceM = usedWifiFallback ? null : geofence.distance_m;
   const roundedFaceSizePx = photoRequired && faceSizePx !== null ? Math.round(faceSizePx) : null;
   const roundedLivenessMs = photoRequired && livenessMs !== null ? Math.round(livenessMs) : null;
 
@@ -818,7 +865,7 @@ employeeRoutes.post('/punch', async (c) => {
       lat,
       lng,
       accuracy,
-      geofence.distance_m,
+      punchDistanceM,
       effectiveScore,
       livenessPassed,
       selfieR2Key,
@@ -847,13 +894,14 @@ employeeRoutes.post('/punch', async (c) => {
     reason,
     score: effectiveScore,
     threshold: settings.match_threshold,
-    distanceM: geofence.distance_m,
+    distanceM: punchDistanceM,
     locationName,
     accuracy,
     minGpsAccuracyM: settings.min_gps_accuracy_m,
     newDevice,
     sharedOwnerName: sharedOwner?.employee_name ?? null,
     isWfh: isWfhPunch,
+    usedWifiFallback,
     gpsDisabled: !gpsRequired,
     photoDisabled: !photoRequired,
     lat,
@@ -875,7 +923,7 @@ employeeRoutes.post('/punch', async (c) => {
         reason,
         score: effectiveScore,
         threshold: settings.match_threshold,
-        distance_m: geofence.distance_m !== null ? Math.round(geofence.distance_m) : null,
+        distance_m: punchDistanceM !== null ? Math.round(punchDistanceM) : null,
         accuracy: accuracy !== null ? Math.round(accuracy) : null,
         location: isWfhPunch
           ? lat !== null && lng !== null
@@ -885,9 +933,12 @@ employeeRoutes.post('/punch', async (c) => {
               : 'WFH'
           : !gpsRequired
             ? 'GPS Disabled'
-            : locationName,
+            : usedWifiFallback && locationName
+              ? `${locationName} (Office Wi-Fi)`
+              : locationName,
         lat: isWfhPunch && lat !== null ? lat : undefined,
         lng: isWfhPunch && lng !== null ? lng : undefined,
+        wifi_ip: usedWifiFallback ? clientIp : undefined,
         gps_required: gpsRequired,
         photo_required: photoRequired,
         new_device: newDevice === 1,

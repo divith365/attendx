@@ -95,6 +95,10 @@ export function isNoPhotoPunchFlags(flags?: string | null): boolean {
   return hasPunchFlag(flags, 'no_photo');
 }
 
+export function isWifiIpPunchFlags(flags?: string | null): boolean {
+  return hasPunchFlag(flags, 'wifi_ip');
+}
+
 export function formatPunchLocationText(punch?: {
   location_name?: string | null;
   flags?: string | null;
@@ -104,8 +108,11 @@ export function formatPunchLocationText(punch?: {
   if (!punch) return '—';
   const isWfh = isWfhPunchFlags(punch.flags);
   const noGps = isNoGpsPunchFlags(punch.flags);
+  const isWifiIp = isWifiIpPunchFlags(punch.flags);
   if (punch.location_name) {
-    return isWfh ? `${punch.location_name} (WFH)` : punch.location_name;
+    if (isWfh) return `${punch.location_name} (WFH)`;
+    if (isWifiIp) return `${punch.location_name} (Office Wi-Fi)`;
+    return punch.location_name;
   }
   if (isWfh) {
     if (

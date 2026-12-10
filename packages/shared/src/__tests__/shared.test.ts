@@ -8,6 +8,7 @@ import {
   euclideanDistance,
   evaluatePunchInShift,
   evaluatePunchOutShift,
+  findMatchingWifiLocation,
   formatDateDDMMYYYY,
   formatDateTimeDDMMYYYY12Hr,
   formatDurationMs,
@@ -17,20 +18,24 @@ import {
   formatTime12Hour,
   getLocalParts,
   haversineDistanceMeters,
+  ipMatchesEntry,
   isValidEmpCodeStart,
   isWeeklyOffDate,
+  isWifiIpPunchFlags,
   localDateTimeToUtcIso,
   MIN_REGISTRATION_QUALITY_SCORE,
   normalizeTenDigitPhone,
   pairAttendanceSessions,
   parseLocationsCell,
   parseShiftCell,
+  parseStaticIpsInput,
   parseWeeklyOffDays,
   parseWfhCell,
   previewEmpCodeSequence,
   recommendMatchThreshold,
   resolveEmployeePunchRequirements,
   scoreBucketLabel,
+  splitStaticIps,
   toCsv,
   type Location,
   type Shift,
@@ -401,3 +406,68 @@ describe('punch verification controls & location formatting', () => {
     );
   });
 });
+
+describe('office Wi-Fi static IP matching & formatting', () => {
+  it('matches IPv4 exact, CIDR ranges, and IPv4-mapped IPv6 addresses', () => {
+    expect(ipMatchesEntry('203.0.113.10', '203.0.113.10')).toBe(true);
+    expect(ipMatchesEntry('::ffff:203.0.113.10', '203.0.113.10')).toBe(true);
+    expect(ipMatchesEntry('203.0.113.12', '203.0.113.8/29')).toBe(true);
+    expect(ipMatchesEntry('203.0.113.20', '203.0.113.8/29')).toBe(false);
+    expect(ipMatchesEntry('203.0.113.10', '2001:db8::/64')).toBe(false);
+  });
+
+  it('matches IPv6 exact compressed/uncompressed and /64 CIDR prefixes', () => {
+    expect(ipMatchesEntry('2001:0db8:0000:0000:0000:0000:0000:0001', '2001:db8::1')).toBe(true);
+    expect(ipMatchesEntry('2001:db8:abcd:1234::99', '2001:db8:abcd:1234::/64')).toBe(true);
+    expect(ipMatchesEntry('2001:db8:abcd:1235::1', '2001:db8:abcd:1234::/64')).toBe(false);
+  });
+
+  it('validates and normalizes static IP lists', () => {
+    expect(splitStaticIps('203.0.113.10, 2001:db8::/64\n198.51.100.5')).toEqual([
+      '203.0.113.10',
+      '2001:db8::/64',
+      '198.51.100.5',
+    ]);
+    expect(parseStaticIpsInput('  ')).toEqual({ ok: true, normalized: null, entries: [] });
+    expect(parseStaticIpsInput('203.0.113.10, 2001:db8::/64, 203.0.113.10')).toEqual({
+      ok: true,
+      normalized: '203.0.113.10, 2001:db8::/64',
+      entries: ['203.0.113.10', '2001:db8::/64'],
+    });
+    expect(parseStaticIpsInput('203.0.113.999, 2001:db8::/129')).toMatchObject({ ok: false });
+  });
+
+  it('finds matching active location by client IP and formats wifi_ip flag', () => {
+    const locs: Location[] = [
+      {
+        id: 'loc-1',
+        tenant_id: 't1',
+        name: 'Inactive Office',
+        lat: 19,
+        lng: 72,
+        radius_m: 100,
+        active: 0,
+        static_ips: '203.0.113.10',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'loc-2',
+        tenant_id: 't1',
+        name: 'Bengaluru HQ',
+        lat: 12.97,
+        lng: 77.59,
+        radius_m: 150,
+        active: 1,
+        static_ips: '198.51.100.1, 2001:db8:1::/64',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+    expect(findMatchingWifiLocation('203.0.113.10', locs)).toBeNull();
+    expect(findMatchingWifiLocation('2001:db8:1::42', locs)?.id).toBe('loc-2');
+    expect(isWifiIpPunchFlags('wifi_ip,late')).toBe(true);
+    expect(formatPunchLocationText({ location_name: 'Bengaluru HQ', flags: 'wifi_ip' })).toBe(
+      'Bengaluru HQ (Office Wi-Fi)'
+    );
+  });
+});
+

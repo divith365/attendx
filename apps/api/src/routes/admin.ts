@@ -19,6 +19,7 @@ import {
   MONTH_ABBR,
   normalizeTenDigitPhone,
   pairAttendanceSessions,
+  parseStaticIpsInput,
   parseWeeklyOffDays,
   PHONE_FORMAT_ERROR,
   toCsv,
@@ -32,6 +33,7 @@ import {
   computeDescriptorSpread,
   evaluateEmployeeDevice,
   fetchEmployeeAndSharedDevices,
+  getClientIp,
   getTenantSettings,
   parseFaceRegistrationFormData,
   prepareUpsertEmployeeDeviceStmt,
@@ -88,6 +90,7 @@ const locationSchema = z.object({
   lat: z.number().min(-90).max(90),
   lng: z.number().min(-180).max(180),
   radius_m: z.number().int().min(10).max(50_000),
+  static_ips: z.string().trim().max(1000).nullable().optional(),
   active: z.number().int().min(0).max(1).optional().default(1),
 });
 
@@ -1445,6 +1448,10 @@ adminRoutes.delete('/employees/:id/devices/:deviceRowId', async (c) => {
 
 // ==================== LOCATIONS ====================
 
+adminRoutes.get('/my-ip', async (c) => {
+  return c.json({ ip: getClientIp(c.req.raw) });
+});
+
 adminRoutes.get('/locations', async (c) => {
   const tenantId = c.get('session').tenant_id!;
   const rows = await c.env.DB.prepare(
@@ -1464,14 +1471,32 @@ adminRoutes.post('/locations', async (c) => {
     return c.json({ error: 'Invalid location payload', details: parsed.error.flatten() }, 400);
   }
 
+  const d = parsed.data;
+  let normalizedStaticIps: string | null = null;
+  if (d.static_ips !== undefined && d.static_ips !== null && d.static_ips.trim() !== '') {
+    const parsedIps = parseStaticIpsInput(d.static_ips);
+    if (!parsedIps.ok) {
+      return c.json({ error: parsedIps.error }, 400);
+    }
+    if (parsedIps.normalized !== null) {
+      const settings = await getTenantSettings(c.env.DB, tenantId);
+      if (settings.sa_wifi_ip_control !== 1) {
+        return c.json(
+          { error: 'Office Wi-Fi Static IP fallback is locked by platform Superadmin' },
+          403
+        );
+      }
+      normalizedStaticIps = parsedIps.normalized;
+    }
+  }
+
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  const d = parsed.data;
   await c.env.DB.prepare(
-    `INSERT INTO locations (id, tenant_id, name, lat, lng, radius_m, active, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO locations (id, tenant_id, name, lat, lng, radius_m, static_ips, active, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(id, tenantId, d.name, d.lat, d.lng, d.radius_m, d.active, now)
+    .bind(id, tenantId, d.name, d.lat, d.lng, d.radius_m, normalizedStaticIps, d.active, now)
     .run();
 
   if (d.active === 1) {
@@ -1494,7 +1519,7 @@ adminRoutes.post('/locations', async (c) => {
     actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'create_location',
-    newValue: d,
+    newValue: { ...d, static_ips: normalizedStaticIps },
     reason: 'Admin created location',
   });
 
@@ -1521,16 +1546,46 @@ adminRoutes.patch('/locations/:id', async (c) => {
   }
 
   const d = parsed.data;
+  const hasStaticIpsUpdate = d.static_ips !== undefined;
+  let normalizedStaticIps: string | null = null;
+  if (hasStaticIpsUpdate) {
+    const parsedIps = parseStaticIpsInput(d.static_ips);
+    if (!parsedIps.ok) {
+      return c.json({ error: parsedIps.error }, 400);
+    }
+    if (parsedIps.normalized !== null) {
+      const settings = await getTenantSettings(c.env.DB, tenantId);
+      if (settings.sa_wifi_ip_control !== 1) {
+        return c.json(
+          { error: 'Office Wi-Fi Static IP fallback is locked by platform Superadmin' },
+          403
+        );
+      }
+    }
+    normalizedStaticIps = parsedIps.normalized;
+  }
+
   await c.env.DB.prepare(
     `UPDATE locations
      SET name = COALESCE(?, name),
          lat = COALESCE(?, lat),
          lng = COALESCE(?, lng),
          radius_m = COALESCE(?, radius_m),
+         static_ips = CASE WHEN ? THEN ? ELSE static_ips END,
          active = COALESCE(?, active)
      WHERE id = ? AND tenant_id = ?`
   )
-    .bind(d.name ?? null, d.lat ?? null, d.lng ?? null, d.radius_m ?? null, d.active ?? null, locId, tenantId)
+    .bind(
+      d.name ?? null,
+      d.lat ?? null,
+      d.lng ?? null,
+      d.radius_m ?? null,
+      hasStaticIpsUpdate ? 1 : 0,
+      normalizedStaticIps,
+      d.active ?? null,
+      locId,
+      tenantId
+    )
     .run();
 
   await writeAuditLog(c.env.DB, {
@@ -1539,7 +1594,7 @@ adminRoutes.patch('/locations/:id', async (c) => {
     actorId: session.sub,
     action: 'update_location',
     oldValue: existing,
-    newValue: d,
+    newValue: { ...d, ...(hasStaticIpsUpdate ? { static_ips: normalizedStaticIps } : {}) },
     reason: 'Admin updated location',
   });
 

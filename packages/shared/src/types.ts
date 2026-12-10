@@ -89,6 +89,7 @@ export interface Location {
   lat: number;
   lng: number;
   radius_m: number;
+  static_ips?: string | null;
   active: number;
   created_at: string;
 }
@@ -131,6 +132,7 @@ export interface TenantSettings {
   require_device_approval: number;
   sa_gps_control: number;
   sa_photo_control: number;
+  sa_wifi_ip_control: number;
   gps_required: number;
   photo_required: number;
   emp_gps_override: number;
@@ -310,6 +312,7 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   require_device_approval: 1,
   sa_gps_control: 0,
   sa_photo_control: 0,
+  sa_wifi_ip_control: 0,
   gps_required: 1,
   photo_required: 1,
   emp_gps_override: 0,

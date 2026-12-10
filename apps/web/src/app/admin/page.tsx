@@ -270,7 +270,11 @@ export default function AdminDashboardPage() {
           />
         )}
         {tab === 'locations' && (
-          <LocationsTab locations={locations} onReload={loadWorkspace} />
+          <LocationsTab
+            locations={locations}
+            saWifiIpControl={settings?.sa_wifi_ip_control === 1}
+            onReload={loadWorkspace}
+          />
         )}
         {tab === 'rules' && (
           <ShiftsSettingsTab

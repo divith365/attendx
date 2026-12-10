@@ -358,3 +358,23 @@ export function prepareUpsertEmployeeDeviceStmt(
     );
 }
 
+/**
+ * Extracts the client IP address from Cloudflare / proxy headers.
+ */
+export function getClientIp(req: Request): string | null {
+  const cfIp = (req.headers.get('CF-Connecting-IP') || '').trim();
+  if (cfIp) return cfIp;
+
+  const xff = (req.headers.get('X-Forwarded-For') || '').trim();
+  if (xff) {
+    const first = xff.split(',')[0]?.trim();
+    if (first) return first;
+  }
+
+  const realIp = (req.headers.get('X-Real-IP') || '').trim();
+  if (realIp) return realIp;
+
+  return null;
+}
+
+

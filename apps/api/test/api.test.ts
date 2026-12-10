@@ -2169,11 +2169,18 @@ describe('Multi-tenant SaaS Attendance API', () => {
     ).toBe(200);
 
     const flexStatusJson = (await (await apiFetch('/api/me/status', empFlexJar)).json()) as {
-      effective_requirements: { gps_required: boolean; photo_required: boolean };
+      effective_requirements: {
+        gps_required: boolean;
+        photo_required: boolean;
+        wifi_fallback_available: boolean;
+        wifi_matched_location: { id: string; name: string } | null;
+      };
     };
     expect(flexStatusJson.effective_requirements).toEqual({
       gps_required: false,
       photo_required: false,
+      wifi_fallback_available: false,
+      wifi_matched_location: null,
     });
 
     // 12n-5: Punch IN with NO GPS coords and NO selfie/face photos succeeds cleanly as accepted
@@ -2201,6 +2208,213 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(flexPunchJson.punch.flags).toContain('no_gps');
     expect(flexPunchJson.punch.flags).toContain('no_photo');
     expect(flexPunchJson.punch.flags).toContain('wfh');
+
+    // 12o. Office Wi-Fi Static IP Fallback (Superadmin gated, IPv4 + IPv6 CIDR, auto-detect, punch fallback)
+    // 12o-1: Locked by default -> Admin cannot set static_ips on a location
+    const lockedWifiLocRes = await apiFetch('/api/admin/locations', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Locked Wi-Fi Site',
+        lat: 19.08,
+        lng: 72.88,
+        radius_m: 150,
+        static_ips: '203.0.113.50',
+      }),
+    });
+    expect(lockedWifiLocRes.status).toBe(403);
+
+    // 12o-2: Superadmin unlocks sa_wifi_ip_control for Tenant A
+    const saUnlockWifiRes = await apiFetch(
+      `/api/superadmin/tenants/${tAData.tenant.id}/punch-controls`,
+      saJar,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sa_gps_control: 1,
+          sa_photo_control: 1,
+          sa_wifi_ip_control: 1,
+        }),
+      }
+    );
+    expect(saUnlockWifiRes.status).toBe(200);
+
+    // 12o-3: Admin auto-detects IP via GET /api/admin/my-ip
+    const myIpRes = await apiFetch('/api/admin/my-ip', adminAJar, {
+      headers: { 'CF-Connecting-IP': '203.0.113.50' },
+    });
+    expect(myIpRes.status).toBe(200);
+    const myIpJson = (await myIpRes.json()) as { ip: string | null };
+    expect(myIpJson.ip).toBe('203.0.113.50');
+
+    // 12o-4: Invalid IP rejected (400), valid IPv4 + IPv6 CIDR accepted (201)
+    const badWifiLocRes = await apiFetch('/api/admin/locations', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Invalid IP Site',
+        lat: 19.08,
+        lng: 72.88,
+        radius_m: 150,
+        static_ips: 'not-an-ip',
+      }),
+    });
+    expect(badWifiLocRes.status).toBe(400);
+
+    const wifiLocRes = await apiFetch('/api/admin/locations', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Wi-Fi Office',
+        lat: 19.08,
+        lng: 72.88,
+        radius_m: 150,
+        static_ips: '203.0.113.50, 2001:db8:55::/64',
+      }),
+    });
+    expect(wifiLocRes.status).toBe(201);
+    const { id: wifiLocId } = (await wifiLocRes.json()) as { id: string };
+
+    const listLocsRes = await apiFetch('/api/admin/locations', adminAJar);
+    expect(listLocsRes.status).toBe(200);
+    const listLocsJson = (await listLocsRes.json()) as {
+      locations: Array<{ id: string; static_ips: string | null }>;
+    };
+    expect(listLocsJson.locations.find((l) => l.id === wifiLocId)?.static_ips).toBe(
+      '203.0.113.50, 2001:db8:55::/64'
+    );
+
+    const patchLocRes = await apiFetch(`/api/admin/locations/${wifiLocId}`, adminAJar, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ static_ips: '203.0.113.50, 2001:db8:55::/64' }),
+    });
+    expect(patchLocRes.status).toBe(200);
+
+    // 12o-5: Create employee assigned to Wi-Fi Office (GPS ON, Photo OFF for test isolation)
+    const empWifiCreate = await apiFetch('/api/admin/employees', adminAJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emp_code: 'WIFI01',
+        name: 'WiFi Tester',
+        phone: '9876543288',
+        pin: '112233',
+        location_ids: [wifiLocId],
+      }),
+    });
+    expect(empWifiCreate.status).toBe(201);
+    const { id: empWifiId } = (await empWifiCreate.json()) as { id: string };
+
+    expect(
+      (
+        await apiFetch('/api/admin/employees/bulk-settings', adminAJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            employee_ids: [empWifiId],
+            gps_required: 1,
+            photo_required: 0,
+          }),
+        })
+      ).status
+    ).toBe(200);
+
+    const empWifiJar = new CookieJar();
+    expect(
+      (
+        await apiFetch('/api/auth/login', empWifiJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenant_slug: 'acme',
+            phone: '9876543288',
+            pin: '112233',
+            role: 'employee',
+          }),
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await apiFetch('/api/auth/change-pin', empWifiJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ current_pin: '112233', new_pin: '445566' }),
+        })
+      ).status
+    ).toBe(200);
+
+    // Matching Office Wi-Fi IP -> surfaced in /me/status
+    const wifiStatusOk = (await (
+      await apiFetch('/api/me/status', empWifiJar, {
+        headers: { 'CF-Connecting-IP': '203.0.113.50' },
+      })
+    ).json()) as {
+      effective_requirements: {
+        wifi_fallback_available: boolean;
+        wifi_matched_location: { id: string; name: string } | null;
+      };
+    };
+    expect(wifiStatusOk.effective_requirements.wifi_fallback_available).toBe(true);
+    expect(wifiStatusOk.effective_requirements.wifi_matched_location).toEqual({
+      id: wifiLocId,
+      name: 'Wi-Fi Office',
+    });
+
+    // Non-matching IP -> no matched location & missing-GPS punch rejected (400)
+    const wifiStatusMiss = (await (
+      await apiFetch('/api/me/status', empWifiJar, {
+        headers: { 'CF-Connecting-IP': '198.51.100.99' },
+      })
+    ).json()) as {
+      effective_requirements: {
+        wifi_fallback_available: boolean;
+        wifi_matched_location: { id: string; name: string } | null;
+      };
+    };
+    expect(wifiStatusMiss.effective_requirements.wifi_fallback_available).toBe(true);
+    expect(wifiStatusMiss.effective_requirements.wifi_matched_location).toBeNull();
+
+    const missPunchForm = new FormData();
+    missPunchForm.append('type', 'in');
+    const missPunchRes = await apiFetch('/api/punch', empWifiJar, {
+      method: 'POST',
+      headers: {
+        'X-Device-Id': 'dev-wifi-1',
+        'CF-Connecting-IP': '198.51.100.99',
+      },
+      body: missPunchForm,
+    });
+    expect(missPunchRes.status).toBe(400);
+
+    // Matching IPv6 /64 Office Wi-Fi IP without GPS -> punch accepted with wifi_ip flag
+    const okWifiForm = new FormData();
+    okWifiForm.append('type', 'in');
+    const okWifiRes = await apiFetch('/api/punch', empWifiJar, {
+      method: 'POST',
+      headers: {
+        'X-Device-Id': 'dev-wifi-1',
+        'CF-Connecting-IP': '2001:db8:55::77',
+      },
+      body: okWifiForm,
+    });
+    expect(okWifiRes.status).toBe(201);
+    const okWifiJson = (await okWifiRes.json()) as {
+      punch: {
+        status: string;
+        location_id: string | null;
+        flags: string | null;
+        lat: number | null;
+        lng: number | null;
+      };
+    };
+    expect(okWifiJson.punch.status).toBe('accepted');
+    expect(okWifiJson.punch.location_id).toBe(wifiLocId);
+    expect(okWifiJson.punch.lat).toBeNull();
+    expect(okWifiJson.punch.lng).toBeNull();
+    expect(okWifiJson.punch.flags).toContain('wifi_ip');
 
     // 12b. Superadmin cannot delete the last admin, can add 2nd admin and delete 1st, then cannot delete remaining last admin
     const adminsBeforeRes = await apiFetch(`/api/superadmin/tenants/${tAData.tenant.id}/admins`, saJar);

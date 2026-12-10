@@ -14,6 +14,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Wifi,
   XCircle,
 } from 'lucide-react';
 import {
@@ -71,6 +72,8 @@ interface StatusPayload {
   effective_requirements?: {
     gps_required: boolean;
     photo_required: boolean;
+    wifi_fallback_available?: boolean;
+    wifi_matched_location?: { id: string; name: string } | null;
   };
   open_punch: Punch | null;
   daily_completed?: boolean;
@@ -548,6 +551,10 @@ export default function EmployeePage() {
         : resolveEmployeePunchRequirements(statusData.settings, statusData.employee);
 
     const isWfh = statusData.employee.wfh_allowed === 1;
+    const wifiFallbackAvailable = Boolean(
+      statusData.effective_requirements?.wifi_fallback_available
+    );
+    const wifiMatchedLoc = statusData.effective_requirements?.wifi_matched_location ?? null;
     let coords: { lat: number; lng: number; accuracy: number } | null = null;
     let parallelGpsPromise: Promise<{ lat: number; lng: number; accuracy: number }> | null = null;
 
@@ -559,15 +566,24 @@ export default function EmployeePage() {
         parallelGpsPromise = validateCoords(statusData.settings.min_gps_accuracy_m, isWfh);
         parallelGpsPromise.catch(() => {});
         setStep('models');
+      } else if (wifiMatchedLoc && !gpsPreview) {
+        // Already confirmed on Office Wi-Fi without GPS lock — proceed immediately; backend verifies CF-Connecting-IP
+        coords = null;
+        if (reqs.photoRequired) {
+          setStep('models');
+        }
       } else {
         // Sequential when geo permission prompt may appear or when photo is disabled
         setStep('gps');
         try {
           coords = await validateCoords(statusData.settings.min_gps_accuracy_m, isWfh);
         } catch (err) {
-          setStep('idle');
-          setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
-          return;
+          if (!wifiFallbackAvailable) {
+            setStep('idle');
+            setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
+            return;
+          }
+          coords = null;
         }
         if (reqs.photoRequired) {
           setStep('models');
@@ -866,12 +882,14 @@ export default function EmployeePage() {
         try {
           coords = await parallelGpsPromise;
         } catch (err) {
-          setSubmittingPunch(null);
-          setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
-          return;
+          if (!wifiFallbackAvailable) {
+            setSubmittingPunch(null);
+            setError(err instanceof Error ? err.message : 'Unable to capture GPS location');
+            return;
+          }
         }
       }
-      if (!coords) {
+      if (!coords && !wifiFallbackAvailable) {
         setSubmittingPunch(null);
         setError('Unable to capture GPS location');
         return;
@@ -963,6 +981,18 @@ export default function EmployeePage() {
     effectiveReqs.gpsRequired && statusData && statusData.locations.length > 0 && gpsPreview
       ? checkGeofence(gpsPreview.lat, gpsPreview.lng, statusData.locations)
       : null;
+  const wifiFallbackAvailable = Boolean(
+    effectiveReqs.gpsRequired && statusData?.effective_requirements?.wifi_fallback_available
+  );
+  const wifiMatchedLoc = effectiveReqs.gpsRequired
+    ? (statusData?.effective_requirements?.wifi_matched_location ?? null)
+    : null;
+  const gpsInFenceWithGoodAccuracy = Boolean(
+    fenceStatus?.inside &&
+      gpsPreview !== null &&
+      statusData &&
+      gpsPreview.accuracy <= statusData.settings.min_gps_accuracy_m
+  );
 
   return (
     <div className="mx-auto flex min-h-screen max-w-lg flex-col bg-slate-50 pb-20">
@@ -1069,6 +1099,13 @@ export default function EmployeePage() {
                         : 'GPS verification disabled'}
                     </span>
                   </div>
+                ) : wifiMatchedLoc && !gpsInFenceWithGoodAccuracy ? (
+                  <div className="mt-2 flex items-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-3 py-2 text-xs font-medium text-teal-800">
+                    <Wifi className="h-4 w-4 shrink-0 text-teal-600" />
+                    <span className="truncate">
+                      Connected to Office Wi-Fi ({wifiMatchedLoc.name}) — Ready to punch
+                    </span>
+                  </div>
                 ) : statusData.employee.wfh_allowed === 1 && !fenceStatus?.inside ? (
                   <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
                     <div className="flex min-w-0 items-center gap-2">
@@ -1154,36 +1191,46 @@ export default function EmployeePage() {
                     );
                   })()
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => void refreshGpsPreview()}
-                    disabled={gpsRefreshing}
-                    className={`mt-2 flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-medium disabled:opacity-60 ${
-                      gpsError && !gpsRefreshing
-                        ? 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <MapPin
-                        className={`h-4 w-4 shrink-0 ${
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void refreshGpsPreview()}
+                      disabled={gpsRefreshing}
+                      className={`mt-2 flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-medium disabled:opacity-60 ${
+                        gpsError && !gpsRefreshing
+                          ? 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <MapPin
+                          className={`h-4 w-4 shrink-0 ${
+                            gpsError && !gpsRefreshing ? 'text-amber-600' : 'text-slate-500'
+                          }`}
+                        />
+                        {gpsRefreshing
+                          ? 'Checking distance to work site…'
+                          : permState.geo === 'denied'
+                            ? 'Location blocked — allow in settings & tap to retry'
+                            : gpsError
+                              ? 'Location not found — tap to retry'
+                              : 'Check distance to work site'}
+                      </span>
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${
                           gpsError && !gpsRefreshing ? 'text-amber-600' : 'text-slate-500'
-                        }`}
+                        } ${gpsRefreshing ? 'animate-spin' : ''}`}
                       />
-                      {gpsRefreshing
-                        ? 'Checking distance to work site…'
-                        : permState.geo === 'denied'
-                          ? 'Location blocked — allow in settings & tap to retry'
-                          : gpsError
-                            ? 'Location not found — tap to retry'
-                            : 'Check distance to work site'}
-                    </span>
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${
-                        gpsError && !gpsRefreshing ? 'text-amber-600' : 'text-slate-500'
-                      } ${gpsRefreshing ? 'animate-spin' : ''}`}
-                    />
-                  </button>
+                    </button>
+                    {wifiFallbackAvailable && gpsError && !gpsRefreshing && (
+                      <p className="mt-1.5 flex items-center gap-1.5 px-1 text-[11px] font-medium text-teal-700">
+                        <Wifi className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          Indoors? Connect to Office Wi-Fi &amp; tap Punch or Refresh to verify.
+                        </span>
+                      </p>
+                    )}
+                  </>
                 )}
 
                 {((effectiveReqs.gpsRequired &&
@@ -1378,9 +1425,19 @@ export default function EmployeePage() {
                     const hasFace = effectiveReqs.photoRequired
                       ? (statusData?.employee.face_count ?? 0) > 0
                       : true;
-                    const gpsReady = effectiveReqs.gpsRequired ? Boolean(gpsPreview) : true;
+                    const wifiMatched = Boolean(wifiMatchedLoc);
+                    const gpsReady = effectiveReqs.gpsRequired
+                      ? Boolean(gpsPreview) ||
+                        wifiMatched ||
+                        (wifiFallbackAvailable && Boolean(gpsError))
+                      : true;
                     const locationMissing = Boolean(
-                      statusData && hasFace && effectiveReqs.gpsRequired && !gpsPreview
+                      statusData &&
+                        hasFace &&
+                        effectiveReqs.gpsRequired &&
+                        !gpsPreview &&
+                        !wifiMatched &&
+                        !(wifiFallbackAvailable && Boolean(gpsError))
                     );
                     const locationHint = gpsRefreshing ? 'Checking location…' : 'Location required';
                     const canPunchInNow = Boolean(
