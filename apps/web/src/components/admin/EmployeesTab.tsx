@@ -2564,7 +2564,7 @@ export function EmployeesTab({
                           <p className="mt-1 text-[11px] text-slate-500">
                             {!tenantCaps.canAdminControlGps
                               ? 'Controlled by platform Superadmin.'
-                              : 'Enable "Allow per-employee GPS setting" in Shifts & Rules to customize per employee.'}
+                              : 'Set GPS Verification Mode to "Custom per Employee" in Shifts & Rules to customize per employee.'}
                           </p>
                         )}
                       </div>
@@ -2607,7 +2607,7 @@ export function EmployeesTab({
                           <p className="mt-1 text-[11px] text-slate-500">
                             {!tenantCaps.canAdminControlPhoto
                               ? 'Controlled by platform Superadmin.'
-                              : 'Enable "Allow per-employee Photo setting" in Shifts & Rules to customize per employee.'}
+                              : 'Set Photo Verification Mode to "Custom per Employee" in Shifts & Rules to customize per employee.'}
                           </p>
                         )}
                       </div>

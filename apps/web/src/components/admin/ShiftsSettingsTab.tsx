@@ -63,10 +63,16 @@ export function ShiftsSettingsTab({
     emp_code_start: settings.emp_code_start || DEFAULT_EMP_CODE_START,
     block_shared_device: settings.block_shared_device !== 0,
     require_device_approval: settings.require_device_approval !== 0,
-    gps_required: settings.gps_required !== 0,
-    photo_required: settings.photo_required !== 0,
-    emp_gps_override: settings.emp_gps_override === 1,
-    emp_photo_override: settings.emp_photo_override === 1,
+    gps_mode: (settings.emp_gps_override === 1
+      ? 'per_employee'
+      : settings.gps_required === 0
+        ? 'all_off'
+        : 'all_on') as 'all_on' | 'all_off' | 'per_employee',
+    photo_mode: (settings.emp_photo_override === 1
+      ? 'per_employee'
+      : settings.photo_required === 0
+        ? 'all_off'
+        : 'all_on') as 'all_on' | 'all_off' | 'per_employee',
   });
 
   const [shiftForm, setShiftForm] = useState({
@@ -164,14 +170,14 @@ export function ShiftsSettingsTab({
           require_device_approval: rules.require_device_approval ? 1 : 0,
           ...(settings.sa_gps_control === 1
             ? {
-                gps_required: rules.gps_required ? 1 : 0,
-                emp_gps_override: rules.emp_gps_override ? 1 : 0,
+                gps_required: rules.gps_mode === 'all_off' ? 0 : 1,
+                emp_gps_override: rules.gps_mode === 'per_employee' ? 1 : 0,
               }
             : {}),
           ...(settings.sa_photo_control === 1
             ? {
-                photo_required: rules.photo_required ? 1 : 0,
-                emp_photo_override: rules.emp_photo_override ? 1 : 0,
+                photo_required: rules.photo_mode === 'all_off' ? 0 : 1,
+                emp_photo_override: rules.photo_mode === 'per_employee' ? 1 : 0,
               }
             : {}),
         }),
@@ -443,66 +449,79 @@ export function ShiftsSettingsTab({
               GPS &amp; Photo Verification Controls
             </p>
             <p className="text-[11px] text-slate-500">
-              GPS and Photo checks are enabled by default. Superadmin permission is required to
-              disable them or allow per-employee configuration.
+              Visible only when unlocked by Superadmin. Choose &ldquo;Custom per Employee&rdquo; to
+              enable/disable per employee inside Employees &rarr; Settings.
             </p>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             {settings.sa_gps_control === 1 ? (
-              <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/50 p-3 text-xs">
-                <label className="flex items-start gap-2 font-semibold text-slate-800">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={rules.gps_required}
-                    onChange={(e) => setRules({ ...rules, gps_required: e.target.checked })}
-                  />
-                  <span>Enable GPS &amp; Geofence Check (Tenant Default)</span>
+              <div className="space-y-1.5 rounded-xl border border-blue-200 bg-blue-50/50 p-3 text-xs">
+                <label className="block font-semibold text-slate-800">
+                  GPS Verification Mode
                 </label>
-                <label className="flex items-start gap-2 font-medium text-slate-700">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={rules.emp_gps_override}
-                    onChange={(e) => setRules({ ...rules, emp_gps_override: e.target.checked })}
-                  />
-                  <span>
-                    Allow per-employee GPS setting (configure in Employees &rarr; Settings)
-                  </span>
-                </label>
+                <select
+                  aria-label="GPS Verification Mode"
+                  value={rules.gps_mode}
+                  onChange={(e) =>
+                    setRules({
+                      ...rules,
+                      gps_mode: e.target.value as 'all_on' | 'all_off' | 'per_employee',
+                    })
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                >
+                  <option value="all_on">Enabled for All (Default)</option>
+                  <option value="all_off">Disabled for All</option>
+                  <option value="per_employee">
+                    Custom per Employee (Default: Enabled)
+                  </option>
+                </select>
+                <p className="text-[11px] text-slate-600">
+                  {rules.gps_mode === 'per_employee'
+                    ? 'Employees default to GPS On; configure exceptions in Employees → Settings.'
+                    : rules.gps_mode === 'all_off'
+                      ? 'GPS & geofence checks are turned off for all employees.'
+                      : 'All employees must verify GPS & geofence.'}
+                </p>
               </div>
             ) : (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
                 <p className="font-semibold text-slate-800">GPS Verification: Always Enabled</p>
                 <p className="mt-0.5 text-[11px] text-slate-500">
-                  Locked by platform Superadmin. Contact Superadmin to unlock tenant/employee GPS
-                  controls.
+                  Locked by platform Superadmin. Contact Superadmin to unlock GPS customization.
                 </p>
               </div>
             )}
 
             {settings.sa_photo_control === 1 ? (
-              <div className="space-y-2 rounded-xl border border-purple-200 bg-purple-50/50 p-3 text-xs">
-                <label className="flex items-start gap-2 font-semibold text-slate-800">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={rules.photo_required}
-                    onChange={(e) => setRules({ ...rules, photo_required: e.target.checked })}
-                  />
-                  <span>Enable Photo &amp; Face Check (Tenant Default)</span>
+              <div className="space-y-1.5 rounded-xl border border-purple-200 bg-purple-50/50 p-3 text-xs">
+                <label className="block font-semibold text-slate-800">
+                  Photo &amp; Face Verification Mode
                 </label>
-                <label className="flex items-start gap-2 font-medium text-slate-700">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={rules.emp_photo_override}
-                    onChange={(e) => setRules({ ...rules, emp_photo_override: e.target.checked })}
-                  />
-                  <span>
-                    Allow per-employee Photo setting (configure in Employees &rarr; Settings)
-                  </span>
-                </label>
+                <select
+                  aria-label="Photo Verification Mode"
+                  value={rules.photo_mode}
+                  onChange={(e) =>
+                    setRules({
+                      ...rules,
+                      photo_mode: e.target.value as 'all_on' | 'all_off' | 'per_employee',
+                    })
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                >
+                  <option value="all_on">Enabled for All (Default)</option>
+                  <option value="all_off">Disabled for All</option>
+                  <option value="per_employee">
+                    Custom per Employee (Default: Enabled)
+                  </option>
+                </select>
+                <p className="text-[11px] text-slate-600">
+                  {rules.photo_mode === 'per_employee'
+                    ? 'Employees default to Photo On; configure exceptions in Employees → Settings.'
+                    : rules.photo_mode === 'all_off'
+                      ? 'Camera, liveness & face checks are turned off for all employees.'
+                      : 'All employees must verify selfie & face match.'}
+                </p>
               </div>
             ) : (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
@@ -510,8 +529,7 @@ export function ShiftsSettingsTab({
                   Photo &amp; Face Verification: Always Enabled
                 </p>
                 <p className="mt-0.5 text-[11px] text-slate-500">
-                  Locked by platform Superadmin. Contact Superadmin to unlock tenant/employee Photo
-                  controls.
+                  Locked by platform Superadmin. Contact Superadmin to unlock Photo customization.
                 </p>
               </div>
             )}
