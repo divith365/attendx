@@ -741,6 +741,10 @@ const faceTuningSchema = z.object({
   rereg_pending_count_limit: z.number().int().min(1).max(10),
   rereg_spread_max: z.number().min(0.05).max(1.5),
   rereg_spread_min: z.number().min(0).max(0.5),
+  min_gps_accuracy_m: z.number().int().min(5).max(5000).optional(),
+  selfie_retention_days: z.number().int().min(1).max(3650).optional(),
+  block_shared_device: z.number().int().min(0).max(1).optional(),
+  require_device_approval: z.number().int().min(0).max(1).optional(),
 });
 
 const auditSampleDecisionSchema = z.object({
@@ -972,16 +976,26 @@ superadminRoutes.put('/tenants/:id/face-settings', async (c) => {
   const d = parsed.data;
   const now = new Date().toISOString();
 
+  const minGpsAccuracyM = d.min_gps_accuracy_m ?? oldSettings.min_gps_accuracy_m;
+  const selfieRetentionDays = d.selfie_retention_days ?? oldSettings.selfie_retention_days;
+  const blockSharedDevice = d.block_shared_device ?? oldSettings.block_shared_device;
+  const requireDeviceApproval = d.require_device_approval ?? oldSettings.require_device_approval;
+
   await c.env.DB.prepare(
     `INSERT INTO settings (
        tenant_id, match_threshold, min_gps_accuracy_m, liveness_required,
        selfie_retention_days, one_punch_per_day, lookalike_margin,
        min_face_det_score, min_face_size_px, min_brightness, max_blur,
        audit_sample_pct, rereg_avg_dist_limit, rereg_pending_count_limit,
-       rereg_spread_max, rereg_spread_min, weekly_off_days, emp_code_start, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       rereg_spread_max, rereg_spread_min, weekly_off_days, emp_code_start,
+       block_shared_device, require_device_approval, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        match_threshold = excluded.match_threshold,
+       min_gps_accuracy_m = excluded.min_gps_accuracy_m,
+       selfie_retention_days = excluded.selfie_retention_days,
+       block_shared_device = excluded.block_shared_device,
+       require_device_approval = excluded.require_device_approval,
        lookalike_margin = excluded.lookalike_margin,
        min_face_det_score = excluded.min_face_det_score,
        min_face_size_px = excluded.min_face_size_px,
@@ -998,9 +1012,9 @@ superadminRoutes.put('/tenants/:id/face-settings', async (c) => {
     .bind(
       tenantId,
       d.match_threshold,
-      oldSettings.min_gps_accuracy_m,
+      minGpsAccuracyM,
       d.liveness_required,
-      oldSettings.selfie_retention_days,
+      selfieRetentionDays,
       oldSettings.one_punch_per_day,
       d.lookalike_margin,
       d.min_face_det_score,
@@ -1014,6 +1028,8 @@ superadminRoutes.put('/tenants/:id/face-settings', async (c) => {
       d.rereg_spread_min,
       oldSettings.weekly_off_days,
       oldSettings.emp_code_start,
+      blockSharedDevice,
+      requireDeviceApproval,
       now
     )
     .run();

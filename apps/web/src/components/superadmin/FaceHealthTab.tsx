@@ -104,6 +104,10 @@ type TuningForm = {
   rereg_pending_count_limit: number;
   rereg_spread_max: number;
   rereg_spread_min: number;
+  min_gps_accuracy_m: number;
+  selfie_retention_days: number;
+  block_shared_device: number;
+  require_device_approval: number;
 };
 
 function settingsToTuning(s?: Partial<TenantSettings>): TuningForm {
@@ -121,6 +125,11 @@ function settingsToTuning(s?: Partial<TenantSettings>): TuningForm {
       s?.rereg_pending_count_limit ?? DEFAULT_SETTINGS.rereg_pending_count_limit,
     rereg_spread_max: s?.rereg_spread_max ?? DEFAULT_SETTINGS.rereg_spread_max,
     rereg_spread_min: s?.rereg_spread_min ?? DEFAULT_SETTINGS.rereg_spread_min,
+    min_gps_accuracy_m: s?.min_gps_accuracy_m ?? DEFAULT_SETTINGS.min_gps_accuracy_m,
+    selfie_retention_days: s?.selfie_retention_days ?? DEFAULT_SETTINGS.selfie_retention_days,
+    block_shared_device: s?.block_shared_device ?? DEFAULT_SETTINGS.block_shared_device,
+    require_device_approval:
+      s?.require_device_approval ?? DEFAULT_SETTINGS.require_device_approval,
   };
 }
 
@@ -1073,6 +1082,72 @@ export function FaceHealthTab() {
                 />
                 <span className="mt-1 block text-[11px] text-slate-500">
                   Good: 0.10 (flags identical photos)
+                </span>
+              </label>
+              <label className="block">
+                <span className="font-semibold text-slate-700">Min GPS Accuracy (m)</span>
+                <input
+                  type="number"
+                  step="5"
+                  min="5"
+                  max="5000"
+                  value={tuning.min_gps_accuracy_m}
+                  onChange={(e) =>
+                    setTuning((p) => ({ ...p, min_gps_accuracy_m: Number(e.target.value) }))
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
+                />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Default: 50m (higher allows weaker GPS)
+                </span>
+              </label>
+              <label className="block">
+                <span className="font-semibold text-slate-700">Selfie Retention (days)</span>
+                <input
+                  type="number"
+                  step="1"
+                  min="1"
+                  max="3650"
+                  value={tuning.selfie_retention_days}
+                  onChange={(e) =>
+                    setTuning((p) => ({ ...p, selfie_retention_days: Number(e.target.value) }))
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
+                />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Default: 90 days (R2 storage cleanup)
+                </span>
+              </label>
+              <label className="block">
+                <span className="font-semibold text-slate-700">Block Shared Phones</span>
+                <select
+                  value={tuning.block_shared_device}
+                  onChange={(e) =>
+                    setTuning((p) => ({ ...p, block_shared_device: Number(e.target.value) }))
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
+                >
+                  <option value={1}>Enabled (1 phone = 1 employee)</option>
+                  <option value={0}>Disabled (allow shared phone)</option>
+                </select>
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Prevents proxy login &amp; punch
+                </span>
+              </label>
+              <label className="block">
+                <span className="font-semibold text-slate-700">New Phone Approval</span>
+                <select
+                  value={tuning.require_device_approval}
+                  onChange={(e) =>
+                    setTuning((p) => ({ ...p, require_device_approval: Number(e.target.value) }))
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
+                >
+                  <option value={1}>Require Admin Approval</option>
+                  <option value={0}>Auto-allow New Phone</option>
+                </select>
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Flags punches from unrecognized phones
                 </span>
               </label>
             </div>

@@ -107,10 +107,10 @@ const shiftSchema = z.object({
 });
 
 const settingsSchema = z.object({
-  match_threshold: z.number().min(0.1).max(1.2),
-  min_gps_accuracy_m: z.number().int().min(5).max(5000),
-  liveness_required: z.number().int().min(0).max(1),
-  selfie_retention_days: z.number().int().min(1).max(3650),
+  match_threshold: z.number().min(0.1).max(1.2).optional().default(0.5),
+  min_gps_accuracy_m: z.number().int().min(5).max(5000).optional().default(50),
+  liveness_required: z.number().int().min(0).max(1).optional().default(1),
+  selfie_retention_days: z.number().int().min(1).max(3650).optional().default(90),
   one_punch_per_day: z.number().int().min(0).max(1).optional().default(1),
   allow_self_face_reg: z.number().int().min(0).max(1).optional().default(0),
   lookalike_margin: z.number().min(0).max(0.5).optional().default(0),
@@ -1812,10 +1812,10 @@ adminRoutes.put('/settings', async (c) => {
   }
 
   const merged = {
-    match_threshold: d.match_threshold,
-    min_gps_accuracy_m: d.min_gps_accuracy_m,
-    liveness_required: d.liveness_required,
-    selfie_retention_days: d.selfie_retention_days,
+    match_threshold: pickNum('match_threshold', d.match_threshold),
+    min_gps_accuracy_m: pickNum('min_gps_accuracy_m', d.min_gps_accuracy_m),
+    liveness_required: pickNum('liveness_required', d.liveness_required),
+    selfie_retention_days: pickNum('selfie_retention_days', d.selfie_retention_days),
     one_punch_per_day: rawBody.one_punch_per_day !== undefined ? d.one_punch_per_day : oldSettings.one_punch_per_day,
     allow_self_face_reg:
       rawBody.allow_self_face_reg !== undefined

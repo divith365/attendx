@@ -57,16 +57,10 @@ export function ShiftsSettingsTab({
   const [savingBranding, setSavingBranding] = useState(false);
 
   const [rules, setRules] = useState({
-    match_threshold: String(settings.match_threshold),
-    min_gps_accuracy_m: String(settings.min_gps_accuracy_m),
-    liveness_required: settings.liveness_required === 1,
     allow_self_face_reg: settings.allow_self_face_reg === 1,
-    selfie_retention_days: String(settings.selfie_retention_days),
     one_punch_per_day: settings.one_punch_per_day !== 0,
     weekly_off_days: parseWeeklyOffDays(settings.weekly_off_days),
     emp_code_start: settings.emp_code_start || DEFAULT_EMP_CODE_START,
-    block_shared_device: settings.block_shared_device !== 0,
-    require_device_approval: settings.require_device_approval !== 0,
     gps_mode: (settings.emp_gps_override === 1
       ? 'per_employee'
       : settings.gps_required === 0
@@ -185,16 +179,10 @@ export function ShiftsSettingsTab({
       await apiRequest('/api/admin/settings', {
         method: 'PUT',
         body: JSON.stringify({
-          match_threshold: Number(rules.match_threshold),
-          min_gps_accuracy_m: Number(rules.min_gps_accuracy_m),
-          liveness_required: rules.liveness_required ? 1 : 0,
           allow_self_face_reg: rules.allow_self_face_reg ? 1 : 0,
-          selfie_retention_days: Number(rules.selfie_retention_days),
           one_punch_per_day: rules.one_punch_per_day ? 1 : 0,
           weekly_off_days: rules.weekly_off_days.join(','),
           emp_code_start: trimmedEmpStart,
-          block_shared_device: rules.block_shared_device ? 1 : 0,
-          require_device_approval: rules.require_device_approval ? 1 : 0,
           half_day_enabled: rules.half_day_enabled ? 1 : 0,
           ...(Number.isFinite(halfDayHrs) && halfDayHrs >= 0.5
             ? { half_day_hours: halfDayHrs }
@@ -421,66 +409,15 @@ export function ShiftsSettingsTab({
       </form>
 
       <form onSubmit={handleSaveRules} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
-        <h3 className="text-sm font-bold text-slate-900">Tenant Verification Rules</h3>
-        <div className="grid gap-4 sm:grid-cols-4">
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Face Match Threshold (distance &le;)
-            </label>
-            <input
-              type="number"
-              step="0.01"
-              min="0.1"
-              max="1.2"
-              value={rules.match_threshold}
-              onChange={(e) => setRules({ ...rules, match_threshold: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Min GPS Accuracy (m)
-            </label>
-            <input
-              type="number"
-              min="5"
-              max="5000"
-              value={rules.min_gps_accuracy_m}
-              onChange={(e) => setRules({ ...rules, min_gps_accuracy_m: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Selfie Retention (days)
-            </label>
-            <input
-              type="number"
-              min="1"
-              max="3650"
-              value={rules.selfie_retention_days}
-              onChange={(e) => setRules({ ...rules, selfie_retention_days: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Liveness Check Mode
-            </label>
-            <select
-              value={rules.liveness_required ? 'full' : 'fast'}
-              onChange={(e) =>
-                setRules({ ...rules, liveness_required: e.target.value === 'full' })
-              }
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-            >
-              <option value="full">Full Liveness (Blink / Head Turn)</option>
-              <option value="fast">Fast Punch (Skip Liveness &mdash; Faster IN/OUT)</option>
-            </select>
-          </div>
+        <div>
+          <h3 className="text-sm font-bold text-slate-900">Attendance Rules</h3>
+          <p className="mt-0.5 text-[11px] text-slate-500">
+            Face match threshold, liveness mode, GPS accuracy, selfie retention, and phone security
+            are managed by platform Superadmin.
+          </p>
         </div>
 
-        <div className="grid gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs font-medium text-slate-700">
             <input
               type="checkbox"
@@ -499,28 +436,6 @@ export function ShiftsSettingsTab({
             />
             <span>
               Allow employee remote face self-registration (requires liveness + admin approval)
-            </span>
-          </label>
-          <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs font-medium text-slate-700">
-            <input
-              type="checkbox"
-              className="mt-0.5"
-              checked={rules.block_shared_device}
-              onChange={(e) => setRules({ ...rules, block_shared_device: e.target.checked })}
-            />
-            <span>
-              Block shared phones (1 phone = 1 employee; prevents proxy login &amp; punch)
-            </span>
-          </label>
-          <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs font-medium text-slate-700">
-            <input
-              type="checkbox"
-              className="mt-0.5"
-              checked={rules.require_device_approval}
-              onChange={(e) => setRules({ ...rules, require_device_approval: e.target.checked })}
-            />
-            <span>
-              Require Admin approval when an employee punches from a new/unrecognized phone
             </span>
           </label>
         </div>

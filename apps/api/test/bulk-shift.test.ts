@@ -182,6 +182,69 @@ describe('Admin bulk employee shift update', () => {
       expect(list2.employees.find((e) => e.id === id)?.shift_id).toBeNull();
     }
 
+    // 4. Superadmin configures threshold, GPS accuracy, retention, liveness, and phone security
+    const saTuneRes = await apiFetch(
+      `/api/superadmin/tenants/${tenantA.tenant.id}/face-settings`,
+      saJar,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          match_threshold: 0.48,
+          lookalike_margin: 0.08,
+          min_face_det_score: 0.55,
+          min_face_size_px: 90,
+          min_brightness: 50,
+          max_blur: 22,
+          liveness_required: 0,
+          audit_sample_pct: 10,
+          rereg_avg_dist_limit: 0.44,
+          rereg_pending_count_limit: 3,
+          rereg_spread_max: 0.4,
+          rereg_spread_min: 0.1,
+          min_gps_accuracy_m: 120,
+          selfie_retention_days: 30,
+          block_shared_device: 0,
+          require_device_approval: 0,
+        }),
+      }
+    );
+    expect(saTuneRes.status).toBe(200);
+
+    // Admin saves only attendance rules (omitting Superadmin-only fields) -> must preserve Superadmin settings
+    const adminSaveRulesRes = await apiFetch('/api/admin/settings', adminAJar, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        one_punch_per_day: 0,
+        allow_self_face_reg: 1,
+      }),
+    });
+    expect(adminSaveRulesRes.status).toBe(200);
+
+    const getAdminSettingsRes = await apiFetch('/api/admin/settings', adminAJar);
+    expect(getAdminSettingsRes.status).toBe(200);
+    const { settings: savedSettings } = (await getAdminSettingsRes.json()) as {
+      settings: {
+        match_threshold: number;
+        min_gps_accuracy_m: number;
+        liveness_required: number;
+        selfie_retention_days: number;
+        block_shared_device: number;
+        require_device_approval: number;
+        one_punch_per_day: number;
+        allow_self_face_reg: number;
+      };
+    };
+    expect(savedSettings.match_threshold).toBe(0.48);
+    expect(savedSettings.min_gps_accuracy_m).toBe(120);
+    expect(savedSettings.liveness_required).toBe(0);
+    expect(savedSettings.selfie_retention_days).toBe(30);
+    expect(savedSettings.block_shared_device).toBe(0);
+    expect(savedSettings.require_device_approval).toBe(0);
+    expect(savedSettings.one_punch_per_day).toBe(0);
+    expect(savedSettings.allow_self_face_reg).toBe(1);
+
     // Clean up test tenants
     await apiFetch(`/api/superadmin/tenants/${tenantA.tenant.id}`, saJar, { method: 'DELETE' });
     await apiFetch(`/api/superadmin/tenants/${tenantB.tenant.id}`, saJar, { method: 'DELETE' });

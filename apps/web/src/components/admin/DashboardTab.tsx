@@ -5,6 +5,8 @@ import {
   AlertCircle,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Clock,
   MapPin,
@@ -132,6 +134,8 @@ export function DashboardTab({
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [mobileNotPunchedOpen, setMobileNotPunchedOpen] = useState(false);
+  const [mobileAlreadyPunchedOpen, setMobileAlreadyPunchedOpen] = useState(false);
 
   const [yearStr, monthNumStr] = month.split('-');
   const currentYear = Number(yearStr) || new Date().getFullYear();
@@ -195,21 +199,24 @@ export function DashboardTab({
     selectedDay !== null ? monthly_daily.find((d) => d.day === selectedDay) ?? null : null;
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-4 md:gap-6">
       {/* Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="order-1 flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-bold text-slate-900">
-              Today&apos;s Attendance Overview ({data.today})
+            <h2 className="text-sm font-bold text-slate-900 md:text-base">
+              <span className="md:hidden">Today ({data.today})</span>
+              <span className="hidden md:inline">
+                Today&apos;s Attendance Overview ({data.today})
+              </span>
             </h2>
             {data.is_weekly_off_today && (
-              <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+              <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 md:text-xs">
                 Weekly Off Day (OT Eligible)
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500">
+          <p className="hidden text-xs text-slate-500 md:block">
             Live headcount status, 5-day trend, and monthly punch-in view
           </p>
         </div>
@@ -217,7 +224,7 @@ export function DashboardTab({
           type="button"
           onClick={() => loadDashboard()}
           disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 md:inline-flex"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           Refresh
@@ -225,23 +232,35 @@ export function DashboardTab({
       </div>
 
       {/* KPI Tiles */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <div className="rounded-2xl bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-semibold text-slate-500">Total Active Employees</p>
-            <Users className="h-4 w-4 text-slate-400" />
+      <div className="order-2 grid grid-cols-2 gap-2.5 md:gap-4 lg:grid-cols-4">
+        <div className="rounded-2xl bg-white p-3 shadow-sm md:p-4">
+          <div className="flex items-center justify-between gap-1">
+            <p className="text-[11px] font-semibold text-slate-500 md:text-xs">
+              <span className="md:hidden">Active</span>
+              <span className="hidden md:inline">Total Active Employees</span>
+            </p>
+            <Users className="h-3.5 w-3.5 shrink-0 text-slate-400 md:h-4 md:w-4" />
           </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900">{summary.total_employees}</p>
-          <p className="mt-1 text-[11px] text-slate-500">Workforce registered active</p>
+          <p className="mt-1 text-xl font-bold text-slate-900 md:mt-2 md:text-2xl">
+            {summary.total_employees}
+          </p>
+          <p className="mt-1 hidden text-[11px] text-slate-500 md:block">
+            Workforce registered active
+          </p>
         </div>
 
-        <div className="rounded-2xl bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-semibold text-slate-500">Already Punched In</p>
-            <UserCheck className="h-4 w-4 text-emerald-600" />
+        <div className="rounded-2xl bg-white p-3 shadow-sm md:p-4">
+          <div className="flex items-center justify-between gap-1">
+            <p className="text-[11px] font-semibold text-slate-500 md:text-xs">
+              <span className="md:hidden">Punched In</span>
+              <span className="hidden md:inline">Already Punched In</span>
+            </p>
+            <UserCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 md:h-4 md:w-4" />
           </div>
-          <p className="mt-2 text-2xl font-bold text-emerald-600">{summary.punched_in_today}</p>
-          <p className="mt-1 text-[11px] text-slate-500">
+          <p className="mt-1 text-xl font-bold text-emerald-600 md:mt-2 md:text-2xl">
+            {summary.punched_in_today}
+          </p>
+          <p className="mt-1 hidden text-[11px] text-slate-500 md:block">
             {summary.currently_in} working now &middot; {summary.punched_out_today} punched out
             {data.is_weekly_off_today && summary.punched_in_today > 0
               ? ' · Weekly Off / OT'
@@ -251,17 +270,24 @@ export function DashboardTab({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-semibold text-slate-500">
-              {data.is_weekly_off_today ? 'Weekly Off (Not Punched)' : 'Not In Yet / Absent Today'}
+        <div className="rounded-2xl bg-white p-3 shadow-sm md:p-4">
+          <div className="flex items-center justify-between gap-1">
+            <p className="text-[11px] font-semibold text-slate-500 md:text-xs">
+              <span className="md:hidden">
+                {data.is_weekly_off_today ? 'Weekly Off' : 'Not Punched'}
+              </span>
+              <span className="hidden md:inline">
+                {data.is_weekly_off_today ? 'Weekly Off (Not Punched)' : 'Not In Yet / Absent Today'}
+              </span>
             </p>
             <UserX
-              className={`h-4 w-4 ${data.is_weekly_off_today ? 'text-indigo-600' : 'text-rose-600'}`}
+              className={`h-3.5 w-3.5 shrink-0 md:h-4 md:w-4 ${
+                data.is_weekly_off_today ? 'text-indigo-600' : 'text-rose-600'
+              }`}
             />
           </div>
           <p
-            className={`mt-2 text-2xl font-bold ${
+            className={`mt-1 text-xl font-bold md:mt-2 md:text-2xl ${
               data.is_weekly_off_today ? 'text-indigo-600' : 'text-rose-600'
             }`}
           >
@@ -269,7 +295,7 @@ export function DashboardTab({
               ? summary.weekly_off_today_count
               : summary.not_punched_in_today}
           </p>
-          <p className="mt-1 text-[11px] text-slate-500">
+          <p className="mt-1 hidden text-[11px] text-slate-500 md:block">
             {data.is_weekly_off_today
               ? `${summary.absent_today_count} absent (non-working day)`
               : `${summary.absent_today_count} not punched`}
@@ -280,27 +306,32 @@ export function DashboardTab({
         <button
           type="button"
           onClick={onOpenPunches}
-          className="rounded-2xl bg-white p-4 text-left shadow-sm transition hover:ring-2 hover:ring-amber-300"
+          className="rounded-2xl bg-white p-3 text-left shadow-sm transition hover:ring-2 hover:ring-amber-300 md:p-4"
         >
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-semibold text-slate-500">Pending Review</p>
-            <ClipboardCheck className="h-4 w-4 text-amber-600" />
+          <div className="flex items-center justify-between gap-1">
+            <p className="text-[11px] font-semibold text-slate-500 md:text-xs">
+              <span className="md:hidden">Pending</span>
+              <span className="hidden md:inline">Pending Review</span>
+            </p>
+            <ClipboardCheck className="h-3.5 w-3.5 shrink-0 text-amber-600 md:h-4 md:w-4" />
           </div>
-          <p className="mt-2 text-2xl font-bold text-amber-600">{summary.pending_review_total}</p>
-          <p className="mt-1 text-[11px] font-medium text-blue-600">
+          <p className="mt-1 text-xl font-bold text-amber-600 md:mt-2 md:text-2xl">
+            {summary.pending_review_total}
+          </p>
+          <p className="mt-1 hidden text-[11px] font-medium text-blue-600 md:block">
             Open Review Queue &rarr;
           </p>
         </button>
       </div>
 
-      {/* Active Policy & Sites Overview */}
+      {/* Active Policy & Sites Overview (3rd on desktop, moved to end on mobile) */}
       {(() => {
         const weeklyOffList = parseWeeklyOffDays(settings.weekly_off_days).map(
           (idx) => WEEKDAY_NAMES[idx] ?? String(idx)
         );
         const activeSites = locations.filter((l) => l.active === 1);
         return (
-          <div className="rounded-2xl bg-white p-4 shadow-sm">
+          <div className="order-7 rounded-2xl bg-white p-4 shadow-sm md:order-3">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Sliders className="h-4 w-4 text-blue-600" />
@@ -373,10 +404,10 @@ export function DashboardTab({
         );
       })()}
 
-      {/* Last 5 Days Punch-In Graph + Today Lists */}
-      <div className="grid gap-6 lg:grid-cols-12">
-        {/* Last 5 Days Chart */}
-        <div className="rounded-2xl bg-white p-5 shadow-sm lg:col-span-5">
+      {/* Last 5 Days Punch-In Graph + Not Punched List */}
+      <div className="contents md:order-4 md:grid md:gap-6 lg:grid-cols-12">
+        {/* Last 5 Days Chart (moved near end on mobile) */}
+        <div className="order-6 rounded-2xl bg-white p-4 shadow-sm md:order-none md:p-5 lg:col-span-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">Last 5 Days Attendance</h3>
@@ -452,9 +483,46 @@ export function DashboardTab({
           </div>
         </div>
 
-        {/* Not Punched In / Weekly Off / Absent Today */}
-        <div className="rounded-2xl bg-white p-5 shadow-sm lg:col-span-7">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        {/* Not Punched In / Weekly Off / Absent Today (collapsible on mobile, always open on desktop) */}
+        <div className="order-3 rounded-2xl bg-white p-4 shadow-sm md:order-none md:p-5 lg:col-span-7">
+          <button
+            type="button"
+            onClick={() => setMobileNotPunchedOpen((prev) => !prev)}
+            aria-expanded={mobileNotPunchedOpen}
+            className="flex w-full items-center justify-between gap-2 text-left md:hidden"
+          >
+            <div className="flex items-center gap-2">
+              <UserX
+                className={`h-4 w-4 shrink-0 ${
+                  data.is_weekly_off_today ? 'text-indigo-600' : 'text-rose-600'
+                }`}
+              />
+              <span className="text-sm font-bold text-slate-900">
+                {data.is_weekly_off_today ? 'Not Punched (W-Off)' : 'Not Punched'}
+              </span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                  data.not_in_yet_employees.length === 0
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : data.is_weekly_off_today
+                      ? 'bg-indigo-100 text-indigo-700'
+                      : 'bg-rose-100 text-rose-700'
+                }`}
+              >
+                {data.not_in_yet_employees.length}
+              </span>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500">
+              {mobileNotPunchedOpen ? 'Hide' : 'View'}
+              {mobileNotPunchedOpen ? (
+                <ChevronUp className="h-4 w-4" />
+              ) : (
+                <ChevronDown className="h-4 w-4" />
+              )}
+            </span>
+          </button>
+
+          <div className="mb-3 hidden flex-wrap items-center justify-between gap-2 md:flex">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
                 {data.is_weekly_off_today
@@ -469,127 +537,208 @@ export function DashboardTab({
             </div>
           </div>
 
-          <div className="max-h-56 overflow-y-auto">
+          <div
+            className={`${
+              mobileNotPunchedOpen ? 'mt-3 block' : 'hidden md:block'
+            } max-h-64 overflow-y-auto md:max-h-56`}
+          >
             {data.not_in_yet_employees.length === 0 ? (
-              <div className="flex items-center justify-center gap-2 py-8 text-xs font-medium text-emerald-700">
+              <div className="flex items-center justify-center gap-2 py-6 text-xs font-medium text-emerald-700 md:py-8">
                 <CheckCircle2 className="h-4 w-4" />
                 Everyone has punched in today!
               </div>
             ) : (
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500">
-                  <tr>
-                    <th className="px-3 py-2 font-semibold">Employee</th>
-                    <th className="px-3 py-2 font-semibold">Shift</th>
-                    <th className="px-3 py-2 font-semibold">Status</th>
-                    <th className="px-3 py-2 text-right font-semibold">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
+              <>
+                <div className="space-y-2 md:hidden">
                   {data.not_in_yet_employees.map((emp) => (
-                    <tr key={emp.employee_id}>
-                      <td className="px-3 py-2">
-                        <div className="font-semibold text-slate-900">{emp.name}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {emp.emp_code} &middot; {emp.phone}
+                    <div
+                      key={emp.employee_id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-slate-900">
+                          {emp.name}{' '}
+                          <span className="font-normal text-slate-500">({emp.emp_code})</span>
+                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          {emp.status_today === 'weekly_off' ? (
+                            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                              Weekly Off
+                            </span>
+                          ) : emp.status_today === 'pending_review' ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              <Clock className="h-2.5 w-2.5" /> Pending
+                            </span>
+                          ) : emp.status_today === 'rejected_attempt' ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold text-red-700">
+                              <AlertCircle className="h-2.5 w-2.5" /> Rejected
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+                              Not In
+                            </span>
+                          )}
+                          <span className="truncate text-[11px] text-slate-500">
+                            {emp.shift_name ? `${emp.shift_name} (${emp.shift_start})` : 'Default'}
+                          </span>
                         </div>
-                      </td>
-                      <td className="px-3 py-2 text-slate-600">
-                        {emp.shift_name ? `${emp.shift_name} (${emp.shift_start})` : 'Default'}
-                      </td>
-                      <td className="px-3 py-2">
-                        {emp.status_today === 'weekly_off' ? (
-                          <span className="rounded-full bg-indigo-100 px-2 py-0.5 font-semibold text-indigo-700">
-                            Weekly Off
-                          </span>
-                        ) : emp.status_today === 'pending_review' ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
-                            <Clock className="h-3 w-3" /> Pending Review
-                          </span>
-                        ) : emp.status_today === 'rejected_attempt' ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 font-semibold text-red-700">
-                            <AlertCircle className="h-3 w-3" /> Rejected ({emp.last_attempt_reason})
-                          </span>
-                        ) : (
-                          <span className="rounded-full bg-rose-100 px-2 py-0.5 font-semibold text-rose-700">
-                            Absent / Not In
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onManualPunch(emp.employee_id)}
-                          className="rounded-lg bg-slate-100 px-2.5 py-1 font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700"
-                        >
-                          Manual IN
-                        </button>
-                      </td>
-                    </tr>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onManualPunch(emp.employee_id)}
+                        className="shrink-0 rounded-lg bg-white px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 ring-1 ring-slate-200 hover:bg-blue-50"
+                      >
+                        Manual IN
+                      </button>
+                    </div>
                   ))}
-                </tbody>
-              </table>
+                </div>
+
+                <table className="hidden w-full text-left text-xs md:table">
+                  <thead className="bg-slate-50 text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2 font-semibold">Employee</th>
+                      <th className="px-3 py-2 font-semibold">Shift</th>
+                      <th className="px-3 py-2 font-semibold">Status</th>
+                      <th className="px-3 py-2 text-right font-semibold">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {data.not_in_yet_employees.map((emp) => (
+                      <tr key={emp.employee_id}>
+                        <td className="px-3 py-2">
+                          <div className="font-semibold text-slate-900">{emp.name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {emp.emp_code} &middot; {emp.phone}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-slate-600">
+                          {emp.shift_name ? `${emp.shift_name} (${emp.shift_start})` : 'Default'}
+                        </td>
+                        <td className="px-3 py-2">
+                          {emp.status_today === 'weekly_off' ? (
+                            <span className="rounded-full bg-indigo-100 px-2 py-0.5 font-semibold text-indigo-700">
+                              Weekly Off
+                            </span>
+                          ) : emp.status_today === 'pending_review' ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
+                              <Clock className="h-3 w-3" /> Pending Review
+                            </span>
+                          ) : emp.status_today === 'rejected_attempt' ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 font-semibold text-red-700">
+                              <AlertCircle className="h-3 w-3" /> Rejected ({emp.last_attempt_reason})
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-rose-100 px-2 py-0.5 font-semibold text-rose-700">
+                              Absent / Not In
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => onManualPunch(emp.employee_id)}
+                            className="rounded-lg bg-slate-100 px-2.5 py-1 font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                          >
+                            Manual IN
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
             )}
           </div>
         </div>
       </div>
 
-      {/* Already In Today */}
-      <div className="rounded-2xl bg-white p-5 shadow-sm">
-        <h3 className="mb-3 text-sm font-bold text-slate-900">
+      {/* Already In Today (collapsible on mobile, always open on desktop) */}
+      <div className="order-4 rounded-2xl bg-white p-4 shadow-sm md:order-5 md:p-5">
+        <button
+          type="button"
+          onClick={() => setMobileAlreadyPunchedOpen((prev) => !prev)}
+          aria-expanded={mobileAlreadyPunchedOpen}
+          className="flex w-full items-center justify-between gap-2 text-left md:hidden"
+        >
+          <div className="flex items-center gap-2">
+            <UserCheck className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span className="text-sm font-bold text-slate-900">Already Punched</span>
+            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-700">
+              {data.already_in_employees.length}
+            </span>
+          </div>
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500">
+            {mobileAlreadyPunchedOpen ? 'Hide' : 'View'}
+            {mobileAlreadyPunchedOpen ? (
+              <ChevronUp className="h-4 w-4" />
+            ) : (
+              <ChevronDown className="h-4 w-4" />
+            )}
+          </span>
+        </button>
+
+        <h3 className="mb-3 hidden text-sm font-bold text-slate-900 md:block">
           Already Punched In Today ({data.already_in_employees.length})
         </h3>
-        {data.already_in_employees.length === 0 ? (
-          <p className="py-4 text-center text-xs text-slate-500">
-            No accepted employee punch-ins recorded today yet.
-          </p>
-        ) : (
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {data.already_in_employees.map((emp) => (
-              <div
-                key={emp.employee_id}
-                className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-2 text-xs"
-              >
-                <div>
-                  <p className="font-semibold text-slate-900">
-                    {emp.name}{' '}
-                    <span className="font-normal text-slate-500">({emp.emp_code})</span>
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    IN: {emp.in_time}
-                    {emp.out_time ? ` · OUT: ${emp.out_time}` : ''}
-                  </p>
-                </div>
-                <div className="flex flex-col items-end gap-1">
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                      emp.currently_in
-                        ? 'bg-emerald-100 text-emerald-700'
-                        : 'bg-slate-200 text-slate-700'
-                    }`}
-                  >
-                    {emp.currently_in ? 'In Now' : 'Completed'}
-                  </span>
-                  {emp.weekly_off ? (
-                    <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
-                      Weekly Off / OT
+
+        <div
+          className={`${
+            mobileAlreadyPunchedOpen ? 'mt-3 block' : 'hidden md:block'
+          } max-h-72 overflow-y-auto md:max-h-none`}
+        >
+          {data.already_in_employees.length === 0 ? (
+            <p className="py-4 text-center text-xs text-slate-500">
+              No accepted employee punch-ins recorded today yet.
+            </p>
+          ) : (
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {data.already_in_employees.map((emp) => (
+                <div
+                  key={emp.employee_id}
+                  className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-2 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900">
+                      {emp.name}{' '}
+                      <span className="font-normal text-slate-500">({emp.emp_code})</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      IN: {emp.in_time}
+                      {emp.out_time ? ` · OUT: ${emp.out_time}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex flex-col items-end gap-1">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        emp.currently_in
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {emp.currently_in ? 'In Now' : 'Completed'}
                     </span>
-                  ) : (
-                    emp.late && (
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                        Late
+                    {emp.weekly_off ? (
+                      <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                        Weekly Off / OT
                       </span>
-                    )
-                  )}
+                    ) : (
+                      emp.late && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                          Late
+                        </span>
+                      )
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Monthly Punch-In Graph + Employee Monthly View */}
-      <div className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
+      <div className="order-5 space-y-4 rounded-2xl bg-white p-4 shadow-sm md:order-6 md:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Calendar className="h-4 w-4 text-blue-600" />
