@@ -263,14 +263,17 @@ export function EmployeesTab({
     | null
   >(null);
   const [singleSettingsDraft, setSingleSettingsDraft] = useState<{
+    shift_id: string;
     wfh_allowed: 0 | 1;
     gps_required: OverrideChoice;
     photo_required: OverrideChoice;
-  }>({ wfh_allowed: 0, gps_required: 'inherit', photo_required: 'inherit' });
+  }>({ shift_id: '', wfh_allowed: 0, gps_required: 'inherit', photo_required: 'inherit' });
   const [savingEmpSettings, setSavingEmpSettings] = useState(false);
   const [bulkSettingsDraft, setBulkSettingsDraft] = useState<{
     applyActive: boolean;
     active: 0 | 1;
+    applyShift: boolean;
+    shift_id: string;
     applyWfh: boolean;
     wfh_allowed: 0 | 1;
     applyGps: boolean;
@@ -280,6 +283,8 @@ export function EmployeesTab({
   }>({
     applyActive: false,
     active: 1,
+    applyShift: false,
+    shift_id: '',
     applyWfh: false,
     wfh_allowed: 1,
     applyGps: false,
@@ -888,6 +893,7 @@ export function EmployeesTab({
   const openSingleSettings = (emp: Employee) => {
     setError(null);
     setSingleSettingsDraft({
+      shift_id: emp.shift_id || '',
       wfh_allowed: emp.wfh_allowed === 1 ? 1 : 0,
       gps_required: toOverrideChoice(emp.gps_required),
       photo_required: toOverrideChoice(emp.photo_required),
@@ -902,6 +908,8 @@ export function EmployeesTab({
     setBulkSettingsDraft({
       applyActive: false,
       active: 1,
+      applyShift: false,
+      shift_id: shifts[0]?.id || '',
       applyWfh: false,
       wfh_allowed: 1,
       applyGps: false,
@@ -919,6 +927,7 @@ export function EmployeesTab({
     setSavingEmpSettings(true);
     try {
       const payload: Record<string, unknown> = {
+        shift_id: singleSettingsDraft.shift_id || null,
         wfh_allowed: singleSettingsDraft.wfh_allowed,
       };
       if (tenantCaps.canPerEmployeeGps) {
@@ -946,6 +955,7 @@ export function EmployeesTab({
       employee_ids: settingsModal.ids,
     };
     if (bulkSettingsDraft.applyActive) payload.active = bulkSettingsDraft.active;
+    if (bulkSettingsDraft.applyShift) payload.shift_id = bulkSettingsDraft.shift_id || null;
     if (bulkSettingsDraft.applyWfh) payload.wfh_allowed = bulkSettingsDraft.wfh_allowed;
     if (bulkSettingsDraft.applyGps && tenantCaps.canPerEmployeeGps) {
       payload.gps_required = fromOverrideChoice(bulkSettingsDraft.gps_required);
@@ -2489,10 +2499,12 @@ export function EmployeesTab({
             {settingsModal.mode === 'single' ? (
               (() => {
                 const emp = settingsModal.emp;
+                const initShiftId = emp.shift_id || '';
                 const initWfh: 0 | 1 = emp.wfh_allowed === 1 ? 1 : 0;
                 const initGps = toOverrideChoice(emp.gps_required);
                 const initPhoto = toOverrideChoice(emp.photo_required);
                 const isSingleDirty =
+                  singleSettingsDraft.shift_id !== initShiftId ||
                   singleSettingsDraft.wfh_allowed !== initWfh ||
                   (tenantCaps.canPerEmployeeGps && singleSettingsDraft.gps_required !== initGps) ||
                   (tenantCaps.canPerEmployeePhoto && singleSettingsDraft.photo_required !== initPhoto);
@@ -2507,6 +2519,31 @@ export function EmployeesTab({
                       <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
                         Attendance &amp; Verification Rules
                       </p>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs">
+                        <span className="flex items-center gap-1.5 font-semibold text-slate-800">
+                          <Clock className="h-3.5 w-3.5 text-blue-600" />
+                          Shift
+                        </span>
+                        <select
+                          aria-label="Employee Shift"
+                          value={singleSettingsDraft.shift_id}
+                          onChange={(e) =>
+                            setSingleSettingsDraft((prev) => ({
+                              ...prev,
+                              shift_id: e.target.value,
+                            }))
+                          }
+                          className="max-w-[13rem] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800"
+                        >
+                          <option value="">No Shift (Unassigned)</option>
+                          {shifts.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name} ({s.start_time} - {s.end_time})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
 
                       <label className="flex items-start gap-2.5 rounded-xl border border-indigo-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-800">
                         <input
@@ -2734,14 +2771,23 @@ export function EmployeesTab({
               (() => {
                 const hasAnyBulkChange =
                   bulkSettingsDraft.applyActive ||
+                  bulkSettingsDraft.applyShift ||
                   bulkSettingsDraft.applyWfh ||
                   (tenantCaps.canPerEmployeeGps && bulkSettingsDraft.applyGps) ||
                   (tenantCaps.canPerEmployeePhoto && bulkSettingsDraft.applyPhoto);
 
+                const selectedShiftObj = shifts.find((s) => s.id === bulkSettingsDraft.shift_id);
                 const summaryItems: string[] = [];
                 if (bulkSettingsDraft.applyActive) {
                   summaryItems.push(
                     bulkSettingsDraft.active === 1 ? 'Activate accounts' : 'Deactivate accounts'
+                  );
+                }
+                if (bulkSettingsDraft.applyShift) {
+                  summaryItems.push(
+                    selectedShiftObj
+                      ? `Shift: ${selectedShiftObj.name} (${selectedShiftObj.start_time} - ${selectedShiftObj.end_time})`
+                      : 'Shift: No Shift (Unassigned)'
                   );
                 }
                 if (bulkSettingsDraft.applyWfh) {
@@ -2808,6 +2854,42 @@ export function EmployeesTab({
                         >
                           <option value="1">Activate</option>
                           <option value="0">Deactivate</option>
+                        </select>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+                        <label className="flex items-center gap-2 font-semibold text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={bulkSettingsDraft.applyShift}
+                            onChange={(e) => {
+                              setConfirmingBulkSettings(false);
+                              setBulkSettingsDraft((prev) => ({
+                                ...prev,
+                                applyShift: e.target.checked,
+                              }));
+                            }}
+                          />
+                          <span>Shift</span>
+                        </label>
+                        <select
+                          disabled={!bulkSettingsDraft.applyShift}
+                          value={bulkSettingsDraft.shift_id}
+                          onChange={(e) => {
+                            setConfirmingBulkSettings(false);
+                            setBulkSettingsDraft((prev) => ({
+                              ...prev,
+                              shift_id: e.target.value,
+                            }));
+                          }}
+                          className="max-w-[13rem] rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
+                        >
+                          <option value="">No Shift (Unassigned)</option>
+                          {shifts.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name} ({s.start_time} - {s.end_time})
+                            </option>
+                          ))}
                         </select>
                       </div>
 

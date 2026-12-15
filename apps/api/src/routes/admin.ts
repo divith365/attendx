@@ -701,11 +701,12 @@ adminRoutes.post('/employees/bulk-wfh', async (c) => {
 });
 
 const bulkSettingsSchema = z.object({
-  employee_ids: z.array(z.string().uuid()).min(1).max(200),
+  employee_ids: z.array(z.string().uuid()).min(1).max(500),
   active: z.number().int().min(0).max(1).optional(),
   wfh_allowed: z.number().int().min(0).max(1).optional(),
   gps_required: z.number().int().min(0).max(1).nullable().optional(),
   photo_required: z.number().int().min(0).max(1).nullable().optional(),
+  shift_id: z.string().uuid().nullable().optional(),
 });
 
 adminRoutes.post('/employees/bulk-settings', async (c) => {
@@ -722,9 +723,21 @@ adminRoutes.post('/employees/bulk-settings', async (c) => {
     data.active === undefined &&
     data.wfh_allowed === undefined &&
     data.gps_required === undefined &&
-    data.photo_required === undefined
+    data.photo_required === undefined &&
+    data.shift_id === undefined
   ) {
     return c.json({ error: 'Select at least one setting to update' }, 400);
+  }
+
+  if (data.shift_id) {
+    const validShift = await c.env.DB.prepare(
+      'SELECT id FROM shifts WHERE id = ? AND tenant_id = ?'
+    )
+      .bind(data.shift_id, tenantId)
+      .first();
+    if (!validShift) {
+      return c.json({ error: 'Invalid shift' }, 400);
+    }
   }
 
   if (data.gps_required !== undefined || data.photo_required !== undefined) {
@@ -743,13 +756,15 @@ adminRoutes.post('/employees/bulk-settings', async (c) => {
     }
   }
 
-  const stmts = data.employee_ids.map((empId) =>
+  const uniqueIds = Array.from(new Set(data.employee_ids));
+  const stmts = uniqueIds.map((empId) =>
     c.env.DB.prepare(
       `UPDATE employees
        SET active = COALESCE(?, active),
            wfh_allowed = COALESCE(?, wfh_allowed),
            gps_required = CASE WHEN ? THEN ? ELSE gps_required END,
-           photo_required = CASE WHEN ? THEN ? ELSE photo_required END
+           photo_required = CASE WHEN ? THEN ? ELSE photo_required END,
+           shift_id = CASE WHEN ? THEN ? ELSE shift_id END
        WHERE id = ? AND tenant_id = ?`
     ).bind(
       data.active ?? null,
@@ -758,12 +773,14 @@ adminRoutes.post('/employees/bulk-settings', async (c) => {
       data.gps_required ?? null,
       data.photo_required !== undefined ? 1 : 0,
       data.photo_required ?? null,
+      data.shift_id !== undefined ? 1 : 0,
+      data.shift_id ?? null,
       empId,
       tenantId
     )
   );
-  if (stmts.length > 0) {
-    await c.env.DB.batch(stmts);
+  for (let i = 0; i < stmts.length; i += 100) {
+    await c.env.DB.batch(stmts.slice(i, i + 100));
   }
 
   await writeAuditLog(c.env.DB, {
@@ -771,11 +788,11 @@ adminRoutes.post('/employees/bulk-settings', async (c) => {
     actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
     actorId: session.sub,
     action: 'bulk_update_employee_settings',
-    newValue: data,
-    reason: `Admin updated settings for ${data.employee_ids.length} employee(s)`,
+    newValue: { ...data, employee_ids: uniqueIds },
+    reason: `Admin updated settings for ${uniqueIds.length} employee(s)`,
   });
 
-  return c.json({ ok: true, count: data.employee_ids.length });
+  return c.json({ ok: true, count: uniqueIds.length });
 });
 
 adminRoutes.post('/employees/bulk-delete', async (c) => {

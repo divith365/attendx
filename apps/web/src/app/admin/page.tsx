@@ -279,6 +279,7 @@ export default function AdminDashboardPage() {
         {tab === 'rules' && (
           <ShiftsSettingsTab
             shifts={shifts}
+            employees={employees}
             settings={settings}
             tenantName={user.tenant_name || 'Organization'}
             tenantShortName={user.tenant_short_name}
