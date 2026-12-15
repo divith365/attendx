@@ -583,6 +583,164 @@ export function DashboardTab({
         )}
       </div>
 
+      {/* Last 5 Days Attendance + Active Rules & Geofences */}
+      <div className="grid gap-4 md:gap-6 lg:grid-cols-12">
+        <div className="rounded-2xl bg-white p-4 shadow-sm md:p-5 lg:col-span-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Last 5 Days Attendance</h3>
+              <p className="text-xs text-slate-500">Punched-in vs absent vs weekly off</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-600">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Present
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-sm bg-amber-400" /> Pending
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-sm bg-indigo-200" /> W-Off
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-sm bg-rose-200" /> Absent
+              </span>
+            </div>
+          </div>
+
+          <div className="flex h-48 items-end justify-between gap-3 border-b border-slate-100 px-2 pb-2 pt-4">
+            {last_5_days.map((d) => {
+              const presentPct = Math.round((d.present_count / max5DayTotal) * 100);
+              const pendingPct = Math.round((d.pending_count / max5DayTotal) * 100);
+              const offOrAbsentPct = Math.max(0, 100 - presentPct - pendingPct);
+              return (
+                <div key={d.date} className="flex flex-1 flex-col items-center gap-1.5">
+                  <span className="text-[11px] font-bold text-slate-800">
+                    {d.present_count}
+                    <span className="font-normal text-slate-400">/{summary.total_employees}</span>
+                  </span>
+                  <div
+                    className="flex h-32 w-full max-w-[44px] flex-col-reverse overflow-hidden rounded-lg bg-slate-100"
+                    title={
+                      d.is_weekly_off
+                        ? `${d.label} (Weekly Off): ${d.present_count} worked OT, ${d.weekly_off_count} off`
+                        : `${d.label}: ${d.present_count} present (${d.late_count} late), ${d.pending_count} pending, ${d.absent_count} absent`
+                    }
+                  >
+                    {presentPct > 0 && (
+                      <div
+                        style={{ height: `${presentPct}%` }}
+                        className={`w-full transition-all ${
+                          d.is_weekly_off ? 'bg-indigo-500' : 'bg-emerald-500'
+                        }`}
+                      />
+                    )}
+                    {pendingPct > 0 && (
+                      <div
+                        style={{ height: `${pendingPct}%` }}
+                        className="w-full bg-amber-400 transition-all"
+                      />
+                    )}
+                    {offOrAbsentPct > 0 && (
+                      <div
+                        style={{ height: `${offOrAbsentPct}%` }}
+                        className={`w-full transition-all ${
+                          d.is_weekly_off ? 'bg-indigo-100' : 'bg-rose-200'
+                        }`}
+                      />
+                    )}
+                  </div>
+                  <div className="text-center">
+                    <p className="text-[11px] font-semibold text-slate-700">{d.label}</p>
+                    {!d.is_weekly_off && d.late_count > 0 && (
+                      <p className="text-[10px] text-amber-600">{d.late_count} late</p>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {(() => {
+          const weeklyOffList = parseWeeklyOffDays(settings.weekly_off_days).map(
+            (idx) => WEEKDAY_NAMES[idx] ?? String(idx)
+          );
+          const activeSites = locations.filter((l) => l.active === 1);
+          return (
+            <div className="rounded-2xl bg-white p-4 shadow-sm md:p-5 lg:col-span-7">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sliders className="h-4 w-4 text-blue-600" />
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                    Active Rules &amp; Geofences
+                  </h3>
+                </div>
+                <div className="flex items-center gap-3 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={onOpenLocations}
+                    className="inline-flex items-center gap-1 text-slate-600 hover:text-blue-600"
+                  >
+                    <MapPin className="h-3.5 w-3.5" /> Sites ({activeSites.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenRules}
+                    className="text-blue-600 hover:underline"
+                  >
+                    Configure Rules &rarr;
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
+                <div className="rounded-xl bg-slate-50 px-3 py-2">
+                  <p className="text-[11px] font-medium text-slate-500">Liveness Mode</p>
+                  <p className="mt-0.5 font-semibold text-slate-900">
+                    {settings.liveness_required === 1 ? 'Full Liveness' : 'Fast Punch'}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-50 px-3 py-2">
+                  <p className="text-[11px] font-medium text-slate-500">Weekly Off</p>
+                  <p className="mt-0.5 font-semibold text-indigo-700">
+                    {weeklyOffList.length > 0 ? weeklyOffList.join(', ') : 'None'}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-50 px-3 py-2">
+                  <p className="text-[11px] font-medium text-slate-500">Geofence Radius</p>
+                  <p
+                    className="mt-0.5 truncate font-semibold text-slate-900"
+                    title={activeSites.map((l) => `${l.name} (${l.radius_m}m)`).join(', ')}
+                  >
+                    {activeSites.length > 0
+                      ? activeSites.map((l) => `${l.name} (${l.radius_m}m)`).join(', ')
+                      : 'No active site'}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-50 px-3 py-2">
+                  <p className="text-[11px] font-medium text-slate-500">Max GPS Accuracy</p>
+                  <p className="mt-0.5 font-semibold text-slate-900">
+                    &le; {settings.min_gps_accuracy_m}m
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-50 px-3 py-2">
+                  <p className="text-[11px] font-medium text-slate-500">Face Score Limit</p>
+                  <p className="mt-0.5 font-semibold text-slate-900">
+                    &le; {settings.match_threshold}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-50 px-3 py-2">
+                  <p className="text-[11px] font-medium text-slate-500">Selfie Retention</p>
+                  <p className="mt-0.5 font-semibold text-slate-900">
+                    {settings.selfie_retention_days} days
+                  </p>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </div>
+
       {/* Monthly Punch-In Graph + Employee Monthly View */}
       <div className="space-y-4 rounded-2xl bg-white p-4 shadow-sm md:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -830,164 +988,6 @@ export function DashboardTab({
             <span className="h-2.5 w-2.5 rounded-sm bg-slate-100 border border-slate-200" /> Upcoming
           </span>
         </div>
-      </div>
-
-      {/* Last 5 Days Attendance + Active Rules & Geofences (end on both mobile & desktop) */}
-      <div className="grid gap-4 md:gap-6 lg:grid-cols-12">
-        <div className="rounded-2xl bg-white p-4 shadow-sm md:p-5 lg:col-span-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Last 5 Days Attendance</h3>
-              <p className="text-xs text-slate-500">Punched-in vs absent vs weekly off</p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-600">
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Present
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2.5 w-2.5 rounded-sm bg-amber-400" /> Pending
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2.5 w-2.5 rounded-sm bg-indigo-200" /> W-Off
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2.5 w-2.5 rounded-sm bg-rose-200" /> Absent
-              </span>
-            </div>
-          </div>
-
-          <div className="flex h-48 items-end justify-between gap-3 border-b border-slate-100 px-2 pb-2 pt-4">
-            {last_5_days.map((d) => {
-              const presentPct = Math.round((d.present_count / max5DayTotal) * 100);
-              const pendingPct = Math.round((d.pending_count / max5DayTotal) * 100);
-              const offOrAbsentPct = Math.max(0, 100 - presentPct - pendingPct);
-              return (
-                <div key={d.date} className="flex flex-1 flex-col items-center gap-1.5">
-                  <span className="text-[11px] font-bold text-slate-800">
-                    {d.present_count}
-                    <span className="font-normal text-slate-400">/{summary.total_employees}</span>
-                  </span>
-                  <div
-                    className="flex h-32 w-full max-w-[44px] flex-col-reverse overflow-hidden rounded-lg bg-slate-100"
-                    title={
-                      d.is_weekly_off
-                        ? `${d.label} (Weekly Off): ${d.present_count} worked OT, ${d.weekly_off_count} off`
-                        : `${d.label}: ${d.present_count} present (${d.late_count} late), ${d.pending_count} pending, ${d.absent_count} absent`
-                    }
-                  >
-                    {presentPct > 0 && (
-                      <div
-                        style={{ height: `${presentPct}%` }}
-                        className={`w-full transition-all ${
-                          d.is_weekly_off ? 'bg-indigo-500' : 'bg-emerald-500'
-                        }`}
-                      />
-                    )}
-                    {pendingPct > 0 && (
-                      <div
-                        style={{ height: `${pendingPct}%` }}
-                        className="w-full bg-amber-400 transition-all"
-                      />
-                    )}
-                    {offOrAbsentPct > 0 && (
-                      <div
-                        style={{ height: `${offOrAbsentPct}%` }}
-                        className={`w-full transition-all ${
-                          d.is_weekly_off ? 'bg-indigo-100' : 'bg-rose-200'
-                        }`}
-                      />
-                    )}
-                  </div>
-                  <div className="text-center">
-                    <p className="text-[11px] font-semibold text-slate-700">{d.label}</p>
-                    {!d.is_weekly_off && d.late_count > 0 && (
-                      <p className="text-[10px] text-amber-600">{d.late_count} late</p>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {(() => {
-          const weeklyOffList = parseWeeklyOffDays(settings.weekly_off_days).map(
-            (idx) => WEEKDAY_NAMES[idx] ?? String(idx)
-          );
-          const activeSites = locations.filter((l) => l.active === 1);
-          return (
-            <div className="rounded-2xl bg-white p-4 shadow-sm md:p-5 lg:col-span-7">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Sliders className="h-4 w-4 text-blue-600" />
-                  <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
-                    Active Rules &amp; Geofences
-                  </h3>
-                </div>
-                <div className="flex items-center gap-3 text-xs font-semibold">
-                  <button
-                    type="button"
-                    onClick={onOpenLocations}
-                    className="inline-flex items-center gap-1 text-slate-600 hover:text-blue-600"
-                  >
-                    <MapPin className="h-3.5 w-3.5" /> Sites ({activeSites.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onOpenRules}
-                    className="text-blue-600 hover:underline"
-                  >
-                    Configure Rules &rarr;
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
-                <div className="rounded-xl bg-slate-50 px-3 py-2">
-                  <p className="text-[11px] font-medium text-slate-500">Liveness Mode</p>
-                  <p className="mt-0.5 font-semibold text-slate-900">
-                    {settings.liveness_required === 1 ? 'Full Liveness' : 'Fast Punch'}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-50 px-3 py-2">
-                  <p className="text-[11px] font-medium text-slate-500">Weekly Off</p>
-                  <p className="mt-0.5 font-semibold text-indigo-700">
-                    {weeklyOffList.length > 0 ? weeklyOffList.join(', ') : 'None'}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-50 px-3 py-2">
-                  <p className="text-[11px] font-medium text-slate-500">Geofence Radius</p>
-                  <p
-                    className="mt-0.5 truncate font-semibold text-slate-900"
-                    title={activeSites.map((l) => `${l.name} (${l.radius_m}m)`).join(', ')}
-                  >
-                    {activeSites.length > 0
-                      ? activeSites.map((l) => `${l.name} (${l.radius_m}m)`).join(', ')
-                      : 'No active site'}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-50 px-3 py-2">
-                  <p className="text-[11px] font-medium text-slate-500">Max GPS Accuracy</p>
-                  <p className="mt-0.5 font-semibold text-slate-900">
-                    &le; {settings.min_gps_accuracy_m}m
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-50 px-3 py-2">
-                  <p className="text-[11px] font-medium text-slate-500">Face Score Limit</p>
-                  <p className="mt-0.5 font-semibold text-slate-900">
-                    &le; {settings.match_threshold}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-50 px-3 py-2">
-                  <p className="text-[11px] font-medium text-slate-500">Selfie Retention</p>
-                  <p className="mt-0.5 font-semibold text-slate-900">
-                    {settings.selfie_retention_days} days
-                  </p>
-                </div>
-              </div>
-            </div>
-          );
-        })()}
       </div>
     </div>
   );
