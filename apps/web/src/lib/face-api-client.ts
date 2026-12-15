@@ -8,36 +8,37 @@ import {
 type FaceApiModule = typeof import('@vladmandic/face-api');
 
 let faceApiPromise: Promise<FaceApiModule> | null = null;
-let modelsLoaded = false;
 
 export async function getFaceApi(): Promise<FaceApiModule> {
   if (!faceApiPromise) {
-    faceApiPromise = import('@vladmandic/face-api');
-  }
-  const faceapi = await faceApiPromise;
-  if (!modelsLoaded) {
-    const modelUrl = '/models/face-api';
-    await Promise.all([
-      faceapi.nets.tinyFaceDetector.loadFromUri(modelUrl),
-      faceapi.nets.faceLandmark68Net.loadFromUri(modelUrl),
-      faceapi.nets.faceRecognitionNet.loadFromUri(modelUrl),
-    ]);
-    if (typeof document !== 'undefined') {
-      try {
-        const warmupCanvas = document.createElement('canvas');
-        warmupCanvas.width = 64;
-        warmupCanvas.height = 64;
-        await faceapi.detectAllFaces(
-          warmupCanvas,
-          new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 })
-        );
-      } catch {
-        // Ignore shader pre-warm failures
+    faceApiPromise = (async () => {
+      const faceapi = await import('@vladmandic/face-api');
+      const modelUrl = '/models/face-api';
+      await Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(modelUrl),
+        faceapi.nets.faceLandmark68Net.loadFromUri(modelUrl),
+        faceapi.nets.faceRecognitionNet.loadFromUri(modelUrl),
+      ]);
+      if (typeof document !== 'undefined') {
+        try {
+          const warmupCanvas = document.createElement('canvas');
+          warmupCanvas.width = 64;
+          warmupCanvas.height = 64;
+          await faceapi.detectAllFaces(
+            warmupCanvas,
+            new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 })
+          );
+        } catch {
+          // Ignore shader pre-warm failures
+        }
       }
-    }
-    modelsLoaded = true;
+      return faceapi;
+    })().catch((err) => {
+      faceApiPromise = null;
+      throw err;
+    });
   }
-  return faceapi;
+  return faceApiPromise;
 }
 
 export async function extractSingleFaceDescriptor(

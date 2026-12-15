@@ -682,7 +682,7 @@ export default function EmployeePage() {
 
               const frameStart = performance.now();
               if (video.readyState >= 2) {
-                const { passed, metrics } = evaluateLivenessFrame(
+                const { passed, metrics } = await evaluateLivenessFrame(
                   landmarker,
                   video,
                   performance.now(),
@@ -713,7 +713,7 @@ export default function EmployeePage() {
             while (performance.now() < settleDeadline && !cancelFlowRef.current) {
               const frameStart = performance.now();
               if (video.readyState >= 2) {
-                const { metrics } = evaluateLivenessFrame(
+                const { metrics } = await evaluateLivenessFrame(
                   landmarker,
                   video,
                   performance.now(),

@@ -149,7 +149,7 @@ export function EmployeeFaceSelfRegModal({
         while (performance.now() < deadline && active) {
           const t0 = performance.now();
           if (video.readyState >= 2) {
-            const { passed, metrics } = evaluateLivenessFrame(
+            const { passed, metrics } = await evaluateLivenessFrame(
               landmarker,
               video,
               performance.now(),
