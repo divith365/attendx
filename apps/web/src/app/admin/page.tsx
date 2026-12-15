@@ -9,6 +9,7 @@ import {
   FileBarChart,
   LayoutDashboard,
   MapPin,
+  RefreshCw,
   Settings,
   ShieldCheck,
   UserCheck,
@@ -16,6 +17,8 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_SETTINGS,
+  formatDateDDMMYYYY,
+  formatIsoDateToDDMMYYYY,
   formatTenantAppName,
   type Employee,
   type Location,
@@ -55,6 +58,9 @@ export default function AdminDashboardPage() {
     ...DEFAULT_SETTINGS,
     updated_at: '',
   });
+  const [dashboardTodayYmd, setDashboardTodayYmd] = useState<string | null>(null);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
+  const [dashboardRefreshSeq, setDashboardRefreshSeq] = useState(0);
   const lastEmployeesFetchRef = useRef(0);
 
   const loadWorkspace = useCallback(async () => {
@@ -140,6 +146,9 @@ export default function AdminDashboardPage() {
   );
 
   const canSwitchToEmployee = Boolean(user.can_switch_role && !user.acting_as_superadmin);
+  const todayDDMMYYYY = dashboardTodayYmd
+    ? formatIsoDateToDDMMYYYY(dashboardTodayYmd)
+    : formatDateDDMMYYYY(new Date().toISOString(), user.timezone);
 
   return (
     <ConsoleSidebarLayout
@@ -151,8 +160,22 @@ export default function AdminDashboardPage() {
       activeId={tab}
       onSelect={(id) => setTab(id as AdminTab)}
       onLogout={logout}
+      headerTitle={
+        tab === 'dashboard' ? `Today's Attendance Overview (${todayDDMMYYYY})` : undefined
+      }
       headerRight={
         <div className="flex items-center gap-2 sm:gap-2.5">
+          {tab === 'dashboard' && (
+            <button
+              type="button"
+              onClick={() => setDashboardRefreshSeq((s) => s + 1)}
+              disabled={dashboardLoading}
+              className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 md:inline-flex"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${dashboardLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          )}
           {canSwitchToEmployee && (
             <button
               type="button"
@@ -229,6 +252,9 @@ export default function AdminDashboardPage() {
             timezone={user.timezone}
             locations={locations}
             settings={settings}
+            refreshSignal={dashboardRefreshSeq}
+            onLoadingChange={setDashboardLoading}
+            onTodayLoaded={setDashboardTodayYmd}
             onOpenPunches={() => setTab('punches')}
             onOpenRules={() => setTab('rules')}
             onOpenLocations={() => setTab('locations')}

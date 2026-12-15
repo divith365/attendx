@@ -19,6 +19,7 @@ export function ConsoleSidebarLayout({
   onSelect,
   onLogout,
   sidebarFooterExtra,
+  headerTitle,
   headerRight,
   banner,
   children,
@@ -32,6 +33,7 @@ export function ConsoleSidebarLayout({
   onSelect: (id: string) => void;
   onLogout: () => void;
   sidebarFooterExtra?: ReactNode;
+  headerTitle?: string;
   headerRight?: ReactNode;
   banner?: ReactNode;
   children: ReactNode;
@@ -192,8 +194,14 @@ export function ConsoleSidebarLayout({
             </button>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span className="truncate text-sm font-bold text-slate-900">
-                  {activeItem?.label ?? brandTitle}
+                <span
+                  className={
+                    headerTitle
+                      ? 'text-xs font-bold leading-tight text-slate-900 sm:truncate sm:text-sm'
+                      : 'truncate text-sm font-bold text-slate-900'
+                  }
+                >
+                  {headerTitle ?? activeItem?.label ?? brandTitle}
                 </span>
                 <span className="hidden truncate text-xs text-slate-400 sm:inline">
                   &middot; {brandTitle}
