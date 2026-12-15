@@ -690,26 +690,29 @@ export function ReportsAuditTab({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <CompactSearchInput
-              value={reportSearch}
-              onChange={setReportSearch}
-              placeholder="Search name / code..."
-              ariaLabel="Search attendance report employees"
-            />
-            <select
-              aria-label="Filter report by employee"
-              value={reportEmpFilter}
-              onChange={(e) => setReportEmpFilter(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
-            >
-              <option value="all">All Employees</option>
-              {employees.map((emp) => (
-                <option key={emp.id} value={emp.id}>
-                  {emp.name} ({emp.emp_code})
-                </option>
-              ))}
-            </select>
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="flex w-full items-center gap-2 sm:w-auto">
+              <CompactSearchInput
+                value={reportSearch}
+                onChange={setReportSearch}
+                placeholder="Search name / code..."
+                ariaLabel="Search attendance report employees"
+                className="min-w-0 flex-1 sm:w-44 sm:flex-none"
+              />
+              <select
+                aria-label="Filter report by employee"
+                value={reportEmpFilter}
+                onChange={(e) => setReportEmpFilter(e.target.value)}
+                className="min-w-0 flex-1 truncate rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 sm:w-44 sm:flex-none"
+              >
+                <option value="all">All Employees</option>
+                {employees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.name} ({emp.emp_code})
+                  </option>
+                ))}
+              </select>
+            </div>
             <button
               type="button"
               disabled={exporting !== null || Boolean(reportError)}
@@ -914,26 +917,29 @@ export function ReportsAuditTab({
               Employee logins, logouts, punch attempts, fence/face alerts, and admin changes
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <CompactSearchInput
-              value={auditSearch}
-              onChange={setAuditSearch}
-              placeholder="Search audit log..."
-              ariaLabel="Search audit logs"
-            />
-            <select
-              aria-label="Filter audit logs by employee"
-              value={auditEmpFilter}
-              onChange={(e) => setAuditEmpFilter(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
-            >
-              <option value="all">All Employees</option>
-              {employees.map((emp) => (
-                <option key={emp.id} value={emp.id}>
-                  {emp.name} ({emp.emp_code})
-                </option>
-              ))}
-            </select>
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="flex w-full items-center gap-2 sm:w-auto">
+              <CompactSearchInput
+                value={auditSearch}
+                onChange={setAuditSearch}
+                placeholder="Search audit log..."
+                ariaLabel="Search audit logs"
+                className="min-w-0 flex-1 sm:w-44 sm:flex-none"
+              />
+              <select
+                aria-label="Filter audit logs by employee"
+                value={auditEmpFilter}
+                onChange={(e) => setAuditEmpFilter(e.target.value)}
+                className="min-w-0 flex-1 truncate rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 sm:w-44 sm:flex-none"
+              >
+                <option value="all">All Employees</option>
+                {employees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.name} ({emp.emp_code})
+                  </option>
+                ))}
+              </select>
+            </div>
             <select
               aria-label="Filter audit logs by event type"
               value={auditCategoryFilter}

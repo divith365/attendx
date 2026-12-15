@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { ImagePlus, Plus, Save, Trash2, Users } from 'lucide-react';
+import { ImagePlus, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 import {
   DEFAULT_EMP_CODE_START,
   deriveTenantShortName,
@@ -14,7 +14,6 @@ import {
   type TenantSettings,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
-import { CompactSearchInput, matchesSearchQuery } from '@/components/CompactSearchInput';
 import { normalizeLogoPair } from '@/lib/logo-upload-client';
 
 const WEEKDAY_OPTIONS = [
@@ -26,6 +25,149 @@ const WEEKDAY_OPTIONS = [
   { value: 5, label: 'Fri' },
   { value: 6, label: 'Sat' },
 ];
+
+type ShiftFormState = {
+  name: string;
+  start_time: string;
+  end_time: string;
+  earliest_in_min: string;
+  grace_late_min: string;
+  punch_out_window_min: string;
+  timeout_hours: string;
+  timeout_action: 'flag' | 'auto_close';
+};
+
+const DEFAULT_SHIFT_FORM: ShiftFormState = {
+  name: '',
+  start_time: '09:30',
+  end_time: '18:30',
+  earliest_in_min: '60',
+  grace_late_min: '15',
+  punch_out_window_min: '120',
+  timeout_hours: '12',
+  timeout_action: 'flag',
+};
+
+function ShiftFieldsGrid({
+  form,
+  onChange,
+}: {
+  form: ShiftFormState;
+  onChange: (next: ShiftFormState) => void;
+}) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-4">
+      <div>
+        <label className="mb-1 block text-[11px] font-semibold text-slate-500">Shift Name</label>
+        <input
+          type="text"
+          required
+          minLength={2}
+          maxLength={50}
+          placeholder="e.g. Day Shift"
+          value={form.name}
+          onChange={(e) => onChange({ ...form, name: e.target.value })}
+          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+        />
+      </div>
+      <div>
+        <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+          Start Time (Local)
+        </label>
+        <input
+          type="time"
+          required
+          value={form.start_time}
+          onChange={(e) => onChange({ ...form, start_time: e.target.value })}
+          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+        />
+      </div>
+      <div>
+        <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+          End Time (Local)
+        </label>
+        <input
+          type="time"
+          required
+          value={form.end_time}
+          onChange={(e) => onChange({ ...form, end_time: e.target.value })}
+          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+        />
+      </div>
+      <div>
+        <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+          Timeout Action
+        </label>
+        <select
+          value={form.timeout_action}
+          onChange={(e) =>
+            onChange({
+              ...form,
+              timeout_action: e.target.value as 'flag' | 'auto_close',
+            })
+          }
+          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+        >
+          <option value="flag">Flag missed_out (default)</option>
+          <option value="auto_close">Auto-close at shift end</option>
+        </select>
+      </div>
+      <div>
+        <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+          Earliest In (min before start)
+        </label>
+        <input
+          type="number"
+          min={0}
+          max={720}
+          value={form.earliest_in_min}
+          onChange={(e) => onChange({ ...form, earliest_in_min: e.target.value })}
+          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+        />
+      </div>
+      <div>
+        <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+          Grace Late (min)
+        </label>
+        <input
+          type="number"
+          min={0}
+          max={1440}
+          value={form.grace_late_min}
+          onChange={(e) => onChange({ ...form, grace_late_min: e.target.value })}
+          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+        />
+      </div>
+      <div>
+        <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+          Punch Out Window (&plusmn; min around end)
+        </label>
+        <input
+          type="number"
+          min={0}
+          max={1440}
+          value={form.punch_out_window_min}
+          onChange={(e) => onChange({ ...form, punch_out_window_min: e.target.value })}
+          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+        />
+      </div>
+      <div>
+        <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+          Timeout Hours
+        </label>
+        <input
+          type="number"
+          step="0.5"
+          min={1}
+          max={24}
+          value={form.timeout_hours}
+          onChange={(e) => onChange({ ...form, timeout_hours: e.target.value })}
+          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+        />
+      </div>
+    </div>
+  );
+}
 
 export function ShiftsSettingsTab({
   shifts,
@@ -76,22 +218,10 @@ export function ShiftsSettingsTab({
     full_day_hours: String(settings.full_day_hours ?? 8),
   });
 
-  const [shiftForm, setShiftForm] = useState({
-    name: '',
-    start_time: '09:30',
-    end_time: '18:30',
-    earliest_in_min: '60',
-    grace_late_min: '15',
-    punch_out_window_min: '120',
-    timeout_hours: '12',
-    timeout_action: 'flag' as 'flag' | 'auto_close',
-  });
-
-  const [bulkShiftFilter, setBulkShiftFilter] = useState<string>('all');
-  const [bulkShiftSearch, setBulkShiftSearch] = useState('');
-  const [bulkShiftTargetId, setBulkShiftTargetId] = useState<string>(shifts[0]?.id || '');
-  const [bulkShiftSelectedIds, setBulkShiftSelectedIds] = useState<string[]>([]);
-  const [applyingBulkShift, setApplyingBulkShift] = useState(false);
+  const [shiftForm, setShiftForm] = useState<ShiftFormState>(DEFAULT_SHIFT_FORM);
+  const [editingShiftId, setEditingShiftId] = useState<string | null>(null);
+  const [editShiftForm, setEditShiftForm] = useState<ShiftFormState>(DEFAULT_SHIFT_FORM);
+  const [savingShiftEdit, setSavingShiftEdit] = useState(false);
 
   const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -211,94 +341,83 @@ export function ShiftsSettingsTab({
     }
   };
 
+  const toShiftPayload = (form: ShiftFormState) => ({
+    name: form.name,
+    start_time: form.start_time,
+    end_time: form.end_time,
+    earliest_in_min: Number(form.earliest_in_min),
+    grace_late_min: Number(form.grace_late_min),
+    punch_out_window_min: Number(form.punch_out_window_min),
+    timeout_hours: Number(form.timeout_hours),
+    timeout_action: form.timeout_action,
+  });
+
   const handleCreateShift = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSavedMsg(null);
     try {
       await apiRequest('/api/admin/shifts', {
         method: 'POST',
-        body: JSON.stringify({
-          name: shiftForm.name,
-          start_time: shiftForm.start_time,
-          end_time: shiftForm.end_time,
-          earliest_in_min: Number(shiftForm.earliest_in_min),
-          grace_late_min: Number(shiftForm.grace_late_min),
-          punch_out_window_min: Number(shiftForm.punch_out_window_min),
-          timeout_hours: Number(shiftForm.timeout_hours),
-          timeout_action: shiftForm.timeout_action,
-        }),
+        body: JSON.stringify(toShiftPayload(shiftForm)),
       });
-      setShiftForm({
-        name: '',
-        start_time: '09:30',
-        end_time: '18:30',
-        earliest_in_min: '60',
-        grace_late_min: '15',
-        punch_out_window_min: '120',
-        timeout_hours: '12',
-        timeout_action: 'flag',
-      });
+      setShiftForm(DEFAULT_SHIFT_FORM);
+      setSavedMsg('Shift created.');
       await onReload();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to create shift');
     }
   };
 
-  const handleDeleteShift = async (id: string) => {
-    if (!window.confirm('Delete this shift?')) return;
-    await apiRequest(`/api/admin/shifts/${id}`, { method: 'DELETE' });
-    await onReload();
-  };
-
-  const resolvedBulkTargetShiftId =
-    bulkShiftTargetId === '__none__'
-      ? ''
-      : shifts.some((s) => s.id === bulkShiftTargetId)
-        ? bulkShiftTargetId
-        : shifts[0]?.id || '';
-
-  const filteredBulkShiftEmployees = employees.filter((emp) => {
-    if (bulkShiftFilter === 'unassigned') {
-      if (emp.shift_id) return false;
-    } else if (bulkShiftFilter !== 'all') {
-      if (emp.shift_id !== bulkShiftFilter) return false;
-    }
-    return matchesSearchQuery(bulkShiftSearch, [emp.name, emp.emp_code, emp.phone]);
-  });
-
-  const handleBulkAssignShift = async () => {
-    if (bulkShiftSelectedIds.length === 0) return;
-    const targetShift = shifts.find((s) => s.id === resolvedBulkTargetShiftId);
-    const targetLabel = targetShift
-      ? `${targetShift.name} (${targetShift.start_time} - ${targetShift.end_time})`
-      : 'No Shift (Unassigned)';
-    if (
-      !window.confirm(
-        `Change shift to "${targetLabel}" for ${bulkShiftSelectedIds.length} selected employee(s)?`
-      )
-    ) {
-      return;
-    }
+  const startEditShift = (shift: Shift) => {
     setError(null);
     setSavedMsg(null);
-    setApplyingBulkShift(true);
+    setEditingShiftId(shift.id);
+    setEditShiftForm({
+      name: shift.name,
+      start_time: shift.start_time,
+      end_time: shift.end_time,
+      earliest_in_min: String(shift.earliest_in_min),
+      grace_late_min: String(shift.grace_late_min),
+      punch_out_window_min: String(shift.punch_out_window_min),
+      timeout_hours: String(shift.timeout_hours),
+      timeout_action: shift.timeout_action === 'auto_close' ? 'auto_close' : 'flag',
+    });
+  };
+
+  const handleUpdateShift = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingShiftId) return;
+    setError(null);
+    setSavedMsg(null);
+    setSavingShiftEdit(true);
     try {
-      await apiRequest('/api/admin/employees/bulk-settings', {
-        method: 'POST',
-        body: JSON.stringify({
-          employee_ids: bulkShiftSelectedIds,
-          shift_id: resolvedBulkTargetShiftId || null,
-        }),
+      await apiRequest(`/api/admin/shifts/${editingShiftId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(toShiftPayload(editShiftForm)),
       });
-      setSavedMsg(
-        `Updated shift to "${targetLabel}" for ${bulkShiftSelectedIds.length} employee(s).`
-      );
-      setBulkShiftSelectedIds([]);
+      setEditingShiftId(null);
+      setSavedMsg('Shift updated.');
       await onReload();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to update employee shifts');
+      setError(err instanceof ApiError ? err.message : 'Failed to update shift');
     } finally {
-      setApplyingBulkShift(false);
+      setSavingShiftEdit(false);
+    }
+  };
+
+  const handleDeleteShift = async (id: string) => {
+    if (!window.confirm('Delete this shift?')) return;
+    setError(null);
+    setSavedMsg(null);
+    try {
+      await apiRequest(`/api/admin/shifts/${id}`, { method: 'DELETE' });
+      if (editingShiftId === id) {
+        setEditingShiftId(null);
+      }
+      await onReload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to delete shift');
     }
   };
 
@@ -681,111 +800,7 @@ export function ShiftsSettingsTab({
 
       <form onSubmit={handleCreateShift} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
         <h3 className="text-sm font-bold text-slate-900">Create Shift</h3>
-        <div className="grid gap-3 sm:grid-cols-4">
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-              Shift Name
-            </label>
-            <input
-              required
-              minLength={2}
-              maxLength={50}
-              placeholder="e.g. Day Shift"
-              value={shiftForm.name}
-              onChange={(e) => setShiftForm({ ...shiftForm, name: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-              Start Time (Local)
-            </label>
-            <input
-              type="time"
-              required
-              value={shiftForm.start_time}
-              onChange={(e) => setShiftForm({ ...shiftForm, start_time: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-              End Time (Local)
-            </label>
-            <input
-              type="time"
-              required
-              value={shiftForm.end_time}
-              onChange={(e) => setShiftForm({ ...shiftForm, end_time: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-              Timeout Action
-            </label>
-            <select
-              value={shiftForm.timeout_action}
-              onChange={(e) =>
-                setShiftForm({
-                  ...shiftForm,
-                  timeout_action: e.target.value as 'flag' | 'auto_close',
-                })
-              }
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            >
-              <option value="flag">Flag missed_out (default)</option>
-              <option value="auto_close">Auto-close at shift end</option>
-            </select>
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-              Earliest In (min before start)
-            </label>
-            <input
-              type="number"
-              value={shiftForm.earliest_in_min}
-              onChange={(e) => setShiftForm({ ...shiftForm, earliest_in_min: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-              Grace Late (min)
-            </label>
-            <input
-              type="number"
-              value={shiftForm.grace_late_min}
-              onChange={(e) => setShiftForm({ ...shiftForm, grace_late_min: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-              Punch Out Window (&plusmn; min around end)
-            </label>
-            <input
-              type="number"
-              value={shiftForm.punch_out_window_min}
-              onChange={(e) =>
-                setShiftForm({ ...shiftForm, punch_out_window_min: e.target.value })
-              }
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-              Timeout Hours
-            </label>
-            <input
-              type="number"
-              step="0.5"
-              value={shiftForm.timeout_hours}
-              onChange={(e) => setShiftForm({ ...shiftForm, timeout_hours: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-        </div>
+        <ShiftFieldsGrid form={shiftForm} onChange={setShiftForm} />
         <div className="flex justify-end">
           <button
             type="submit"
@@ -799,6 +814,49 @@ export function ShiftsSettingsTab({
       <div className="grid gap-3 sm:grid-cols-2">
         {shifts.map((s) => {
           const assignedCount = employees.filter((e) => e.shift_id === s.id).length;
+          if (editingShiftId === s.id) {
+            return (
+              <form
+                key={s.id}
+                onSubmit={handleUpdateShift}
+                className="space-y-4 rounded-2xl border border-blue-200 bg-white p-4 shadow-sm sm:col-span-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-sm font-bold text-slate-900">Edit Shift: {s.name}</h4>
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                      {assignedCount} {assignedCount === 1 ? 'employee' : 'employees'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingShiftId(null)}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                  >
+                    <X className="h-3.5 w-3.5" /> Cancel
+                  </button>
+                </div>
+                <ShiftFieldsGrid form={editShiftForm} onChange={setEditShiftForm} />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={savingShiftEdit}
+                    onClick={() => setEditingShiftId(null)}
+                    className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingShiftEdit}
+                    className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    <Save className="h-4 w-4" /> {savingShiftEdit ? 'Saving...' : 'Save Shift'}
+                  </button>
+                </div>
+              </form>
+            );
+          }
           return (
             <div
               key={s.id}
@@ -822,157 +880,30 @@ export function ShiftsSettingsTab({
                   Timeout: {s.timeout_hours}h ({s.timeout_action})
                 </p>
               </div>
-              <button
-                onClick={() => handleDeleteShift(s.id)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => startEditShift(s)}
+                  title="Edit shift"
+                  aria-label={`Edit shift ${s.name}`}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-blue-50 hover:text-blue-600"
+                >
+                  <Pencil className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteShift(s.id)}
+                  title="Delete shift"
+                  aria-label={`Delete shift ${s.name}`}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
             </div>
           );
         })}
       </div>
-
-      {employees.length > 0 && (
-        <div className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-                <Users className="h-4 w-4 text-blue-600" />
-                Bulk Change Employee Shifts
-              </h3>
-              <p className="text-xs text-slate-500">
-                Filter and select employees below to assign or move them to a shift at once.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Target Shift"
-                value={bulkShiftTargetId === '__none__' ? '__none__' : resolvedBulkTargetShiftId}
-                onChange={(e) => setBulkShiftTargetId(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
-              >
-                {shifts.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.start_time} - {s.end_time})
-                  </option>
-                ))}
-                <option value="__none__">No Shift (Unassigned)</option>
-              </select>
-              <button
-                type="button"
-                disabled={bulkShiftSelectedIds.length === 0 || applyingBulkShift}
-                onClick={() => void handleBulkAssignShift()}
-                className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-              >
-                <Save className="h-3.5 w-3.5" />
-                {applyingBulkShift
-                  ? 'Updating...'
-                  : `Apply to ${bulkShiftSelectedIds.length} Selected`}
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Filter employees by current shift"
-                value={bulkShiftFilter}
-                onChange={(e) => setBulkShiftFilter(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
-              >
-                <option value="all">All Shifts ({employees.length})</option>
-                <option value="unassigned">
-                  Unassigned ({employees.filter((e) => !e.shift_id).length})
-                </option>
-                {shifts.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({employees.filter((e) => e.shift_id === s.id).length})
-                  </option>
-                ))}
-              </select>
-              <CompactSearchInput
-                value={bulkShiftSearch}
-                onChange={setBulkShiftSearch}
-                placeholder="Name, code, phone..."
-                ariaLabel="Search employees for bulk shift change"
-                className="w-44"
-              />
-            </div>
-            <div className="flex items-center gap-2 text-xs">
-              <button
-                type="button"
-                disabled={filteredBulkShiftEmployees.length === 0}
-                onClick={() => {
-                  const visibleIds = filteredBulkShiftEmployees.map((e) => e.id);
-                  setBulkShiftSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
-                }}
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                Select All ({filteredBulkShiftEmployees.length})
-              </button>
-              {bulkShiftSelectedIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setBulkShiftSelectedIds([])}
-                  className="px-1.5 font-medium text-slate-500 hover:text-slate-900"
-                >
-                  Clear ({bulkShiftSelectedIds.length})
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
-            {filteredBulkShiftEmployees.length === 0 ? (
-              <p className="px-3 py-4 text-center text-xs text-slate-500">
-                No employees match the current filter.
-              </p>
-            ) : (
-              filteredBulkShiftEmployees.map((emp) => {
-                const checked = bulkShiftSelectedIds.includes(emp.id);
-                const currentShift = shifts.find((s) => s.id === emp.shift_id);
-                return (
-                  <label
-                    key={emp.id}
-                    className={`flex cursor-pointer items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-slate-50 ${
-                      checked ? 'bg-blue-50/60' : ''
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setBulkShiftSelectedIds((prev) =>
-                              prev.includes(emp.id) ? prev : [...prev, emp.id]
-                            );
-                          } else {
-                            setBulkShiftSelectedIds((prev) => prev.filter((id) => id !== emp.id));
-                          }
-                        }}
-                      />
-                      <span className="font-semibold text-slate-900">{emp.name}</span>
-                      <span className="font-mono text-[11px] text-slate-500">{emp.emp_code}</span>
-                      {emp.active === 0 && (
-                        <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                          Inactive
-                        </span>
-                      )}
-                    </span>
-                    <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-                      {currentShift
-                        ? `${currentShift.name} (${currentShift.start_time}-${currentShift.end_time})`
-                        : 'Unassigned'}
-                    </span>
-                  </label>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
