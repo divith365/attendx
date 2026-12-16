@@ -6,6 +6,7 @@ import superadminRoutes from './routes/superadmin.js';
 import employeeRoutes from './routes/employee.js';
 import adminRoutes from './routes/admin.js';
 import fileRoutes from './routes/files.js';
+import payrollIntegrationRoutes from './routes/payroll-integration.js';
 import { runScheduledMaintenance } from './cron.js';
 
 const app = new Hono<AppEnv>();
@@ -32,6 +33,7 @@ app.get('/api/health', (c) => {
 });
 
 app.route('/api', authRoutes);
+app.route('/api/payroll-integration', payrollIntegrationRoutes);
 app.route('/api/superadmin', superadminRoutes);
 app.route('/api', employeeRoutes);
 app.route('/api/admin', adminRoutes);

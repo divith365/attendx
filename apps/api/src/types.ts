@@ -7,6 +7,7 @@ export interface Bindings {
   COOKIE_NAME: string;
   CORS_ORIGIN: string;
   JWT_SECRET: string;
+  PAYROLL_INTEGRATION_SECRET?: string;
   FILE_SIGNING_SECRET: string;
   BOOTSTRAP_SUPERADMIN_EMAIL?: string;
   BOOTSTRAP_SUPERADMIN_PASSWORD?: string;

@@ -141,6 +141,23 @@ export default function SuperadminDashboard() {
 
   // Manage tenant admins modal
   const [selectedTenant, setSelectedTenant] = useState<TenantRow | null>(null);
+  const [payrollCode, setPayrollCode] = useState<{tenant: string; code: string} | null>(null);
+  const [pairingTenant, setPairingTenant] = useState<string | null>(null);
+
+  async function createPayrollCode(tenant: TenantRow) {
+    setPairingTenant(tenant.id);
+    try {
+      const result = await apiRequest<{code: string}>(
+        `/api/payroll-integration/tenant/${tenant.id}/code`, {method: 'POST'}
+      );
+      setPayrollCode({tenant: tenant.name, code: result.code});
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Could not generate a Payroll connection code.');
+    } finally {
+      setPairingTenant(null);
+    }
+  }
+
   const [tenantAdmins, setTenantAdmins] = useState<TenantAdmin[]>([]);
   const [newAdmin, setNewAdmin] = useState({ name: '', phone: '', pin: '123456' });
   const [resetPinAdmin, setResetPinAdmin] = useState<TenantAdmin | null>(null);
@@ -825,6 +842,14 @@ export default function SuperadminDashboard() {
                             <Users className="h-3.5 w-3.5" /> Admins
                           </button>
                           <button
+                            type="button"
+                            disabled={pairingTenant !== null || t.status !== 'active'}
+                            onClick={() => createPayrollCode(t)}
+                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                          >
+                            {pairingTenant === t.id ? 'Generating…' : 'Payroll connection code'}
+                          </button>
+                          <button
                             onClick={() => toggleTenantStatus(t)}
                             className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
                               t.status === 'active'
@@ -1016,6 +1041,17 @@ export default function SuperadminDashboard() {
           </div>
         )}
 
+        {payrollCode && (
+          <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/50 p-4">
+            <section role="dialog" aria-modal="true" aria-labelledby="payroll-code-title" className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl">
+              <h2 id="payroll-code-title" className="text-sm font-semibold">Payroll connection code</h2>
+              <p className="mt-2 text-sm text-slate-600">Use this code for {payrollCode.tenant} in Payroll within 15 minutes.</p>
+              <input aria-label="Connection code" readOnly value={payrollCode.code} onFocus={event => event.target.select()}
+                className="my-3 w-full rounded-lg border p-2 font-mono text-sm" />
+              <button type="button" onClick={() => setPayrollCode(null)} className="rounded-lg border px-3 py-1.5 text-sm">Close</button>
+            </section>
+          </div>
+        )}
         {tab === 'billing' && <BillingTab tenants={tenants} />}
 
         {tab === 'face' && <FaceHealthTab />}
