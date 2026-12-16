@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  CalendarDays,
   Camera,
   CheckCircle2,
   Clock,
@@ -51,6 +52,7 @@ import {
   type LivenessChallengeType,
 } from '@/lib/liveness-client';
 import { EmployeeFaceSelfRegModal } from '@/components/EmployeeFaceSelfRegModal';
+import { EmployeeLeaveTab } from '@/components/employee/EmployeeLeaveTab';
 import { FaceGuideAvatar } from '@/components/FaceGuideAvatar';
 import { InstallAppBanner } from '@/components/InstallAppBanner';
 import { useAuthSession } from '@/components/useAuthSession';
@@ -77,6 +79,9 @@ interface StatusPayload {
   };
   open_punch: Punch | null;
   daily_completed?: boolean;
+  leave_enabled?: boolean;
+  mandatory_holiday_today?: string | null;
+  on_leave_today?: string | null;
   is_weekly_off_today?: boolean;
   today_punches: Array<Punch & { location_name?: string | null }>;
   shift: Shift | null;
@@ -121,7 +126,7 @@ function getTelemetryQualityIssue(
 
 export default function EmployeePage() {
   const { user, loading, switchingRole, logout, switchRole } = useAuthSession('employee');
-  const [tab, setTab] = useState<'punch' | 'history'>('punch');
+  const [tab, setTab] = useState<'punch' | 'leave' | 'history'>('punch');
   const [statusData, setStatusData] = useState<StatusPayload | null>(null);
   const [descriptors, setDescriptors] = useState<number[][]>([]);
   const [history, setHistory] = useState<Array<Punch & { location_name?: string | null }>>([]);
@@ -1269,6 +1274,19 @@ export default function EmployeePage() {
                     Today is a configured Weekly Off. Punches still allowed.
                   </div>
                 )}
+
+                {statusData.mandatory_holiday_today && (
+                  <div className="mt-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
+                    Mandatory Holiday Today: <strong>{statusData.mandatory_holiday_today}</strong>.
+                  </div>
+                )}
+
+                {statusData.on_leave_today && (
+                  <div className="mt-2 rounded-xl border border-teal-200 bg-teal-50 px-3 py-2 text-xs font-medium text-teal-800">
+                    You have an approved{' '}
+                    <strong>{statusData.on_leave_today.toUpperCase()}</strong> leave today.
+                  </div>
+                )}
               </div>
             )}
 
@@ -1766,6 +1784,11 @@ export default function EmployeePage() {
             </div>
           );
         })()}
+
+        {tab === 'leave' &&
+          (statusData?.leave_enabled || statusData?.settings.sa_leave_control === 1) && (
+            <EmployeeLeaveTab timezone={tz} />
+          )}
       </main>
 
       <nav className="fixed bottom-0 left-0 right-0 z-20 mx-auto flex max-w-lg border-t border-slate-200 bg-white">
@@ -1778,6 +1801,17 @@ export default function EmployeePage() {
           <Camera className="mb-0.5 h-5 w-5" />
           Punch
         </button>
+        {(statusData?.leave_enabled || statusData?.settings.sa_leave_control === 1) && (
+          <button
+            onClick={() => setTab('leave')}
+            className={`flex flex-1 flex-col items-center py-2.5 text-xs font-semibold ${
+              tab === 'leave' ? 'text-blue-600' : 'text-slate-500'
+            }`}
+          >
+            <CalendarDays className="mb-0.5 h-5 w-5" />
+            Leave
+          </button>
+        )}
         <button
           onClick={() => setTab('history')}
           className={`flex flex-1 flex-col items-center py-2.5 text-xs font-semibold ${

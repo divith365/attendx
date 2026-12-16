@@ -41,10 +41,12 @@ import {
 } from '../lib/punch-helpers.js';
 import { deleteTenantLogo, storeTenantLogo } from '../lib/tenant-logo.js';
 import { requireAuth } from '../middleware/auth.js';
+import adminLeaveRoutes from './leaves-admin.js';
 
 const adminRoutes = new Hono<AppEnv>();
 
 adminRoutes.use('*', requireAuth({ roles: ['admin'], allowSuperadminTenantScope: true }));
+adminRoutes.route('/leaves', adminLeaveRoutes);
 
 const mobilePhoneSchema = z
   .string()
@@ -565,6 +567,16 @@ async function permanentlyDeleteEmployees(
   }
 
   await db.batch([
+    db
+      .prepare(
+        `DELETE FROM leave_requests WHERE tenant_id = ? AND employee_id IN (${idPlaceholders})`
+      )
+      .bind(tenantId, ...targetIds),
+    db
+      .prepare(
+        `DELETE FROM employee_leave_balances WHERE tenant_id = ? AND employee_id IN (${idPlaceholders})`
+      )
+      .bind(tenantId, ...targetIds),
     db
       .prepare(
         `DELETE FROM employee_face_health WHERE tenant_id = ? AND employee_id IN (${idPlaceholders})`
@@ -3202,6 +3214,54 @@ adminRoutes.get('/dashboard', async (c) => {
     getTenantSettings(c.env.DB, tenantId),
   ]);
 
+  const leaveEnabled = settings.sa_leave_control === 1;
+  const [holidaysRes, approvedLeavesRes, pendingLeavesRow] = leaveEnabled
+    ? await Promise.all([
+        c.env.DB.prepare(
+          `SELECT holiday_date, name
+           FROM mandatory_holidays
+           WHERE tenant_id = ? AND year IN (?, ?)`
+        )
+          .bind(tenantId, Number(today.slice(0, 4)), Number(targetMonth.slice(0, 4)))
+          .all<{ holiday_date: string; name: string }>(),
+        c.env.DB.prepare(
+          `SELECT employee_id, leave_type, from_date, to_date
+           FROM leave_requests
+           WHERE tenant_id = ? AND status = 'approved' AND from_date <= ? AND to_date >= ?`
+        )
+          .bind(tenantId, `${targetMonth}-31`, `${targetMonth}-01`)
+          .all<{ employee_id: string; leave_type: string; from_date: string; to_date: string }>(),
+        c.env.DB.prepare(
+          `SELECT COUNT(*) as cnt
+           FROM leave_requests
+           WHERE tenant_id = ? AND status = 'pending'`
+        )
+          .bind(tenantId)
+          .first<{ cnt: number }>(),
+      ])
+    : [{ results: [] }, { results: [] }, { cnt: 0 }];
+
+  const holidayNameByDate = new Map(holidaysRes.results.map((h) => [h.holiday_date, h.name]));
+  const mandatoryHolidayTodayName = holidayNameByDate.get(today) ?? null;
+  const isMandatoryHolidayToday = Boolean(mandatoryHolidayTodayName);
+  const pendingLeavesCount = pendingLeavesRow?.cnt ?? 0;
+
+  // Also load approved leaves covering today if targetMonth differs from today's month
+  const todayApprovedLeaves = leaveEnabled
+    ? targetMonth === today.slice(0, 7)
+      ? approvedLeavesRes.results.filter((l) => l.from_date <= today && l.to_date >= today)
+      : (
+          await c.env.DB.prepare(
+            `SELECT employee_id, leave_type, from_date, to_date
+             FROM leave_requests
+             WHERE tenant_id = ? AND status = 'approved' AND from_date <= ? AND to_date >= ?`
+          )
+            .bind(tenantId, today, today)
+            .all<{ employee_id: string; leave_type: string; from_date: string; to_date: string }>()
+        ).results
+    : [];
+  const todayLeaveByEmp = new Map(todayApprovedLeaves.map((l) => [l.employee_id, l.leave_type]));
+
   const weeklyOffDays = parseWeeklyOffDays(settings.weekly_off_days);
   const isWeeklyOffToday = isWeeklyOffDate(today, settings.weekly_off_days);
   const activeEmployees = employeesRes.results;
@@ -3226,7 +3286,7 @@ adminRoutes.get('/dashboard', async (c) => {
     empMap.set(p.employee_id, list);
   }
 
-  // Today's breakdown: Already In vs Not In Yet / Weekly Off / Absent Today
+  // Today's breakdown: Already In vs Not In Yet / Weekly Off / Leave / Holiday / Absent Today
   const todayMap = byDateEmp.get(today) ?? emptyDayMap;
   const alreadyInEmployees: Array<{
     employee_id: string;
@@ -3246,7 +3306,14 @@ adminRoutes.get('/dashboard', async (c) => {
     phone: string;
     shift_name: string | null;
     shift_start: string | null;
-    status_today: 'absent' | 'weekly_off' | 'pending_review' | 'rejected_attempt';
+    status_today:
+      | 'absent'
+      | 'weekly_off'
+      | 'pending_review'
+      | 'rejected_attempt'
+      | 'on_leave'
+      | 'mandatory_holiday';
+    leave_type?: string | null;
     last_attempt_reason: string | null;
   }> = [];
 
@@ -3255,6 +3322,7 @@ adminRoutes.get('/dashboard', async (c) => {
   let lateTodayCount = 0;
   let pendingTodayCount = 0;
   let weeklyOffTodayCount = 0;
+  let onLeaveTodayCount = 0;
 
   for (const emp of activeEmployees) {
     const list = todayMap.get(emp.id) ?? [];
@@ -3307,16 +3375,28 @@ adminRoutes.get('/dashboard', async (c) => {
         weekly_off: workedWeeklyOff,
       });
     } else {
-      const statusToday: 'absent' | 'weekly_off' | 'pending_review' | 'rejected_attempt' =
+      const empLeaveType = todayLeaveByEmp.get(emp.id) ?? null;
+      const statusToday:
+        | 'absent'
+        | 'weekly_off'
+        | 'pending_review'
+        | 'rejected_attempt'
+        | 'on_leave'
+        | 'mandatory_holiday' =
         pendingIns.length > 0
           ? 'pending_review'
           : rejectedIns.length > 0
             ? 'rejected_attempt'
-            : isWeeklyOffToday
-              ? 'weekly_off'
-              : 'absent';
+            : empLeaveType
+              ? 'on_leave'
+              : isMandatoryHolidayToday
+                ? 'mandatory_holiday'
+                : isWeeklyOffToday
+                  ? 'weekly_off'
+                  : 'absent';
       if (statusToday === 'pending_review') pendingTodayCount++;
       if (statusToday === 'weekly_off') weeklyOffTodayCount++;
+      if (statusToday === 'on_leave') onLeaveTodayCount++;
       const lastAttempt =
         pendingIns[pendingIns.length - 1] ?? rejectedIns[rejectedIns.length - 1] ?? null;
 
@@ -3328,6 +3408,7 @@ adminRoutes.get('/dashboard', async (c) => {
         shift_name: emp.shift_name,
         shift_start: emp.shift_start,
         status_today: statusToday,
+        leave_type: empLeaveType,
         last_attempt_reason: lastAttempt?.reason ?? null,
       });
     }
@@ -3505,7 +3586,10 @@ adminRoutes.get('/dashboard', async (c) => {
     today,
     month: targetMonth,
     timezone: tz,
+    leave_enabled: leaveEnabled,
     is_weekly_off_today: isWeeklyOffToday,
+    is_mandatory_holiday_today: isMandatoryHolidayToday,
+    mandatory_holiday_name_today: mandatoryHolidayTodayName,
     weekly_off_days: weeklyOffDays,
     summary: {
       total_employees: activeEmployees.length,
@@ -3517,6 +3601,8 @@ adminRoutes.get('/dashboard', async (c) => {
         (e) => e.status_today === 'absent' || e.status_today === 'rejected_attempt'
       ).length,
       weekly_off_today_count: weeklyOffTodayCount,
+      on_leave_today_count: onLeaveTodayCount,
+      pending_leaves_count: pendingLeavesCount,
       pending_today_count: pendingTodayCount,
       pending_review_total: pendingReviewTotal,
       late_today: lateTodayCount,

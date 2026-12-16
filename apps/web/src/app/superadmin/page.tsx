@@ -48,6 +48,7 @@ interface TenantRow extends Tenant {
   sa_gps_control?: number;
   sa_photo_control?: number;
   sa_wifi_ip_control?: number;
+  sa_leave_control?: number;
   gps_required?: number;
   photo_required?: number;
   emp_gps_override?: number;
@@ -127,6 +128,7 @@ export default function SuperadminDashboard() {
     sa_gps_control: false,
     sa_photo_control: false,
     sa_wifi_ip_control: false,
+    sa_leave_control: false,
   });
   const [editLogoFile, setEditLogoFile] = useState<File | null>(null);
   const [removeEditLogo, setRemoveEditLogo] = useState(false);
@@ -258,6 +260,7 @@ export default function SuperadminDashboard() {
       sa_gps_control: t.sa_gps_control === 1,
       sa_photo_control: t.sa_photo_control === 1,
       sa_wifi_ip_control: t.sa_wifi_ip_control === 1,
+      sa_leave_control: t.sa_leave_control === 1,
     });
     setEditLogoFile(null);
     setRemoveEditLogo(false);
@@ -288,10 +291,12 @@ export default function SuperadminDashboard() {
       const nextSaGps = editForm.sa_gps_control ? 1 : 0;
       const nextSaPhoto = editForm.sa_photo_control ? 1 : 0;
       const nextSaWifiIp = editForm.sa_wifi_ip_control ? 1 : 0;
+      const nextSaLeave = editForm.sa_leave_control ? 1 : 0;
       const controlsChanged =
         nextSaGps !== (editTenant.sa_gps_control === 1 ? 1 : 0) ||
         nextSaPhoto !== (editTenant.sa_photo_control === 1 ? 1 : 0) ||
-        nextSaWifiIp !== (editTenant.sa_wifi_ip_control === 1 ? 1 : 0);
+        nextSaWifiIp !== (editTenant.sa_wifi_ip_control === 1 ? 1 : 0) ||
+        nextSaLeave !== (editTenant.sa_leave_control === 1 ? 1 : 0);
 
       await Promise.all([
         apiRequest(`/api/superadmin/tenants/${editTenant.id}`, {
@@ -305,6 +310,7 @@ export default function SuperadminDashboard() {
                 sa_gps_control: nextSaGps,
                 sa_photo_control: nextSaPhoto,
                 sa_wifi_ip_control: nextSaWifiIp,
+                sa_leave_control: nextSaLeave,
               }),
             })
           : Promise.resolve(),
@@ -783,6 +789,14 @@ export default function SuperadminDashboard() {
                               className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-700"
                             >
                               Wi-Fi IP
+                            </span>
+                          )}
+                          {t.sa_leave_control === 1 && (
+                            <span
+                              title="Leave Management Module enabled"
+                              className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700"
+                            >
+                              Leave
                             </span>
                           )}
                         </div>
@@ -1362,6 +1376,19 @@ export default function SuperadminDashboard() {
                       }
                     />
                     <span>Allow Tenant Admin to configure Office Wi-Fi Static IP fallback</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs font-medium text-emerald-800">
+                    <input
+                      type="checkbox"
+                      checked={editForm.sa_leave_control}
+                      onChange={(e) =>
+                        setEditForm({ ...editForm, sa_leave_control: e.target.checked })
+                      }
+                    />
+                    <span>
+                      Enable Leave Management Module (EL, Casual, Medical, Mandatory Holidays &amp;
+                      Approvals)
+                    </span>
                   </label>
                 </div>
               </div>

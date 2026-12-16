@@ -133,6 +133,7 @@ export interface TenantSettings {
   sa_gps_control: number;
   sa_photo_control: number;
   sa_wifi_ip_control: number;
+  sa_leave_control: number;
   gps_required: number;
   photo_required: number;
   emp_gps_override: number;
@@ -316,6 +317,7 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   sa_gps_control: 0,
   sa_photo_control: 0,
   sa_wifi_ip_control: 0,
+  sa_leave_control: 0,
   gps_required: 1,
   photo_required: 1,
   emp_gps_override: 0,
@@ -324,3 +326,113 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   half_day_hours: 4,
   full_day_hours: 8,
 };
+
+export type LeaveType = 'el' | 'cl' | 'ml';
+
+export type LeaveCreditMode = 'annual' | 'monthly';
+
+export type LeaveRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export type LeaveHalfDaySession = 'first_half' | 'second_half';
+
+export interface LeavePolicy {
+  tenant_id: string;
+  el_credit_mode: LeaveCreditMode;
+  el_annual_quota: number;
+  el_monthly_credit: number;
+  cl_credit_mode: LeaveCreditMode;
+  cl_annual_quota: number;
+  cl_monthly_credit: number;
+  ml_credit_mode: LeaveCreditMode;
+  ml_annual_quota: number;
+  ml_monthly_credit: number;
+  mandatory_leave_limit: number;
+  last_monthly_credit_ym: string | null;
+  updated_at: string;
+}
+
+export const DEFAULT_LEAVE_POLICY: Omit<
+  LeavePolicy,
+  'tenant_id' | 'last_monthly_credit_ym' | 'updated_at'
+> = {
+  el_credit_mode: 'annual',
+  el_annual_quota: 18,
+  el_monthly_credit: 1.5,
+  cl_credit_mode: 'annual',
+  cl_annual_quota: 12,
+  cl_monthly_credit: 1,
+  ml_credit_mode: 'annual',
+  ml_annual_quota: 7,
+  ml_monthly_credit: 0.5,
+  mandatory_leave_limit: 10,
+};
+
+export interface MandatoryHoliday {
+  id: string;
+  tenant_id: string;
+  year: number;
+  holiday_date: string; // YYYY-MM-DD
+  name: string;
+  created_at: string;
+}
+
+export interface EmployeeLeaveBalanceRow {
+  id: string;
+  tenant_id: string;
+  employee_id: string;
+  year: number;
+  el_allocated: number;
+  cl_allocated: number;
+  ml_allocated: number;
+  el_monthly_rate: number | null;
+  cl_monthly_rate: number | null;
+  ml_monthly_rate: number | null;
+  last_credited_ym: string | null;
+  updated_at: string;
+}
+
+export interface LeaveTypeBalanceSummary {
+  allocated: number;
+  used: number;
+  pending: number;
+  remaining: number;
+  available: number;
+  monthly_rate: number | null;
+}
+
+export interface EmployeeLeaveBalanceSummary {
+  employee_id: string;
+  emp_code?: string;
+  name?: string;
+  year: number;
+  el: LeaveTypeBalanceSummary;
+  cl: LeaveTypeBalanceSummary;
+  ml: LeaveTypeBalanceSummary;
+  last_credited_ym: string | null;
+}
+
+export interface LeaveRequest {
+  id: string;
+  tenant_id: string;
+  employee_id: string;
+  employee_name?: string;
+  emp_code?: string;
+  leave_type: LeaveType;
+  from_date: string;
+  to_date: string;
+  year: number;
+  days_count: number;
+  calendar_days: number;
+  is_half_day: number;
+  half_day_session: LeaveHalfDaySession | null;
+  excluded_days_note: string | null;
+  apply_comment: string;
+  status: LeaveRequestStatus;
+  review_comment: string | null;
+  reviewed_by: string | null;
+  reviewed_by_name?: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+

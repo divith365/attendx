@@ -153,6 +153,7 @@ superadminRoutes.get('/tenants', async (c) => {
        COALESCE(s.sa_gps_control, 0) as sa_gps_control,
        COALESCE(s.sa_photo_control, 0) as sa_photo_control,
        COALESCE(s.sa_wifi_ip_control, 0) as sa_wifi_ip_control,
+       COALESCE(s.sa_leave_control, 0) as sa_leave_control,
        COALESCE(s.gps_required, 1) as gps_required,
        COALESCE(s.photo_required, 1) as photo_required,
        COALESCE(s.emp_gps_override, 0) as emp_gps_override,
@@ -443,6 +444,10 @@ superadminRoutes.delete('/tenants/:id', async (c) => {
 
   // Delete child rows in dependency order before deleting the tenant row
   await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM leave_requests WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM employee_leave_balances WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM mandatory_holidays WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM leave_policies WHERE tenant_id = ?').bind(tenantId),
     c.env.DB.prepare('DELETE FROM face_stats_daily WHERE tenant_id = ?').bind(tenantId),
     c.env.DB.prepare('DELETE FROM score_hist_weekly WHERE tenant_id = ?').bind(tenantId),
     c.env.DB.prepare('DELETE FROM face_stats_breakdown WHERE tenant_id = ?').bind(tenantId),
@@ -1052,6 +1057,7 @@ const punchControlsSchema = z.object({
   sa_gps_control: z.number().int().min(0).max(1),
   sa_photo_control: z.number().int().min(0).max(1),
   sa_wifi_ip_control: z.number().int().min(0).max(1).optional(),
+  sa_leave_control: z.number().int().min(0).max(1).optional(),
 });
 
 superadminRoutes.put('/tenants/:id/punch-controls', async (c) => {
@@ -1073,17 +1079,22 @@ superadminRoutes.put('/tenants/:id/punch-controls', async (c) => {
     parsed.data.sa_wifi_ip_control !== undefined
       ? parsed.data.sa_wifi_ip_control
       : oldSettings.sa_wifi_ip_control;
+  const sa_leave_control =
+    parsed.data.sa_leave_control !== undefined
+      ? parsed.data.sa_leave_control
+      : oldSettings.sa_leave_control;
   const now = new Date().toISOString();
 
   await c.env.DB.prepare(
     `INSERT INTO settings (
        tenant_id, match_threshold, min_gps_accuracy_m, liveness_required,
-       selfie_retention_days, sa_gps_control, sa_photo_control, sa_wifi_ip_control, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       selfie_retention_days, sa_gps_control, sa_photo_control, sa_wifi_ip_control, sa_leave_control, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        sa_gps_control = excluded.sa_gps_control,
        sa_photo_control = excluded.sa_photo_control,
        sa_wifi_ip_control = excluded.sa_wifi_ip_control,
+       sa_leave_control = excluded.sa_leave_control,
        updated_at = excluded.updated_at`
   )
     .bind(
@@ -1095,6 +1106,7 @@ superadminRoutes.put('/tenants/:id/punch-controls', async (c) => {
       sa_gps_control,
       sa_photo_control,
       sa_wifi_ip_control,
+      sa_leave_control,
       now
     )
     .run();
@@ -1108,9 +1120,10 @@ superadminRoutes.put('/tenants/:id/punch-controls', async (c) => {
       sa_gps_control: oldSettings.sa_gps_control,
       sa_photo_control: oldSettings.sa_photo_control,
       sa_wifi_ip_control: oldSettings.sa_wifi_ip_control,
+      sa_leave_control: oldSettings.sa_leave_control,
     },
-    newValue: { sa_gps_control, sa_photo_control, sa_wifi_ip_control },
-    reason: `Superadmin updated tenant punch control permissions (GPS=${sa_gps_control}, Photo=${sa_photo_control}, WiFi_IP=${sa_wifi_ip_control})`,
+    newValue: { sa_gps_control, sa_photo_control, sa_wifi_ip_control, sa_leave_control },
+    reason: `Superadmin updated tenant feature permissions (GPS=${sa_gps_control}, Photo=${sa_photo_control}, WiFi_IP=${sa_wifi_ip_control}, Leave=${sa_leave_control})`,
   });
 
   const updated = await getTenantSettings(c.env.DB, tenantId);

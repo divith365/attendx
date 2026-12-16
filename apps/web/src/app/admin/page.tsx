@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
   ArrowLeftRight,
+  CalendarDays,
   ClipboardCheck,
   FileBarChart,
   LayoutDashboard,
@@ -36,9 +37,17 @@ import { EmployeesTab } from '@/components/admin/EmployeesTab';
 import { LocationsTab } from '@/components/admin/LocationsTab';
 import { ShiftsSettingsTab } from '@/components/admin/ShiftsSettingsTab';
 import { ReportsAuditTab } from '@/components/admin/ReportsAuditTab';
+import { LeavesTab } from '@/components/admin/LeavesTab';
 import { TenantShareBar } from '@/components/admin/TenantShareBar';
 
-type AdminTab = 'dashboard' | 'punches' | 'employees' | 'locations' | 'rules' | 'reports';
+type AdminTab =
+  | 'dashboard'
+  | 'punches'
+  | 'leaves'
+  | 'employees'
+  | 'locations'
+  | 'rules'
+  | 'reports';
 type AdminEmployeeRow = Employee & {
   shift_name?: string | null;
   rereg_flag?: number;
@@ -126,9 +135,15 @@ export default function AdminDashboardPage() {
     );
   }
 
+  const leaveEnabled = settings.sa_leave_control === 1;
+  const activeTab: AdminTab = tab === 'leaves' && !leaveEnabled ? 'dashboard' : tab;
+
   const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
     { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: 'punches', label: 'Punches & Review', icon: <ClipboardCheck className="h-4 w-4" /> },
+    ...(leaveEnabled
+      ? [{ id: 'leaves' as AdminTab, label: 'Leaves', icon: <CalendarDays className="h-4 w-4" /> }]
+      : []),
     { id: 'employees', label: 'Employees', icon: <Users className="h-4 w-4" /> },
     { id: 'locations', label: 'Locations', icon: <MapPin className="h-4 w-4" /> },
     { id: 'rules', label: 'Shifts & Rules', icon: <Settings className="h-4 w-4" /> },
@@ -157,15 +172,15 @@ export default function AdminDashboardPage() {
       brandIcon={brandIcon}
       theme="admin"
       navItems={tabs}
-      activeId={tab}
+      activeId={activeTab}
       onSelect={(id) => setTab(id as AdminTab)}
       onLogout={logout}
       headerTitle={
-        tab === 'dashboard' ? `Today's Attendance Overview (${todayDDMMYYYY})` : undefined
+        activeTab === 'dashboard' ? `Today's Attendance Overview (${todayDDMMYYYY})` : undefined
       }
       headerRight={
         <div className="flex items-center gap-2 sm:gap-2.5">
-          {tab === 'dashboard' && (
+          {activeTab === 'dashboard' && (
             <button
               type="button"
               onClick={() => setDashboardRefreshSeq((s) => s + 1)}
@@ -247,7 +262,7 @@ export default function AdminDashboardPage() {
       }
     >
 
-        {tab === 'dashboard' && (
+        {activeTab === 'dashboard' && (
           <DashboardTab
             timezone={user.timezone}
             locations={locations}
@@ -256,6 +271,7 @@ export default function AdminDashboardPage() {
             onLoadingChange={setDashboardLoading}
             onTodayLoaded={setDashboardTodayYmd}
             onOpenPunches={() => setTab('punches')}
+            onOpenLeaves={() => setTab('leaves')}
             onOpenRules={() => setTab('rules')}
             onOpenLocations={() => setTab('locations')}
             onManualPunch={(empId) => {
@@ -264,7 +280,7 @@ export default function AdminDashboardPage() {
             }}
           />
         )}
-        {tab === 'punches' && (
+        {activeTab === 'punches' && (
           <ReviewPunchesTab
             employees={employees}
             locations={locations}
@@ -273,7 +289,10 @@ export default function AdminDashboardPage() {
             onClearPreselect={() => setPreselectManualEmpId(null)}
           />
         )}
-        {tab === 'employees' && (
+        {activeTab === 'leaves' && leaveEnabled && (
+          <LeavesTab timezone={user.timezone} />
+        )}
+        {activeTab === 'employees' && (
           <EmployeesTab
             employees={employees}
             shifts={shifts}
@@ -295,14 +314,14 @@ export default function AdminDashboardPage() {
             }}
           />
         )}
-        {tab === 'locations' && (
+        {activeTab === 'locations' && (
           <LocationsTab
             locations={locations}
             saWifiIpControl={settings?.sa_wifi_ip_control === 1}
             onReload={loadWorkspace}
           />
         )}
-        {tab === 'rules' && (
+        {activeTab === 'rules' && (
           <ShiftsSettingsTab
             shifts={shifts}
             employees={employees}
@@ -314,7 +333,7 @@ export default function AdminDashboardPage() {
             onReload={loadWorkspace}
           />
         )}
-        {tab === 'reports' && (
+        {activeTab === 'reports' && (
           <ReportsAuditTab
             employees={employees}
             timezone={user.timezone}

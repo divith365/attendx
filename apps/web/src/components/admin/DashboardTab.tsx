@@ -39,7 +39,10 @@ interface DashboardPayload {
   today: string;
   month: string;
   timezone: string;
+  leave_enabled?: boolean;
   is_weekly_off_today: boolean;
+  is_mandatory_holiday_today?: boolean;
+  mandatory_holiday_name_today?: string | null;
   weekly_off_days: number[];
   summary: {
     total_employees: number;
@@ -49,6 +52,8 @@ interface DashboardPayload {
     not_punched_in_today: number;
     absent_today_count: number;
     weekly_off_today_count: number;
+    on_leave_today_count?: number;
+    pending_leaves_count?: number;
     pending_today_count: number;
     pending_review_total: number;
     late_today: number;
@@ -71,7 +76,14 @@ interface DashboardPayload {
     phone: string;
     shift_name: string | null;
     shift_start: string | null;
-    status_today: 'absent' | 'weekly_off' | 'pending_review' | 'rejected_attempt';
+    status_today:
+      | 'absent'
+      | 'weekly_off'
+      | 'pending_review'
+      | 'rejected_attempt'
+      | 'on_leave'
+      | 'mandatory_holiday';
+    leave_type?: string | null;
     last_attempt_reason: string | null;
   }>;
   last_5_days: Array<{
@@ -115,6 +127,7 @@ export function DashboardTab({
   locations,
   settings,
   onOpenPunches,
+  onOpenLeaves,
   onOpenRules,
   onOpenLocations,
   onManualPunch,
@@ -126,6 +139,7 @@ export function DashboardTab({
   locations: Location[];
   settings: TenantSettings;
   onOpenPunches: () => void;
+  onOpenLeaves?: () => void;
   onOpenRules: () => void;
   onOpenLocations: () => void;
   onManualPunch: (employeeId: string) => void;
@@ -326,6 +340,33 @@ export function DashboardTab({
         </button>
       </div>
 
+      {data.leave_enabled &&
+        (data.is_mandatory_holiday_today || (summary.pending_leaves_count ?? 0) > 0) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-indigo-900">
+              {data.is_mandatory_holiday_today && (
+                <span className="font-semibold">
+                  Mandatory Holiday Today: {data.mandatory_holiday_name_today}
+                </span>
+              )}
+              {(summary.pending_leaves_count ?? 0) > 0 && (
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-semibold text-amber-800">
+                  {summary.pending_leaves_count} pending leave request(s)
+                </span>
+              )}
+            </div>
+            {onOpenLeaves && (summary.pending_leaves_count ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={onOpenLeaves}
+                className="rounded-lg bg-indigo-600 px-3 py-1 font-semibold text-white hover:bg-indigo-700"
+              >
+                Review Leaves &rarr;
+              </button>
+            )}
+          </div>
+        )}
+
       {/* Not Punched In / Weekly Off / Absent Today (collapsible on mobile & desktop) */}
       <div className="rounded-2xl bg-white p-4 shadow-sm md:p-5">
         <button
@@ -337,26 +378,34 @@ export function DashboardTab({
           <div className="flex min-w-0 items-center gap-2">
             <UserX
               className={`h-4 w-4 shrink-0 ${
-                data.is_weekly_off_today ? 'text-indigo-600' : 'text-rose-600'
+                data.is_weekly_off_today || data.is_mandatory_holiday_today
+                  ? 'text-indigo-600'
+                  : 'text-rose-600'
               }`}
             />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-bold text-slate-900">
                   <span className="md:hidden">
-                    {data.is_weekly_off_today ? 'Not Punched (W-Off)' : 'Not Punched'}
+                    {data.is_mandatory_holiday_today
+                      ? 'Not Punched (Holiday)'
+                      : data.is_weekly_off_today
+                        ? 'Not Punched (W-Off)'
+                        : 'Not Punched'}
                   </span>
                   <span className="hidden md:inline">
-                    {data.is_weekly_off_today
-                      ? 'Not Punched Today — Weekly Off'
-                      : 'Not Punched In / Absent Today'}
+                    {data.is_mandatory_holiday_today
+                      ? `Not Punched Today — ${data.mandatory_holiday_name_today}`
+                      : data.is_weekly_off_today
+                        ? 'Not Punched Today — Weekly Off'
+                        : 'Not Punched In / Absent Today'}
                   </span>
                 </span>
                 <span
                   className={`rounded-full px-2 py-0.5 text-xs font-bold ${
                     data.not_in_yet_employees.length === 0
                       ? 'bg-emerald-100 text-emerald-700'
-                      : data.is_weekly_off_today
+                      : data.is_weekly_off_today || data.is_mandatory_holiday_today
                         ? 'bg-indigo-100 text-indigo-700'
                         : 'bg-rose-100 text-rose-700'
                   }`}
@@ -365,9 +414,11 @@ export function DashboardTab({
                 </span>
               </div>
               <p className="hidden text-xs text-slate-500 md:block">
-                {data.is_weekly_off_today
-                  ? 'Weekly off employees are not marked absent'
-                  : 'Active employees with no accepted punch-in today'}
+                {data.is_mandatory_holiday_today
+                  ? 'Mandatory holiday employees are not marked absent'
+                  : data.is_weekly_off_today
+                    ? 'Weekly off employees are not marked absent'
+                    : 'Active employees with no accepted punch-in today'}
               </p>
             </div>
           </div>
@@ -402,7 +453,15 @@ export function DashboardTab({
                           <span className="font-normal text-slate-500">({emp.emp_code})</span>
                         </p>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                          {emp.status_today === 'weekly_off' ? (
+                          {emp.status_today === 'on_leave' ? (
+                            <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-semibold text-teal-800">
+                              On Leave ({(emp.leave_type || '').toUpperCase()})
+                            </span>
+                          ) : emp.status_today === 'mandatory_holiday' ? (
+                            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                              Holiday
+                            </span>
+                          ) : emp.status_today === 'weekly_off' ? (
                             <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
                               Weekly Off
                             </span>
@@ -457,7 +516,15 @@ export function DashboardTab({
                           {emp.shift_name ? `${emp.shift_name} (${emp.shift_start})` : 'Default'}
                         </td>
                         <td className="px-3 py-2">
-                          {emp.status_today === 'weekly_off' ? (
+                          {emp.status_today === 'on_leave' ? (
+                            <span className="rounded-full bg-teal-100 px-2 py-0.5 font-semibold text-teal-800">
+                              On Leave ({(emp.leave_type || '').toUpperCase()})
+                            </span>
+                          ) : emp.status_today === 'mandatory_holiday' ? (
+                            <span className="rounded-full bg-indigo-100 px-2 py-0.5 font-semibold text-indigo-700">
+                              Mandatory Holiday
+                            </span>
+                          ) : emp.status_today === 'weekly_off' ? (
                             <span className="rounded-full bg-indigo-100 px-2 py-0.5 font-semibold text-indigo-700">
                               Weekly Off
                             </span>

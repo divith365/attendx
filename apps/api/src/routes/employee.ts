@@ -32,6 +32,7 @@ import {
   prepareUpsertEmployeeDeviceStmt,
 } from '../lib/punch-helpers.js';
 import { requireAuth } from '../middleware/auth.js';
+import employeeLeaveRoutes from './leaves-employee.js';
 
 function buildPunchAuditSummary(params: {
   employeeName: string;
@@ -131,6 +132,7 @@ const employeeRoutes = new Hono<AppEnv>();
 const requireEmployee = requireAuth({ roles: ['employee'] });
 employeeRoutes.use('/me/*', requireEmployee);
 employeeRoutes.use('/punch', requireEmployee);
+employeeRoutes.route('/me/leaves', employeeLeaveRoutes);
 
 async function getEmployeeLocations(
   db: D1Database,
@@ -411,6 +413,25 @@ employeeRoutes.get('/me/status', async (c) => {
     ? findMatchingWifiLocation(getClientIp(c.req.raw), locations)
     : null;
 
+  const leaveEnabled = settings.sa_leave_control === 1;
+  const [todayHoliday, todayLeave] = leaveEnabled
+    ? await Promise.all([
+        c.env.DB.prepare(
+          'SELECT name FROM mandatory_holidays WHERE tenant_id = ? AND holiday_date = ? LIMIT 1'
+        )
+          .bind(tenantId, todayLocal)
+          .first<{ name: string }>(),
+        c.env.DB.prepare(
+          `SELECT leave_type FROM leave_requests
+           WHERE tenant_id = ? AND employee_id = ? AND status = 'approved'
+             AND from_date <= ? AND to_date >= ?
+           LIMIT 1`
+        )
+          .bind(tenantId, session.sub, todayLocal, todayLocal)
+          .first<{ leave_type: string }>(),
+      ])
+    : [null, null];
+
   return c.json({
     employee: {
       ...emp,
@@ -427,6 +448,9 @@ employeeRoutes.get('/me/status', async (c) => {
     },
     open_punch: openPunch,
     daily_completed: dailyCompleted,
+    leave_enabled: leaveEnabled,
+    mandatory_holiday_today: todayHoliday ? todayHoliday.name : null,
+    on_leave_today: todayLeave ? todayLeave.leave_type : null,
     is_weekly_off_today: isWeeklyOffDate(todayLocal, settings.weekly_off_days),
     weekly_off_days: parseWeeklyOffDays(settings.weekly_off_days),
     today_punches: todayPunches,

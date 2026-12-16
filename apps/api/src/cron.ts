@@ -10,6 +10,7 @@ import type { Bindings } from './types.js';
 import { writeAuditLog } from './lib/audit.js';
 import { appendFlag } from './lib/punch-helpers.js';
 import { runAllTenantsFaceRollup } from './lib/face-rollup.js';
+import { creditMonthlyLeavesForTenant } from './lib/leave-helpers.js';
 
 export async function runScheduledMaintenance(
   env: Bindings,
@@ -23,6 +24,7 @@ export async function runScheduledMaintenance(
   auditLogsPurged: number;
   rateLimitsPurged: number;
   rollupTenants: number;
+  leavesCredited: number;
 }> {
   const nowIso = now.toISOString();
   const nowMs = now.getTime();
@@ -33,6 +35,7 @@ export async function runScheduledMaintenance(
   let auditLogsPurged = 0;
   let rateLimitsPurged = 0;
   let rollupTenants = 0;
+  let leavesCredited = 0;
 
   const tenants = await env.DB.prepare(
     "SELECT id, timezone FROM tenants WHERE status = 'active'"
@@ -129,12 +132,21 @@ export async function runScheduledMaintenance(
       }
     }
 
-    // 2. Selfie retention cleanup (R2 objects older than selfie_retention_days)
+    // 2. Selfie retention cleanup & monthly leave credit
     const settings = await env.DB.prepare(
-      'SELECT selfie_retention_days FROM settings WHERE tenant_id = ?'
+      'SELECT selfie_retention_days, COALESCE(sa_leave_control, 0) as sa_leave_control FROM settings WHERE tenant_id = ?'
     )
       .bind(tenant.id)
-      .first<{ selfie_retention_days: number }>();
+      .first<{ selfie_retention_days: number; sa_leave_control: number }>();
+
+    if (settings?.sa_leave_control === 1) {
+      const leaveRes = await creditMonthlyLeavesForTenant(env.DB, tenant.id, tz, now, {
+        actorType: 'system',
+        actorId: 'cron',
+      });
+      leavesCredited += leaveRes.creditedCount;
+    }
+
     const retentionDays = settings?.selfie_retention_days ?? DEFAULT_SETTINGS.selfie_retention_days;
     const cutoffIso = new Date(nowMs - retentionDays * 86_400_000).toISOString();
 
@@ -241,5 +253,6 @@ export async function runScheduledMaintenance(
     auditLogsPurged,
     rateLimitsPurged,
     rollupTenants,
+    leavesCredited,
   };
 }

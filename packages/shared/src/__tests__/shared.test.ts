@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  calculateLeaveDays,
   checkGeofence,
   classifyDailyAttendance,
   computeFaceQualityScore,
   computeNextEmpCode,
+  datesOverlap,
+  getCommonMandatoryHolidayPresets,
+  roundLeaveDays,
   deriveDefaultPinFromPhone,
   deriveTenantShortName,
   euclideanDistance,
@@ -525,5 +529,58 @@ describe('half-day / full-day attendance classification', () => {
     ).toMatchObject({ classification: 'Missed Out', credit: 0 });
   });
 });
+
+describe('leave helpers', () => {
+  it('excludes weekly off and mandatory holidays when calculating leave days', () => {
+    // 2026-04-30 (Thu) to 2026-05-04 (Mon):
+    // May 1 (Fri) = May Day mandatory holiday, May 3 (Sun) = weekly off ('0')
+    // => 5 calendar days - 1 holiday - 1 weekly off = 3 chargeable leave days
+    const res = calculateLeaveDays({
+      fromDate: '2026-04-30',
+      toDate: '2026-05-04',
+      weeklyOffCsv: '0',
+      mandatoryHolidays: [{ holiday_date: '2026-05-01', name: 'May Day / Labour Day' }],
+    });
+    expect(res).toEqual({
+      ok: true,
+      daysCount: 3,
+      calendarDays: 5,
+      weeklyOffExcluded: 1,
+      holidayExcludedNames: ['May Day / Labour Day'],
+      excludedNote: 'Excludes 1 weekly off, 1 mandatory holiday (May Day / Labour Day)',
+    });
+  });
+
+  it('supports half-day leave on a single working day and rejects holidays-only ranges', () => {
+    const half = calculateLeaveDays({
+      fromDate: '2026-05-04',
+      toDate: '2026-05-04',
+      weeklyOffCsv: '0',
+      mandatoryHolidays: [{ holiday_date: '2026-05-01', name: 'May Day / Labour Day' }],
+      isHalfDay: true,
+    });
+    expect(half).toMatchObject({ ok: true, daysCount: 0.5, calendarDays: 1 });
+
+    const onlyHoliday = calculateLeaveDays({
+      fromDate: '2026-01-26',
+      toDate: '2026-01-26',
+      weeklyOffCsv: '0',
+      mandatoryHolidays: [{ holiday_date: '2026-01-26', name: 'Republic Day' }],
+    });
+    expect(onlyHoliday.ok).toBe(false);
+  });
+
+  it('provides common mandatory holiday presets and checks date overlaps', () => {
+    const presets = getCommonMandatoryHolidayPresets(2026);
+    expect(presets.some((p) => p.date === '2026-01-26' && p.name.includes('Republic Day'))).toBe(
+      true
+    );
+    expect(presets.some((p) => p.date === '2026-05-01' && p.name.includes('May Day'))).toBe(true);
+    expect(datesOverlap('2026-05-01', '2026-05-03', '2026-05-03', '2026-05-05')).toBe(true);
+    expect(datesOverlap('2026-05-01', '2026-05-02', '2026-05-03', '2026-05-05')).toBe(false);
+    expect(roundLeaveDays(1.5 + 1.5 + 0.1 + 0.2)).toBe(3.3);
+  });
+});
+
 
 
