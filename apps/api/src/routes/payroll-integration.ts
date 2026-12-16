@@ -143,9 +143,8 @@ routes.post('/', async c => {
     try {
       let statements = [link];
       if (!match) {
-        // A Payroll roster import cannot establish an employee-authentication credential.
-        // AttendX HR sets up the employee's access separately.
-        const { hash, salt } = await hashSecret(crypto.randomUUID());
+        const temporaryPin = phone.slice(-6);
+        const { hash, salt } = await hashSecret(temporaryPin);
         const create = db.prepare(`
           INSERT INTO employees(id,tenant_id,emp_code,name,phone,pin_hash,pin_salt,must_change_pin,active,created_at)
           SELECT ?,t.id,?,?,?,?,?,1,1,? FROM attendx_payroll_connections l JOIN tenants t ON t.id=l.tenant_id
