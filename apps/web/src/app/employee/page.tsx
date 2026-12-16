@@ -1276,7 +1276,7 @@ export default function EmployeePage() {
                 )}
 
                 {statusData.mandatory_holiday_today && (
-                  <div className="mt-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
+                  <div className="mt-2 rounded-xl border border-purple-200 bg-purple-50 px-3 py-2 text-xs font-medium text-purple-900">
                     Mandatory Holiday Today: <strong>{statusData.mandatory_holiday_today}</strong>.
                   </div>
                 )}

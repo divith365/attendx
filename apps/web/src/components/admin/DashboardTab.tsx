@@ -342,10 +342,21 @@ export function DashboardTab({
 
       {data.leave_enabled &&
         (data.is_mandatory_holiday_today || (summary.pending_leaves_count ?? 0) > 0) && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-2 text-indigo-900">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 text-xs ${
+              data.is_mandatory_holiday_today
+                ? 'border-purple-200 bg-purple-50/80'
+                : 'border-indigo-200 bg-indigo-50/70'
+            }`}
+          >
+            <div
+              className={`flex flex-wrap items-center gap-2 ${
+                data.is_mandatory_holiday_today ? 'text-purple-900' : 'text-indigo-900'
+              }`}
+            >
               {data.is_mandatory_holiday_today && (
-                <span className="font-semibold">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <span className="h-2 w-2 rounded-full bg-purple-600" />
                   Mandatory Holiday Today: {data.mandatory_holiday_name_today}
                 </span>
               )}
@@ -359,7 +370,11 @@ export function DashboardTab({
               <button
                 type="button"
                 onClick={onOpenLeaves}
-                className="rounded-lg bg-indigo-600 px-3 py-1 font-semibold text-white hover:bg-indigo-700"
+                className={`rounded-lg px-3 py-1 font-semibold text-white ${
+                  data.is_mandatory_holiday_today
+                    ? 'bg-purple-700 hover:bg-purple-800'
+                    : 'bg-indigo-600 hover:bg-indigo-700'
+                }`}
               >
                 Review Leaves &rarr;
               </button>
@@ -378,9 +393,11 @@ export function DashboardTab({
           <div className="flex min-w-0 items-center gap-2">
             <UserX
               className={`h-4 w-4 shrink-0 ${
-                data.is_weekly_off_today || data.is_mandatory_holiday_today
-                  ? 'text-indigo-600'
-                  : 'text-rose-600'
+                data.is_mandatory_holiday_today
+                  ? 'text-purple-600'
+                  : data.is_weekly_off_today
+                    ? 'text-indigo-600'
+                    : 'text-rose-600'
               }`}
             />
             <div className="min-w-0">
@@ -405,9 +422,11 @@ export function DashboardTab({
                   className={`rounded-full px-2 py-0.5 text-xs font-bold ${
                     data.not_in_yet_employees.length === 0
                       ? 'bg-emerald-100 text-emerald-700'
-                      : data.is_weekly_off_today || data.is_mandatory_holiday_today
-                        ? 'bg-indigo-100 text-indigo-700'
-                        : 'bg-rose-100 text-rose-700'
+                      : data.is_mandatory_holiday_today
+                        ? 'bg-purple-100 text-purple-700'
+                        : data.is_weekly_off_today
+                          ? 'bg-indigo-100 text-indigo-700'
+                          : 'bg-rose-100 text-rose-700'
                   }`}
                 >
                   {data.not_in_yet_employees.length}
@@ -458,7 +477,7 @@ export function DashboardTab({
                               On Leave ({(emp.leave_type || '').toUpperCase()})
                             </span>
                           ) : emp.status_today === 'mandatory_holiday' ? (
-                            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                            <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-800">
                               Holiday
                             </span>
                           ) : emp.status_today === 'weekly_off' ? (
@@ -521,7 +540,7 @@ export function DashboardTab({
                               On Leave ({(emp.leave_type || '').toUpperCase()})
                             </span>
                           ) : emp.status_today === 'mandatory_holiday' ? (
-                            <span className="rounded-full bg-indigo-100 px-2 py-0.5 font-semibold text-indigo-700">
+                            <span className="rounded-full bg-purple-100 px-2 py-0.5 font-semibold text-purple-800">
                               Mandatory Holiday
                             </span>
                           ) : emp.status_today === 'weekly_off' ? (

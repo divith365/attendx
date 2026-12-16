@@ -438,30 +438,33 @@ export function EmployeeLeaveTab({ timezone }: { timezone: string }) {
         </div>
       </section>
 
-      <section className="space-y-2.5 rounded-2xl bg-white p-4 shadow-sm">
+      <section className="space-y-2.5 rounded-2xl border border-purple-200 bg-purple-50/30 p-4 shadow-sm">
         <div className="flex items-center justify-between">
-          <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-            <CalendarDays className="h-4 w-4 text-indigo-600" />
+          <h3 className="flex items-center gap-1.5 text-sm font-bold text-purple-950">
+            <CalendarDays className="h-4 w-4 text-purple-600" />
             Mandatory Holidays &amp; Weekly Off ({year})
           </h3>
-          <span className="text-[11px] font-semibold text-slate-500">
+          <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[11px] font-bold text-purple-800 ring-1 ring-purple-200">
             {(data?.holidays ?? []).length} / {data?.policy.mandatory_leave_limit ?? 10}
           </span>
         </div>
         <p className="text-xs text-slate-600">
           Weekly Off:{' '}
-          <strong className="text-slate-800">
+          <strong className="text-indigo-700">
             {weeklyOffLabels.length > 0 ? weeklyOffLabels.join(', ') : 'None'}
           </strong>
         </p>
-        <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+        <div className="divide-y divide-purple-100 rounded-xl border border-purple-200 bg-white">
           {(data?.holidays ?? []).map((h) => (
             <div
               key={h.id}
-              className="flex items-center justify-between px-3 py-2 text-xs"
+              className="flex items-center justify-between gap-2 bg-purple-50/40 px-3 py-2 text-xs"
             >
-              <span className="font-semibold text-slate-900">{h.name}</span>
-              <span className="font-mono text-[11px] text-slate-500">
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-purple-600" />
+                <span className="font-semibold text-purple-950">{h.name}</span>
+              </div>
+              <span className="font-mono text-[11px] font-medium text-purple-700">
                 {formatIsoDateToDDMMYYYY(h.holiday_date)} (
                 {WEEKDAY_NAMES[getLocalDayOfWeek(h.holiday_date)]})
               </span>
