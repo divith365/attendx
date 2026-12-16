@@ -9,10 +9,16 @@ import { readPayrollAttendance } from '../lib/payroll-attendance.js';
 const routes = new Hono<AppEnv>();
 const encoder = new TextEncoder();
 const codePattern = /^[a-f0-9]{48}$/;
+const employmentDate = z.string().date().nullable();
 const payload = z.object({
   action: z.enum(['status', 'preview', 'connect', 'disconnect', 'sync', 'attendance']),
   month: z.string().regex(/^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/).optional(),
   employeeIds: z.array(z.string().uuid()).min(1).max(25).optional(),
+  employment: z.array(z.object({
+    id: z.string().uuid(),
+    joined: employmentDate,
+    left: employmentDate,
+  })).min(1).max(25).optional(),
   companyId: z.string().uuid(),
   code: z.string().regex(codePattern).optional(),
   tenantId: z.string().uuid().optional(),
@@ -108,11 +114,16 @@ routes.post('/', async c => {
     return c.json({ tenant: null });
   }
   if (action === 'attendance') {
-    const { month, employeeIds } = parsed.data;
+    const { month, employeeIds, employment } = parsed.data;
     if (!month || !employeeIds || new Set(employeeIds).size !== employeeIds.length) {
       return c.json({ error: 'Choose a month and distinct Payroll employees.' }, 400);
     }
-    const rows = await readPayrollAttendance(db, tenant, companyId, month, employeeIds);
+    if (employment && (employment.length !== employeeIds.length ||
+        new Set(employment.map(row => row.id)).size !== employeeIds.length ||
+        employment.some(row => !employeeIds.includes(row.id) || (row.joined && row.left && row.joined > row.left)))) {
+      return c.json({ error: 'Invalid Payroll employment dates.' }, 400);
+    }
+    const rows = await readPayrollAttendance(db, tenant, companyId, month, employeeIds, employment);
     return c.json({ rows });
   }
   if (!employees) return c.json({ error: 'No employees were supplied.' }, 400);
