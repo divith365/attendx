@@ -151,7 +151,13 @@ routes.post('/', async c => {
           WHERE t.id=? AND l.payroll_company_id=? AND t.status='active'
             AND NOT EXISTS(SELECT 1 FROM employees WHERE tenant_id=t.id AND (lower(emp_code)=lower(?) OR phone=?))
         `).bind(id,employee.code,employee.name,phone,hash,salt,new Date().toISOString(),tenant.id,companyId,employee.code,phone);
-        statements = [create, link];
+        const assignSites = db.prepare(`
+          INSERT INTO employee_locations (tenant_id, employee_id, location_id)
+          SELECT e.tenant_id, e.id, s.id
+          FROM employees e JOIN locations s ON s.tenant_id = e.tenant_id
+          WHERE e.id = ? AND e.tenant_id = ? AND s.active = 1
+        `).bind(id, tenant.id);
+        statements = [create, assignSites, link];
       }
       const written = await db.batch(statements);
       if (!written.at(-1)?.meta.changes) {
