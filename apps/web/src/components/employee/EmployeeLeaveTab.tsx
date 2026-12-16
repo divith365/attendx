@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { CalendarDays, Send, Trash2 } from 'lucide-react';
+import { CalendarDays, Download, Send, Trash2 } from 'lucide-react';
 import {
   calculateLeaveDays,
   formatDateTimeDDMMYYYY12Hr,
@@ -19,6 +19,7 @@ import {
   type MandatoryHoliday,
 } from '@attendance/shared';
 import { ApiError, apiRequest } from '@/lib/api';
+import { exportLeavePolicyAndHolidaysPdf } from '@/lib/leave-export';
 
 const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -32,7 +33,59 @@ interface EmployeeLeavePayload {
   requests: LeaveRequest[];
 }
 
-export function EmployeeLeaveTab({ timezone }: { timezone: string }) {
+const LEAVE_CARD_STYLES: Record<
+  LeaveType,
+  {
+    card: string;
+    label: string;
+    badge: string;
+    value: string;
+    total: string;
+  }
+> = {
+  el: {
+    card: 'border-blue-200 bg-gradient-to-br from-blue-50 via-sky-50/70 to-white',
+    label: 'text-blue-700',
+    badge: 'bg-blue-100 text-blue-700',
+    value: 'text-blue-950',
+    total: 'text-blue-400',
+  },
+  cl: {
+    card: 'border-amber-200 bg-gradient-to-br from-amber-50 via-orange-50/70 to-white',
+    label: 'text-amber-800',
+    badge: 'bg-amber-100 text-amber-800',
+    value: 'text-amber-950',
+    total: 'text-amber-500',
+  },
+  ml: {
+    card: 'border-emerald-200 bg-gradient-to-br from-emerald-50 via-teal-50/70 to-white',
+    label: 'text-emerald-700',
+    badge: 'bg-emerald-100 text-emerald-700',
+    value: 'text-emerald-950',
+    total: 'text-emerald-500',
+  },
+  menstrual: {
+    card: 'border-rose-200 bg-gradient-to-br from-rose-50 via-pink-50/70 to-white',
+    label: 'text-rose-700',
+    badge: 'bg-rose-100 text-rose-700',
+    value: 'text-rose-950',
+    total: 'text-rose-400',
+  },
+};
+
+export function EmployeeLeaveTab({
+  timezone,
+  tenantName = 'Organization',
+  tenantAddress,
+  tenantGst,
+  tenantLogoUrl,
+}: {
+  timezone: string;
+  tenantName?: string;
+  tenantAddress?: string | null;
+  tenantGst?: string | null;
+  tenantLogoUrl?: string | null;
+}) {
   const todayStr = getLocalParts(new Date().toISOString(), timezone).dateStr;
   const currentYear = Number(todayStr.slice(0, 4));
   const [year, setYear] = useState<number>(currentYear);
@@ -40,6 +93,7 @@ export function EmployeeLeaveTab({ timezone }: { timezone: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   // Apply form
   const [leaveType, setLeaveType] = useState<LeaveType>('el');
@@ -177,9 +231,12 @@ export function EmployeeLeaveTab({ timezone }: { timezone: string }) {
       </div>
 
       {data && (
-        <div className={`grid gap-2.5 ${menstrualEligible ? 'grid-cols-2' : 'grid-cols-3'}`}>
+        <div
+          className={`grid gap-2 ${menstrualEligible ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}
+        >
           {availableLeaveTypes.map((lt) => {
             const b = data.balance[lt];
+            const style = LEAVE_CARD_STYLES[lt];
             const isMenstrual = lt === 'menstrual';
             const isMonthly = isMenstrual || data.policy[`${lt}_credit_mode`] === 'monthly';
             const rate = isMenstrual
@@ -188,39 +245,25 @@ export function EmployeeLeaveTab({ timezone }: { timezone: string }) {
             return (
               <div
                 key={lt}
-                className={`rounded-2xl bg-white p-3 shadow-sm ring-1 ${
-                  isMenstrual ? 'ring-rose-200' : 'ring-slate-100'
-                }`}
+                className={`rounded-xl border px-2.5 py-2 shadow-sm ${style.card}`}
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span
-                    className={`text-[11px] font-bold uppercase ${
-                      isMenstrual ? 'text-rose-700' : 'text-slate-500'
-                    }`}
-                  >
+                  <span className={`text-[10px] font-bold uppercase ${style.label}`}>
                     {LEAVE_TYPE_SHORT[lt]}
                   </span>
                   {isMonthly && (
                     <span
-                      className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${
-                        isMenstrual
-                          ? 'bg-rose-50 text-rose-700'
-                          : 'bg-indigo-50 text-indigo-700'
-                      }`}
+                      className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${style.badge}`}
                     >
                       +{rate}/mo
                     </span>
                   )}
                 </div>
-                <p className="mt-1 text-lg font-extrabold text-slate-900">
+                <p className={`mt-0.5 text-base font-extrabold leading-tight ${style.value}`}>
                   {formatLeaveDays(b.available)}
-                  <span className="text-xs font-normal text-slate-400">
+                  <span className={`text-[11px] font-medium ${style.total}`}>
                     /{formatLeaveDays(b.allocated)}
                   </span>
-                </p>
-                <p className="mt-0.5 text-[10px] text-slate-500">
-                  Used {formatLeaveDays(b.used)}
-                  {b.pending > 0 ? ` · Pend ${formatLeaveDays(b.pending)}` : ''}
                 </p>
               </div>
             );
@@ -329,12 +372,10 @@ export function EmployeeLeaveTab({ timezone }: { timezone: string }) {
         )}
 
         <label className="block text-xs font-medium text-slate-600">
-          Reason / Comment (required)
+          Reason / Comment (optional)
           <textarea
             rows={2}
-            required
-            minLength={2}
-            placeholder="Enter reason for leave..."
+            placeholder="Optional reason for leave..."
             value={applyComment}
             onChange={(e) => setApplyComment(e.target.value)}
             className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
@@ -362,7 +403,9 @@ export function EmployeeLeaveTab({ timezone }: { timezone: string }) {
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${LEAVE_CARD_STYLES[r.leave_type].badge}`}
+                    >
                       {LEAVE_TYPE_SHORT[r.leave_type]}
                     </span>
                     <span className="font-semibold text-slate-900">
@@ -402,10 +445,12 @@ export function EmployeeLeaveTab({ timezone }: { timezone: string }) {
                 </span>
               </div>
 
-              <p className="mt-1.5 text-slate-700">
-                <span className="font-semibold text-slate-500">Comment: </span>
-                {r.apply_comment}
-              </p>
+              {r.apply_comment && (
+                <p className="mt-1.5 text-slate-700">
+                  <span className="font-semibold text-slate-500">Comment: </span>
+                  {r.apply_comment}
+                </p>
+              )}
 
               {r.review_comment && (
                 <p className="mt-1 rounded-lg bg-white px-2.5 py-1.5 text-slate-700 ring-1 ring-slate-200">
@@ -439,14 +484,45 @@ export function EmployeeLeaveTab({ timezone }: { timezone: string }) {
       </section>
 
       <section className="space-y-2.5 rounded-2xl border border-purple-200 bg-purple-50/30 p-4 shadow-sm">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-1.5 text-sm font-bold text-purple-950">
             <CalendarDays className="h-4 w-4 text-purple-600" />
             Mandatory Holidays &amp; Weekly Off ({year})
           </h3>
-          <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[11px] font-bold text-purple-800 ring-1 ring-purple-200">
-            {(data?.holidays ?? []).length} / {data?.policy.mandatory_leave_limit ?? 10}
-          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[11px] font-bold text-purple-800 ring-1 ring-purple-200">
+              {(data?.holidays ?? []).length} / {data?.policy.mandatory_leave_limit ?? 10}
+            </span>
+            {data && (
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={async () => {
+                  setExportingPdf(true);
+                  try {
+                    await exportLeavePolicyAndHolidaysPdf({
+                      year,
+                      policy: data.policy,
+                      holidays: data.holidays,
+                      weeklyOffDays: data.weekly_off_days,
+                      brand: { tenantName, tenantAddress, tenantGst, tenantLogoUrl },
+                      includeQuotaPolicy: false,
+                    });
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Failed to export holidays PDF');
+                  } finally {
+                    setExportingPdf(false);
+                  }
+                }}
+                title="Download Mandatory Holidays & Weekly Off PDF"
+                aria-label="Download Mandatory Holidays & Weekly Off PDF"
+                className="inline-flex items-center gap-1 rounded-lg border border-purple-200 bg-white px-2 py-1 text-[11px] font-semibold text-purple-700 hover:bg-purple-100 disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{exportingPdf ? '...' : 'PDF'}</span>
+              </button>
+            )}
+          </div>
         </div>
         <p className="text-xs text-slate-600">
           Weekly Off:{' '}

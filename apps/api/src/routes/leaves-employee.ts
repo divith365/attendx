@@ -73,7 +73,7 @@ const applyLeaveSchema = z.object({
   to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   is_half_day: z.boolean().optional(),
   half_day_session: z.enum(['first_half', 'second_half']).nullable().optional(),
-  apply_comment: z.string().trim().min(2, 'Please provide a comment/reason for leave').max(500),
+  apply_comment: z.string().trim().max(500).optional().default(''),
 });
 
 employeeLeaveRoutes.post('/', async (c) => {
@@ -197,7 +197,7 @@ employeeLeaveRoutes.post('/', async (c) => {
       days_count: calc.daysCount,
       apply_comment: d.apply_comment,
     },
-    reason: d.apply_comment,
+    reason: d.apply_comment || undefined,
   });
 
   const created = await c.env.DB.prepare(

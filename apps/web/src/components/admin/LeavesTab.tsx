@@ -6,6 +6,8 @@ import {
   CalendarDays,
   Check,
   Edit3,
+  FileSpreadsheet,
+  FileText,
   Plus,
   Sparkles,
   Trash2,
@@ -31,6 +33,13 @@ import {
   type MandatoryHoliday,
 } from '@attendance/shared';
 import { ApiError, apiRequest } from '@/lib/api';
+import {
+  exportLeaveBalancesExcel,
+  exportLeaveBalancesPdf,
+  exportLeavePolicyAndHolidaysPdf,
+  exportLeaveRequestsExcel,
+  exportLeaveRequestsPdf,
+} from '@/lib/leave-export';
 import { CompactSearchInput, matchesSearchQuery } from '@/components/CompactSearchInput';
 
 const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -46,7 +55,19 @@ interface LeaveOverviewResponse {
   weekly_off_days: number[];
 }
 
-export function LeavesTab({ timezone }: { timezone: string }) {
+export function LeavesTab({
+  timezone,
+  tenantName = 'Organization',
+  tenantAddress,
+  tenantGst,
+  tenantLogoUrl,
+}: {
+  timezone: string;
+  tenantName?: string;
+  tenantAddress?: string | null;
+  tenantGst?: string | null;
+  tenantLogoUrl?: string | null;
+}) {
   const defaultYear = getLocalParts(new Date().toISOString(), timezone).year;
   const [year, setYear] = useState<number>(defaultYear);
   const [subTab, setSubTab] = useState<'requests' | 'balances' | 'policy'>('requests');
@@ -54,6 +75,7 @@ export function LeavesTab({ timezone }: { timezone: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
 
   // Requests filter
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -407,6 +429,19 @@ export function LeavesTab({ timezone }: { timezone: string }) {
   const holidayDatesSet = new Set(holidays.map((h) => h.holiday_date));
   const holidayPresets = getCommonMandatoryHolidayPresets(year);
   const weeklyOffLabels = (overview?.weekly_off_days ?? []).map((d) => WEEKDAY_NAMES[d] ?? String(d));
+  const exportBrand = { tenantName, tenantAddress, tenantGst, tenantLogoUrl };
+
+  const runExport = async (mode: 'excel' | 'pdf', fn: () => Promise<void>) => {
+    setError(null);
+    setExporting(mode);
+    try {
+      await fn();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to export ${mode.toUpperCase()}`);
+    } finally {
+      setExporting(null);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -516,9 +551,56 @@ export function LeavesTab({ timezone }: { timezone: string }) {
                 className="w-44 sm:w-56"
               />
             </div>
-            <span className="text-xs text-slate-500">
-              Showing {filteredRequests.length} request(s) for {year}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-slate-500">
+                Showing {filteredRequests.length} request(s) for {year}
+              </span>
+              <button
+                type="button"
+                disabled={exporting !== null}
+                onClick={() =>
+                  void runExport('excel', () =>
+                    exportLeaveRequestsExcel({
+                      year,
+                      requests: filteredRequests,
+                      timezone,
+                      tenantName,
+                    })
+                  )
+                }
+                title="Export Leave Requests to Excel"
+                aria-label="Export Leave Requests to Excel"
+                className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">
+                  {exporting === 'excel' ? '...' : 'Excel'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={exporting !== null}
+                onClick={() =>
+                  void runExport('pdf', () =>
+                    exportLeaveRequestsPdf({
+                      year,
+                      statusFilter,
+                      requests: filteredRequests,
+                      timezone,
+                      brand: exportBrand,
+                    })
+                  )
+                }
+                title="Export Leave Requests to PDF"
+                aria-label="Export Leave Requests to PDF"
+                className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">
+                  {exporting === 'pdf' ? '...' : 'PDF'}
+                </span>
+              </button>
+            </div>
           </div>
 
           <div className="space-y-3">
@@ -574,10 +656,12 @@ export function LeavesTab({ timezone }: { timezone: string }) {
                     {r.excluded_days_note && (
                       <p className="text-[11px] text-slate-500">{r.excluded_days_note}</p>
                     )}
-                    <div className="mt-1.5 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                      <span className="font-semibold text-slate-500">Employee comment: </span>
-                      {r.apply_comment}
-                    </div>
+                    {r.apply_comment && (
+                      <div className="mt-1.5 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                        <span className="font-semibold text-slate-500">Employee comment: </span>
+                        {r.apply_comment}
+                      </div>
+                    )}
                     {r.review_comment && (
                       <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700">
                         <span className="font-semibold text-slate-500">
@@ -675,21 +759,67 @@ export function LeavesTab({ timezone }: { timezone: string }) {
               )}
             </div>
 
-            {hasMonthlyMode && (
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={creditingMonthly}
-                onClick={handleCreditMonthlyNow}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                disabled={exporting !== null}
+                onClick={() =>
+                  void runExport('excel', () =>
+                    exportLeaveBalancesExcel({
+                      year,
+                      balances,
+                      menstrualEnabled: policy?.menstrual_leave_enabled === 1,
+                      tenantName,
+                    })
+                  )
+                }
+                title="Export Leave Quotas to Excel"
+                aria-label="Export Leave Quotas to Excel"
+                className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
               >
-                <Sparkles className="h-3.5 w-3.5" />
-                {creditingMonthly
-                  ? 'Crediting...'
-                  : uncreditedCount > 0
-                    ? `Credit ${formatMonthLabel(currentYm)} Now (${uncreditedCount} due)`
-                    : `${formatMonthLabel(currentYm)} Credited`}
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">
+                  {exporting === 'excel' ? '...' : 'Excel'}
+                </span>
               </button>
-            )}
+              <button
+                type="button"
+                disabled={exporting !== null}
+                onClick={() =>
+                  void runExport('pdf', () =>
+                    exportLeaveBalancesPdf({
+                      year,
+                      balances,
+                      menstrualEnabled: policy?.menstrual_leave_enabled === 1,
+                      brand: exportBrand,
+                    })
+                  )
+                }
+                title="Export Leave Quotas to PDF"
+                aria-label="Export Leave Quotas to PDF"
+                className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">
+                  {exporting === 'pdf' ? '...' : 'PDF'}
+                </span>
+              </button>
+              {hasMonthlyMode && (
+                <button
+                  type="button"
+                  disabled={creditingMonthly}
+                  onClick={handleCreditMonthlyNow}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {creditingMonthly
+                    ? 'Crediting...'
+                    : uncreditedCount > 0
+                      ? `Credit ${formatMonthLabel(currentYm)} Now (${uncreditedCount} due)`
+                      : `${formatMonthLabel(currentYm)} Credited`}
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="overflow-x-auto">
@@ -812,14 +942,42 @@ export function LeavesTab({ timezone }: { timezone: string }) {
       ) : (
         <div className="grid gap-5 lg:grid-cols-2">
           <form onSubmit={handleSavePolicy} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                Leave Quotas &amp; Credit Schedule
-              </h3>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Choose annual allocation (credited once a year) or automatic monthly credit (e.g.
-                1.5 EL per month on the 1st).
-              </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Leave Quotas &amp; Credit Schedule
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Choose annual allocation (credited once a year) or automatic monthly credit (e.g.
+                  1.5 EL per month on the 1st).
+                </p>
+              </div>
+              {policy && (
+                <button
+                  type="button"
+                  disabled={exporting !== null}
+                  onClick={() =>
+                    void runExport('pdf', () =>
+                      exportLeavePolicyAndHolidaysPdf({
+                        year,
+                        policy,
+                        holidays,
+                        weeklyOffDays: overview?.weekly_off_days ?? [],
+                        brand: exportBrand,
+                        includeQuotaPolicy: true,
+                      })
+                    )
+                  }
+                  title="Export Leave Policy & Mandatory Holidays PDF to print/publish"
+                  aria-label="Export Leave Policy & Mandatory Holidays PDF"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">
+                    {exporting === 'pdf' ? '...' : 'Export PDF'}
+                  </span>
+                </button>
+              )}
             </div>
 
             {(['el', 'cl', 'ml'] as const).map((lt) => {
@@ -836,13 +994,19 @@ export function LeavesTab({ timezone }: { timezone: string }) {
                 | 'cl_monthly_credit'
                 | 'ml_monthly_credit';
               const mode = policyForm[modeKey];
+              const theme =
+                lt === 'el'
+                  ? { box: 'border-blue-200 bg-blue-50/50', title: 'text-blue-900' }
+                  : lt === 'cl'
+                    ? { box: 'border-amber-200 bg-amber-50/50', title: 'text-amber-900' }
+                    : { box: 'border-emerald-200 bg-emerald-50/50', title: 'text-emerald-900' };
               return (
                 <div
                   key={lt}
-                  className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3"
+                  className={`space-y-2 rounded-xl border p-3 ${theme.box}`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-800">
+                    <span className={`text-xs font-bold ${theme.title}`}>
                       {LEAVE_TYPE_LABELS[lt]}
                     </span>
                     <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-semibold">
@@ -1012,9 +1176,37 @@ export function LeavesTab({ timezone }: { timezone: string }) {
                   holidays are auto-excluded from leave deductions.
                 </p>
               </div>
-              <span className="rounded-full bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-800 ring-1 ring-purple-200">
-                {holidays.length} / {policy?.mandatory_leave_limit ?? 10}
-              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span className="rounded-full bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-800 ring-1 ring-purple-200">
+                  {holidays.length} / {policy?.mandatory_leave_limit ?? 10}
+                </span>
+                {policy && (
+                  <button
+                    type="button"
+                    disabled={exporting !== null}
+                    onClick={() =>
+                      void runExport('pdf', () =>
+                        exportLeavePolicyAndHolidaysPdf({
+                          year,
+                          policy,
+                          holidays,
+                          weeklyOffDays: overview?.weekly_off_days ?? [],
+                          brand: exportBrand,
+                          includeQuotaPolicy: false,
+                        })
+                      )
+                    }
+                    title="Export Mandatory Holidays & Weekly Off PDF for print/publish"
+                    aria-label="Export Mandatory Holidays PDF"
+                    className="inline-flex items-center gap-1 rounded-xl border border-purple-200 bg-white px-2.5 py-1 text-xs font-semibold text-purple-800 hover:bg-purple-100 disabled:opacity-50"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">
+                      {exporting === 'pdf' ? '...' : 'Publish PDF'}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
@@ -1145,10 +1337,12 @@ export function LeavesTab({ timezone }: { timezone: string }) {
                 : ''}{' '}
               ({formatLeaveDays(reviewModal.request.days_count)} days)
             </p>
-            <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
-              <span className="font-semibold text-slate-500">Employee comment: </span>
-              {reviewModal.request.apply_comment}
-            </div>
+            {reviewModal.request.apply_comment && (
+              <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
+                <span className="font-semibold text-slate-500">Employee comment: </span>
+                {reviewModal.request.apply_comment}
+              </div>
+            )}
             <label className="block text-xs font-medium text-slate-700">
               {reviewModal.action === 'reject'
                 ? 'Rejection Comment (required)'

@@ -456,5 +456,21 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
       }),
     });
     expect(femaleMenstrualRes.status).toBe(201);
-  });
+
+    // 11. Employee applies for leave without comment (optional reason/comment)
+    const noCommentRes = await apiFetch('/api/me/leaves', empJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        leave_type: 'cl',
+        from_date: '2026-07-15',
+        to_date: '2026-07-15',
+      }),
+    });
+    expect(noCommentRes.status).toBe(201);
+    const { request: noCommentReq } = (await noCommentRes.json()) as {
+      request: { id: string; apply_comment: string };
+    };
+    expect(noCommentReq.apply_comment).toBe('');
+  }, 30_000);
 });

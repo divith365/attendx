@@ -130,13 +130,14 @@ export function ConsoleSidebarLayout({
             setMobileOpen(false);
             onLogout();
           }}
-          title={collapsed && !isMobile ? 'Logout' : undefined}
+          aria-label="Logout"
+          title={collapsed || isMobile ? 'Logout' : undefined}
           className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-red-300 transition hover:bg-red-950/60 hover:text-red-200 ${
-            collapsed && !isMobile ? 'justify-center px-2' : ''
+            collapsed || isMobile ? 'justify-center px-2' : ''
           }`}
         >
           <LogOut className="h-4 w-4 shrink-0" />
-          {(!collapsed || isMobile) && <span>Logout</span>}
+          {!collapsed && !isMobile && <span>Logout</span>}
         </button>
       </div>
     </div>

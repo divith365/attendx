@@ -1030,10 +1030,14 @@ export default function EmployeePage() {
           )}
           <TrustWorkLogoButton align="right" />
           <button
+            type="button"
             onClick={logout}
-            className="flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium hover:bg-slate-700"
+            aria-label="Logout"
+            title="Logout"
+            className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-700 sm:px-3"
           >
-            <LogOut className="h-3.5 w-3.5" /> Logout
+            <LogOut className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Logout</span>
           </button>
         </div>
       </header>
@@ -1787,7 +1791,13 @@ export default function EmployeePage() {
 
         {tab === 'leave' &&
           (statusData?.leave_enabled || statusData?.settings.sa_leave_control === 1) && (
-            <EmployeeLeaveTab timezone={tz} />
+            <EmployeeLeaveTab
+              timezone={tz}
+              tenantName={user.tenant_name || 'Organization'}
+              tenantAddress={user.tenant_address}
+              tenantGst={user.tenant_gst}
+              tenantLogoUrl={user.tenant_logo_url}
+            />
           )}
       </main>
 

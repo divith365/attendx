@@ -1457,21 +1457,27 @@ export function EmployeesTab({
             type="button"
             disabled={exporting !== null || filteredEmployees.length === 0}
             onClick={handleExportExcel}
-            className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+            aria-label={`Export ${activeFilterLabel} employees to Excel`}
+            className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 sm:px-3"
             title={`Export ${activeFilterLabel} employees to Excel`}
           >
             <FileSpreadsheet className="h-4 w-4" />
-            {exporting === 'excel' ? 'Exporting...' : 'Excel'}
+            <span className="hidden sm:inline">
+              {exporting === 'excel' ? 'Exporting...' : 'Excel'}
+            </span>
           </button>
           <button
             type="button"
             disabled={exporting !== null || filteredEmployees.length === 0}
             onClick={handleExportPdf}
-            className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+            aria-label={`Export ${activeFilterLabel} employees to PDF`}
+            className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 sm:px-3"
             title={`Export ${activeFilterLabel} employees to PDF`}
           >
             <FileText className="h-4 w-4" />
-            {exporting === 'pdf' ? 'Exporting...' : 'PDF'}
+            <span className="hidden sm:inline">
+              {exporting === 'pdf' ? 'Exporting...' : 'PDF'}
+            </span>
           </button>
           <button
             type="button"

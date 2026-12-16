@@ -717,25 +717,36 @@ export function ReportsAuditTab({
               type="button"
               disabled={exporting !== null || Boolean(reportError)}
               onClick={handleExportExcel}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+              title="Export Excel"
+              aria-label="Export Excel"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 sm:px-3"
             >
               <FileSpreadsheet className="h-4 w-4" />
-              {exporting === 'excel' ? 'Exporting...' : 'Export Excel'}
+              <span className="hidden sm:inline">
+                {exporting === 'excel' ? 'Exporting...' : 'Export Excel'}
+              </span>
             </button>
             <button
               type="button"
               disabled={exporting !== null || Boolean(reportError)}
               onClick={handleExportPdf}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+              title="Export PDF"
+              aria-label="Export PDF"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60 sm:px-3"
             >
               <FileText className="h-4 w-4" />
-              {exporting === 'pdf' ? 'Exporting...' : 'Export PDF'}
+              <span className="hidden sm:inline">
+                {exporting === 'pdf' ? 'Exporting...' : 'Export PDF'}
+              </span>
             </button>
             <a
               href={exportCsvUrl}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              title="Download CSV"
+              aria-label="Download CSV"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:px-3"
             >
-              <Download className="h-4 w-4" /> CSV
+              <Download className="h-4 w-4" />
+              <span className="hidden sm:inline">CSV</span>
             </a>
           </div>
         </div>

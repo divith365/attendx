@@ -290,7 +290,13 @@ export default function AdminDashboardPage() {
           />
         )}
         {activeTab === 'leaves' && leaveEnabled && (
-          <LeavesTab timezone={user.timezone} />
+          <LeavesTab
+            timezone={user.timezone}
+            tenantName={user.tenant_name || 'Organization'}
+            tenantAddress={user.tenant_address}
+            tenantGst={user.tenant_gst}
+            tenantLogoUrl={user.tenant_logo_url}
+          />
         )}
         {activeTab === 'employees' && (
           <EmployeesTab
