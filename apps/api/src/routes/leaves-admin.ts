@@ -1,11 +1,13 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  getLeaveTypeFullLabel,
+  getLeaveTypeShortLabel,
   getLocalParts,
   parseWeeklyOffDays,
   roundLeaveDays,
+  type CustomLeaveType,
   type LeaveRequest,
-  type LeaveType,
 } from '@attendance/shared';
 import type { AppEnv } from '../types.js';
 import { writeAuditLog } from '../lib/audit.js';
@@ -13,9 +15,12 @@ import { getTenantSettings } from '../lib/punch-helpers.js';
 import {
   creditMonthlyLeavesForTenant,
   ensureEmployeeBalanceRow,
+  ensureEmployeeCustomBalances,
   getEmployeeLeaveSummary,
   getLeavePolicy,
+  getSummaryForLeaveType,
   getTenantLeaveSummaries,
+  listCustomLeaveTypes,
   listMandatoryHolidays,
 } from '../lib/leave-helpers.js';
 
@@ -43,13 +48,14 @@ adminLeaveRoutes.get('/overview', async (c) => {
     Number.isInteger(rawYear) && rawYear >= 2020 && rawYear <= 2100 ? rawYear : currentYear;
   const statusFilter = (c.req.query('status') || '').trim();
 
-  const [policy, holidays, settings] = await Promise.all([
+  const [policy, customTypes, holidays, settings] = await Promise.all([
     getLeavePolicy(c.env.DB, tenantId),
+    listCustomLeaveTypes(c.env.DB, tenantId, false),
     listMandatoryHolidays(c.env.DB, tenantId, year),
     getTenantSettings(c.env.DB, tenantId),
   ]);
 
-  const balances = await getTenantLeaveSummaries(c.env.DB, tenantId, year, policy);
+  const balances = await getTenantLeaveSummaries(c.env.DB, tenantId, year, policy, customTypes);
 
   const reqWhere = ['r.tenant_id = ?', 'r.year = ?'];
   const reqParams: unknown[] = [tenantId, year];
@@ -81,6 +87,7 @@ adminLeaveRoutes.get('/overview', async (c) => {
     current_year: currentYear,
     current_ym: currentYm,
     policy,
+    custom_types: customTypes,
     holidays,
     balances,
     requests: requestsRes.results,
@@ -92,14 +99,22 @@ const updatePolicySchema = z.object({
   el_credit_mode: z.enum(['annual', 'monthly']),
   el_annual_quota: z.number().min(0).max(365),
   el_monthly_credit: z.number().min(0).max(31),
+  el_label: z.string().trim().min(1).max(40).optional(),
+  el_short: z.string().trim().min(1).max(12).optional(),
   cl_credit_mode: z.enum(['annual', 'monthly']),
   cl_annual_quota: z.number().min(0).max(365),
   cl_monthly_credit: z.number().min(0).max(31),
+  cl_label: z.string().trim().min(1).max(40).optional(),
+  cl_short: z.string().trim().min(1).max(12).optional(),
   ml_credit_mode: z.enum(['annual', 'monthly']),
   ml_annual_quota: z.number().min(0).max(365),
   ml_monthly_credit: z.number().min(0).max(31),
+  ml_label: z.string().trim().min(1).max(40).optional(),
+  ml_short: z.string().trim().min(1).max(12).optional(),
   menstrual_leave_enabled: z.number().int().min(0).max(1).optional(),
   menstrual_monthly_credit: z.number().min(0).max(31).optional(),
+  menstrual_label: z.string().trim().min(1).max(40).optional(),
+  menstrual_short: z.string().trim().min(1).max(12).optional(),
   mandatory_leave_limit: z.number().int().min(1).max(10).optional(),
   apply_to_existing: z.boolean().optional(),
   credit_current_month: z.boolean().optional(),
@@ -131,6 +146,16 @@ adminLeaveRoutes.put('/policy', async (c) => {
       ? roundLeaveDays(d.menstrual_monthly_credit)
       : oldPolicy.menstrual_monthly_credit;
 
+  const elLabel = d.el_label ?? oldPolicy.el_label ?? 'Earned Leave';
+  const elShort = d.el_short ?? oldPolicy.el_short ?? 'EL';
+  const clLabel = d.cl_label ?? oldPolicy.cl_label ?? 'Casual Leave';
+  const clShort = d.cl_short ?? oldPolicy.cl_short ?? 'CL';
+  const mlLabel = d.ml_label ?? oldPolicy.ml_label ?? 'Medical Leave';
+  const mlShort = d.ml_short ?? oldPolicy.ml_short ?? 'ML';
+  const menstrualLabel =
+    d.menstrual_label ?? oldPolicy.menstrual_label ?? 'Menstrual Leave (Women)';
+  const menstrualShort = d.menstrual_short ?? oldPolicy.menstrual_short ?? 'MENS';
+
   const hasMonthly =
     d.el_credit_mode === 'monthly' ||
     d.cl_credit_mode === 'monthly' ||
@@ -149,24 +174,32 @@ adminLeaveRoutes.put('/policy', async (c) => {
   await c.env.DB.prepare(
     `INSERT INTO leave_policies (
        tenant_id,
-       el_credit_mode, el_annual_quota, el_monthly_credit,
-       cl_credit_mode, cl_annual_quota, cl_monthly_credit,
-       ml_credit_mode, ml_annual_quota, ml_monthly_credit,
-       menstrual_leave_enabled, menstrual_monthly_credit,
+       el_credit_mode, el_annual_quota, el_monthly_credit, el_label, el_short,
+       cl_credit_mode, cl_annual_quota, cl_monthly_credit, cl_label, cl_short,
+       ml_credit_mode, ml_annual_quota, ml_monthly_credit, ml_label, ml_short,
+       menstrual_leave_enabled, menstrual_monthly_credit, menstrual_label, menstrual_short,
        mandatory_leave_limit, last_monthly_credit_ym, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        el_credit_mode = excluded.el_credit_mode,
        el_annual_quota = excluded.el_annual_quota,
        el_monthly_credit = excluded.el_monthly_credit,
+       el_label = excluded.el_label,
+       el_short = excluded.el_short,
        cl_credit_mode = excluded.cl_credit_mode,
        cl_annual_quota = excluded.cl_annual_quota,
        cl_monthly_credit = excluded.cl_monthly_credit,
+       cl_label = excluded.cl_label,
+       cl_short = excluded.cl_short,
        ml_credit_mode = excluded.ml_credit_mode,
        ml_annual_quota = excluded.ml_annual_quota,
        ml_monthly_credit = excluded.ml_monthly_credit,
+       ml_label = excluded.ml_label,
+       ml_short = excluded.ml_short,
        menstrual_leave_enabled = excluded.menstrual_leave_enabled,
        menstrual_monthly_credit = excluded.menstrual_monthly_credit,
+       menstrual_label = excluded.menstrual_label,
+       menstrual_short = excluded.menstrual_short,
        mandatory_leave_limit = excluded.mandatory_leave_limit,
        last_monthly_credit_ym = excluded.last_monthly_credit_ym,
        updated_at = excluded.updated_at`
@@ -176,14 +209,22 @@ adminLeaveRoutes.put('/policy', async (c) => {
       d.el_credit_mode,
       roundLeaveDays(d.el_annual_quota),
       roundLeaveDays(d.el_monthly_credit),
+      elLabel,
+      elShort,
       d.cl_credit_mode,
       roundLeaveDays(d.cl_annual_quota),
       roundLeaveDays(d.cl_monthly_credit),
+      clLabel,
+      clShort,
       d.ml_credit_mode,
       roundLeaveDays(d.ml_annual_quota),
       roundLeaveDays(d.ml_monthly_credit),
+      mlLabel,
+      mlShort,
       menstrualEnabled,
       menstrualMonthlyCredit,
+      menstrualLabel,
+      menstrualShort,
       mandatoryLimit,
       nextLastMonthlyYm,
       nowIso
@@ -339,6 +380,312 @@ adminLeaveRoutes.delete('/holidays/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+const customLeaveTypeColorEnum = z.enum([
+  'blue',
+  'amber',
+  'emerald',
+  'rose',
+  'purple',
+  'indigo',
+  'teal',
+  'cyan',
+]);
+
+const createCustomLeaveTypeSchema = z.object({
+  name: z.string().trim().min(2).max(40),
+  short_name: z.string().trim().min(1).max(12),
+  color: customLeaveTypeColorEnum.optional().default('purple'),
+  credit_mode: z.enum(['annual', 'monthly']).default('annual'),
+  annual_quota: z.number().min(0).max(365).default(0),
+  monthly_credit: z.number().min(0).max(31).default(0),
+  apply_to_existing: z.boolean().optional().default(true),
+  credit_current_month: z.boolean().optional().default(false),
+});
+
+const updateCustomLeaveTypeSchema = z.object({
+  name: z.string().trim().min(2).max(40),
+  short_name: z.string().trim().min(1).max(12),
+  color: customLeaveTypeColorEnum.optional(),
+  credit_mode: z.enum(['annual', 'monthly']),
+  annual_quota: z.number().min(0).max(365),
+  monthly_credit: z.number().min(0).max(31),
+  is_active: z.number().int().min(0).max(1).optional(),
+  apply_to_existing: z.boolean().optional(),
+  credit_current_month: z.boolean().optional(),
+});
+
+function buildCustomLeaveCode(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 18);
+  const rand = crypto.randomUUID().slice(0, 6);
+  return `c_${slug || 'leave'}_${rand}`;
+}
+
+adminLeaveRoutes.post('/types', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = createCustomLeaveTypeSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid custom leave type payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const d = parsed.data;
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const currentYear = getLocalParts(nowIso, session.timezone).year;
+  const id = crypto.randomUUID();
+  const code = buildCustomLeaveCode(d.name);
+
+  const countRow = await c.env.DB.prepare(
+    'SELECT COUNT(*) as cnt FROM custom_leave_types WHERE tenant_id = ?'
+  )
+    .bind(tenantId)
+    .first<{ cnt: number }>();
+  const sortOrder = countRow?.cnt ?? 0;
+
+  const createdType: CustomLeaveType = {
+    id,
+    tenant_id: tenantId,
+    code,
+    name: d.name,
+    short_name: d.short_name.toUpperCase(),
+    color: d.color,
+    credit_mode: d.credit_mode,
+    annual_quota: roundLeaveDays(d.annual_quota),
+    monthly_credit: roundLeaveDays(d.monthly_credit),
+    sort_order: sortOrder,
+    is_active: 1,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+
+  await c.env.DB.prepare(
+    `INSERT INTO custom_leave_types (
+       id, tenant_id, code, name, short_name, color,
+       credit_mode, annual_quota, monthly_credit,
+       sort_order, is_active, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+  )
+    .bind(
+      createdType.id,
+      tenantId,
+      createdType.code,
+      createdType.name,
+      createdType.short_name,
+      createdType.color,
+      createdType.credit_mode,
+      createdType.annual_quota,
+      createdType.monthly_credit,
+      createdType.sort_order,
+      nowIso,
+      nowIso
+    )
+    .run();
+
+  if (d.apply_to_existing) {
+    const emps = await c.env.DB.prepare(
+      'SELECT id FROM employees WHERE tenant_id = ? AND active = 1'
+    )
+      .bind(tenantId)
+      .all<{ id: string }>();
+    const initialAlloc =
+      createdType.credit_mode === 'annual' ? createdType.annual_quota : 0;
+    if (emps.results.length > 0) {
+      await c.env.DB.batch(
+        emps.results.map((emp) =>
+          c.env.DB.prepare(
+            `INSERT INTO employee_custom_leave_balances (
+               id, tenant_id, employee_id, leave_type_id, year,
+               allocated, monthly_rate, last_credited_ym, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+             ON CONFLICT(tenant_id, employee_id, leave_type_id, year) DO NOTHING`
+          ).bind(crypto.randomUUID(), tenantId, emp.id, createdType.id, currentYear, initialAlloc, nowIso)
+        )
+      );
+    }
+  }
+
+  if (d.credit_current_month && createdType.credit_mode === 'monthly') {
+    await creditMonthlyLeavesForTenant(c.env.DB, tenantId, session.timezone, now, {
+      actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+      actorId: session.sub,
+      forceThisMonth: true,
+    });
+  }
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'custom_leave_type_created',
+    newValue: createdType,
+    reason: `Created custom leave type: ${createdType.name} (${createdType.short_name})`,
+  });
+
+  return c.json({ leave_type: createdType }, 201);
+});
+
+adminLeaveRoutes.put('/types/:id', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = updateCustomLeaveTypeSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid custom leave type payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT * FROM custom_leave_types WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(id, tenantId)
+    .first<CustomLeaveType>();
+  if (!existing) {
+    return c.json({ error: 'Custom leave type not found' }, 404);
+  }
+
+  const d = parsed.data;
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const currentYear = getLocalParts(nowIso, session.timezone).year;
+
+  const updated: CustomLeaveType = {
+    ...existing,
+    name: d.name,
+    short_name: d.short_name.toUpperCase(),
+    color: d.color ?? existing.color,
+    credit_mode: d.credit_mode,
+    annual_quota: roundLeaveDays(d.annual_quota),
+    monthly_credit: roundLeaveDays(d.monthly_credit),
+    is_active: d.is_active !== undefined ? d.is_active : existing.is_active,
+    updated_at: nowIso,
+  };
+
+  await c.env.DB.prepare(
+    `UPDATE custom_leave_types
+     SET name = ?, short_name = ?, color = ?, credit_mode = ?,
+         annual_quota = ?, monthly_credit = ?, is_active = ?, updated_at = ?
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(
+      updated.name,
+      updated.short_name,
+      updated.color,
+      updated.credit_mode,
+      updated.annual_quota,
+      updated.monthly_credit,
+      updated.is_active,
+      nowIso,
+      id,
+      tenantId
+    )
+    .run();
+
+  if (d.apply_to_existing && updated.credit_mode === 'annual') {
+    const emps = await c.env.DB.prepare(
+      'SELECT id FROM employees WHERE tenant_id = ? AND active = 1'
+    )
+      .bind(tenantId)
+      .all<{ id: string }>();
+    if (emps.results.length > 0) {
+      await c.env.DB.batch(
+        emps.results.map((emp) =>
+          c.env.DB.prepare(
+            `INSERT INTO employee_custom_leave_balances (
+               id, tenant_id, employee_id, leave_type_id, year,
+               allocated, monthly_rate, last_credited_ym, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+             ON CONFLICT(tenant_id, employee_id, leave_type_id, year) DO UPDATE SET
+               allocated = excluded.allocated,
+               updated_at = excluded.updated_at`
+          ).bind(crypto.randomUUID(), tenantId, emp.id, id, currentYear, updated.annual_quota, nowIso)
+        )
+      );
+    }
+  }
+
+  if (d.credit_current_month && updated.credit_mode === 'monthly') {
+    await creditMonthlyLeavesForTenant(c.env.DB, tenantId, session.timezone, now, {
+      actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+      actorId: session.sub,
+      forceThisMonth: true,
+    });
+  }
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'custom_leave_type_updated',
+    oldValue: existing,
+    newValue: updated,
+    reason: `Updated custom leave type: ${updated.name} (${updated.short_name})`,
+  });
+
+  return c.json({ leave_type: updated });
+});
+
+adminLeaveRoutes.delete('/types/:id', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const id = c.req.param('id');
+
+  const existing = await c.env.DB.prepare(
+    'SELECT * FROM custom_leave_types WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(id, tenantId)
+    .first<CustomLeaveType>();
+  if (!existing) {
+    return c.json({ error: 'Custom leave type not found' }, 404);
+  }
+
+  const reqRef = await c.env.DB.prepare(
+    `SELECT COUNT(*) as cnt
+     FROM leave_requests
+     WHERE tenant_id = ? AND leave_type = ? AND status != 'cancelled'`
+  )
+    .bind(tenantId, existing.code)
+    .first<{ cnt: number }>();
+
+  if ((reqRef?.cnt ?? 0) > 0) {
+    const nowIso = new Date().toISOString();
+    await c.env.DB.prepare(
+      'UPDATE custom_leave_types SET is_active = 0, updated_at = ? WHERE id = ? AND tenant_id = ?'
+    )
+      .bind(nowIso, id, tenantId)
+      .run();
+    await writeAuditLog(c.env.DB, {
+      tenantId,
+      actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+      actorId: session.sub,
+      action: 'custom_leave_type_archived',
+      oldValue: existing,
+      reason: `Archived custom leave type with existing requests: ${existing.name}`,
+    });
+    return c.json({ ok: true, archived: true });
+  }
+
+  await c.env.DB.prepare('DELETE FROM custom_leave_types WHERE id = ? AND tenant_id = ?')
+    .bind(id, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'custom_leave_type_deleted',
+    oldValue: existing,
+    reason: `Removed custom leave type: ${existing.name}`,
+  });
+
+  return c.json({ ok: true, deleted: true });
+});
+
 const updateEmployeeBalanceSchema = z.object({
   year: z.number().int().min(2020).max(2100),
   el_allocated: z.number().min(0).max(365),
@@ -350,6 +697,15 @@ const updateEmployeeBalanceSchema = z.object({
   ml_monthly_rate: z.number().min(0).max(31).nullable().optional(),
   menstrual_monthly_rate: z.number().min(0).max(31).nullable().optional(),
   gender: z.enum(['female', 'male', 'other']).nullable().optional(),
+  custom_balances: z
+    .record(
+      z.string(),
+      z.object({
+        allocated: z.number().min(0).max(365),
+        monthly_rate: z.number().min(0).max(31).nullable().optional(),
+      })
+    )
+    .optional(),
 });
 
 adminLeaveRoutes.put('/balances/:employeeId', async (c) => {
@@ -369,7 +725,10 @@ adminLeaveRoutes.put('/balances/:employeeId', async (c) => {
     .first<{ id: string; name: string; emp_code: string }>();
   if (!emp) return c.json({ error: 'Employee not found' }, 404);
 
-  const policy = await getLeavePolicy(c.env.DB, tenantId);
+  const [policy, customTypes] = await Promise.all([
+    getLeavePolicy(c.env.DB, tenantId),
+    listCustomLeaveTypes(c.env.DB, tenantId, false),
+  ]);
   const oldRow = await ensureEmployeeBalanceRow(
     c.env.DB,
     tenantId,
@@ -377,6 +736,8 @@ adminLeaveRoutes.put('/balances/:employeeId', async (c) => {
     parsed.data.year,
     policy
   );
+  await ensureEmployeeCustomBalances(c.env.DB, tenantId, employeeId, parsed.data.year, customTypes);
+
   const now = new Date().toISOString();
   const d = parsed.data;
 
@@ -420,6 +781,51 @@ adminLeaveRoutes.put('/balances/:employeeId', async (c) => {
     ),
   ];
 
+  if (d.custom_balances) {
+    const customByCode = new Map(customTypes.map((ct) => [ct.code, ct]));
+    for (const [code, val] of Object.entries(d.custom_balances)) {
+      const ct = customByCode.get(code);
+      if (!ct) continue;
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO employee_custom_leave_balances (
+             id, tenant_id, employee_id, leave_type_id, year,
+             allocated, monthly_rate, last_credited_ym, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+           ON CONFLICT(tenant_id, employee_id, leave_type_id, year) DO UPDATE SET
+             allocated = excluded.allocated,
+             monthly_rate = COALESCE(?, employee_custom_leave_balances.monthly_rate),
+             updated_at = excluded.updated_at`
+        ).bind(
+          crypto.randomUUID(),
+          tenantId,
+          employeeId,
+          ct.id,
+          d.year,
+          roundLeaveDays(val.allocated),
+          val.monthly_rate === undefined || val.monthly_rate === null
+            ? null
+            : roundLeaveDays(val.monthly_rate),
+          now,
+          val.monthly_rate === undefined
+            ? null
+            : val.monthly_rate === null
+              ? null
+              : roundLeaveDays(val.monthly_rate)
+        )
+      );
+      if (val.monthly_rate === null) {
+        stmts.push(
+          c.env.DB.prepare(
+            `UPDATE employee_custom_leave_balances
+             SET monthly_rate = NULL, updated_at = ?
+             WHERE tenant_id = ? AND employee_id = ? AND leave_type_id = ? AND year = ?`
+          ).bind(now, tenantId, employeeId, ct.id, d.year)
+        );
+      }
+    }
+  }
+
   if (d.gender !== undefined) {
     stmts.push(
       c.env.DB.prepare('UPDATE employees SET gender = ? WHERE id = ? AND tenant_id = ?').bind(
@@ -443,20 +849,31 @@ adminLeaveRoutes.put('/balances/:employeeId', async (c) => {
     reason: `Updated ${d.year} leave quota for ${emp.name} (${emp.emp_code})`,
   });
 
-  const summary = await getEmployeeLeaveSummary(c.env.DB, tenantId, employeeId, d.year, policy);
+  const summary = await getEmployeeLeaveSummary(
+    c.env.DB,
+    tenantId,
+    employeeId,
+    d.year,
+    policy,
+    customTypes
+  );
   return c.json({ balance: { ...summary, emp_code: emp.emp_code, name: emp.name } });
 });
 
 adminLeaveRoutes.post('/credit-monthly', async (c) => {
   const session = c.get('session');
   const tenantId = session.tenant_id!;
-  const policy = await getLeavePolicy(c.env.DB, tenantId);
+  const [policy, customTypes] = await Promise.all([
+    getLeavePolicy(c.env.DB, tenantId),
+    listCustomLeaveTypes(c.env.DB, tenantId, true),
+  ]);
 
   const hasMonthly =
     policy.el_credit_mode === 'monthly' ||
     policy.cl_credit_mode === 'monthly' ||
     policy.ml_credit_mode === 'monthly' ||
-    policy.menstrual_leave_enabled === 1;
+    policy.menstrual_leave_enabled === 1 ||
+    customTypes.some((ct) => ct.credit_mode === 'monthly');
   if (!hasMonthly) {
     return c.json(
       { error: 'No leave type is currently configured for monthly crediting' },
@@ -507,19 +924,25 @@ adminLeaveRoutes.post('/requests/:id/approve', async (c) => {
     return c.json({ error: `Leave request is already ${reqRow.status}` }, 400);
   }
 
-  const policy = await getLeavePolicy(c.env.DB, tenantId);
+  const [policy, customTypes] = await Promise.all([
+    getLeavePolicy(c.env.DB, tenantId),
+    listCustomLeaveTypes(c.env.DB, tenantId, false),
+  ]);
   const summary = await getEmployeeLeaveSummary(
     c.env.DB,
     tenantId,
     reqRow.employee_id,
     reqRow.year,
-    policy
+    policy,
+    customTypes
   );
-  const typeSummary = summary[reqRow.leave_type as LeaveType];
-  if (typeSummary.remaining < reqRow.days_count) {
+  const typeSummary = getSummaryForLeaveType(summary, reqRow.leave_type);
+  const typeShort = getLeaveTypeShortLabel(reqRow.leave_type, policy, customTypes);
+  const typeFull = getLeaveTypeFullLabel(reqRow.leave_type, policy, customTypes);
+  if (!typeSummary || typeSummary.remaining < reqRow.days_count) {
     return c.json(
       {
-        error: `Insufficient ${reqRow.leave_type.toUpperCase()} balance (remaining: ${typeSummary.remaining}, requested: ${reqRow.days_count})`,
+        error: `Insufficient ${typeShort} balance (remaining: ${typeSummary?.remaining ?? 0}, requested: ${reqRow.days_count})`,
       },
       400
     );
@@ -544,7 +967,7 @@ adminLeaveRoutes.post('/requests/:id/approve', async (c) => {
     action: 'leave_approved',
     oldValue: { status: reqRow.status },
     newValue: { status: 'approved', review_comment: comment, days_count: reqRow.days_count },
-    reason: comment || `Approved ${reqRow.leave_type.toUpperCase()} leave (${reqRow.from_date} to ${reqRow.to_date})`,
+    reason: comment || `Approved ${typeFull} (${reqRow.from_date} to ${reqRow.to_date})`,
   });
 
   const updated = await c.env.DB.prepare(

@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   CalendarCheck2,
-  CalendarDays,
   Check,
   Edit3,
   FileSpreadsheet,
   FileText,
   Plus,
+  Settings,
   Sparkles,
   Trash2,
   Users,
@@ -21,10 +21,13 @@ import {
   formatLeaveDays,
   formatMonthLabel,
   getCommonMandatoryHolidayPresets,
+  getLeaveTypeColor,
+  getLeaveTypeFullLabel,
+  getLeaveTypeShortLabel,
   getLocalDayOfWeek,
   getLocalParts,
-  LEAVE_TYPE_LABELS,
-  LEAVE_TYPE_SHORT,
+  type CustomLeaveType,
+  type CustomLeaveTypeColor,
   type EmployeeGender,
   type EmployeeLeaveBalanceSummary,
   type LeaveCreditMode,
@@ -41,14 +44,26 @@ import {
   exportLeaveRequestsPdf,
 } from '@/lib/leave-export';
 import { CompactSearchInput, matchesSearchQuery } from '@/components/CompactSearchInput';
+import { LEAVE_COLOR_STYLES } from '@/components/employee/EmployeeLeaveTab';
 
 const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const CUSTOM_COLOR_OPTIONS: CustomLeaveTypeColor[] = [
+  'purple',
+  'indigo',
+  'teal',
+  'cyan',
+  'blue',
+  'amber',
+  'emerald',
+  'rose',
+];
 
 interface LeaveOverviewResponse {
   year: number;
   current_year: number;
   current_ym: string;
   policy: LeavePolicy;
+  custom_types?: CustomLeaveType[];
   holidays: MandatoryHoliday[];
   balances: EmployeeLeaveBalanceSummary[];
   requests: LeaveRequest[];
@@ -90,18 +105,29 @@ export function LeavesTab({
   const [submittingReview, setSubmittingReview] = useState(false);
 
   // Policy form
+  const [editingBuiltinLabel, setEditingBuiltinLabel] = useState<
+    null | 'el' | 'cl' | 'ml' | 'menstrual'
+  >(null);
   const [policyForm, setPolicyForm] = useState<{
     el_credit_mode: LeaveCreditMode;
     el_annual_quota: string;
     el_monthly_credit: string;
+    el_label: string;
+    el_short: string;
     cl_credit_mode: LeaveCreditMode;
     cl_annual_quota: string;
     cl_monthly_credit: string;
+    cl_label: string;
+    cl_short: string;
     ml_credit_mode: LeaveCreditMode;
     ml_annual_quota: string;
     ml_monthly_credit: string;
+    ml_label: string;
+    ml_short: string;
     menstrual_leave_enabled: boolean;
     menstrual_monthly_credit: string;
+    menstrual_label: string;
+    menstrual_short: string;
     mandatory_leave_limit: string;
     apply_to_existing: boolean;
     credit_current_month: boolean;
@@ -109,19 +135,53 @@ export function LeavesTab({
     el_credit_mode: DEFAULT_LEAVE_POLICY.el_credit_mode,
     el_annual_quota: String(DEFAULT_LEAVE_POLICY.el_annual_quota),
     el_monthly_credit: String(DEFAULT_LEAVE_POLICY.el_monthly_credit),
+    el_label: DEFAULT_LEAVE_POLICY.el_label || 'Earned Leave',
+    el_short: DEFAULT_LEAVE_POLICY.el_short || 'EL',
     cl_credit_mode: DEFAULT_LEAVE_POLICY.cl_credit_mode,
     cl_annual_quota: String(DEFAULT_LEAVE_POLICY.cl_annual_quota),
     cl_monthly_credit: String(DEFAULT_LEAVE_POLICY.cl_monthly_credit),
+    cl_label: DEFAULT_LEAVE_POLICY.cl_label || 'Casual Leave',
+    cl_short: DEFAULT_LEAVE_POLICY.cl_short || 'CL',
     ml_credit_mode: DEFAULT_LEAVE_POLICY.ml_credit_mode,
     ml_annual_quota: String(DEFAULT_LEAVE_POLICY.ml_annual_quota),
     ml_monthly_credit: String(DEFAULT_LEAVE_POLICY.ml_monthly_credit),
+    ml_label: DEFAULT_LEAVE_POLICY.ml_label || 'Medical Leave',
+    ml_short: DEFAULT_LEAVE_POLICY.ml_short || 'ML',
     menstrual_leave_enabled: DEFAULT_LEAVE_POLICY.menstrual_leave_enabled === 1,
     menstrual_monthly_credit: String(DEFAULT_LEAVE_POLICY.menstrual_monthly_credit),
+    menstrual_label: DEFAULT_LEAVE_POLICY.menstrual_label || 'Menstrual Leave (Women)',
+    menstrual_short: DEFAULT_LEAVE_POLICY.menstrual_short || 'MENS',
     mandatory_leave_limit: String(DEFAULT_LEAVE_POLICY.mandatory_leave_limit),
     apply_to_existing: true,
     credit_current_month: false,
   });
   const [savingPolicy, setSavingPolicy] = useState(false);
+
+  // Custom leave types create/edit modal
+  const [customTypeModal, setCustomTypeModal] = useState<{
+    mode: 'create' | 'edit';
+    existing?: CustomLeaveType;
+  } | null>(null);
+  const [customTypeForm, setCustomTypeForm] = useState<{
+    name: string;
+    short_name: string;
+    color: CustomLeaveTypeColor;
+    credit_mode: LeaveCreditMode;
+    annual_quota: string;
+    monthly_credit: string;
+    apply_to_existing: boolean;
+    credit_current_month: boolean;
+  }>({
+    name: '',
+    short_name: '',
+    color: 'purple',
+    credit_mode: 'annual',
+    annual_quota: '5',
+    monthly_credit: '0.5',
+    apply_to_existing: true,
+    credit_current_month: false,
+  });
+  const [savingCustomType, setSavingCustomType] = useState(false);
 
   // Mandatory holiday add form
   const [holidayDate, setHolidayDate] = useState(`${defaultYear}-01-26`);
@@ -130,7 +190,18 @@ export function LeavesTab({
 
   // Per-employee balance modal
   const [editingBalance, setEditingBalance] = useState<EmployeeLeaveBalanceSummary | null>(null);
-  const [balanceForm, setBalanceForm] = useState({
+  const [balanceForm, setBalanceForm] = useState<{
+    el_allocated: string;
+    cl_allocated: string;
+    ml_allocated: string;
+    menstrual_allocated: string;
+    el_monthly_rate: string;
+    cl_monthly_rate: string;
+    ml_monthly_rate: string;
+    menstrual_monthly_rate: string;
+    gender: '' | EmployeeGender;
+    custom: Record<string, { allocated: string; monthly_rate: string }>;
+  }>({
     el_allocated: '0',
     cl_allocated: '0',
     ml_allocated: '0',
@@ -139,7 +210,8 @@ export function LeavesTab({
     cl_monthly_rate: '',
     ml_monthly_rate: '',
     menstrual_monthly_rate: '',
-    gender: '' as '' | EmployeeGender,
+    gender: '',
+    custom: {},
   });
   const [savingBalance, setSavingBalance] = useState(false);
   const [creditingMonthly, setCreditingMonthly] = useState(false);
@@ -156,14 +228,22 @@ export function LeavesTab({
         el_credit_mode: res.policy.el_credit_mode,
         el_annual_quota: String(res.policy.el_annual_quota),
         el_monthly_credit: String(res.policy.el_monthly_credit),
+        el_label: res.policy.el_label || 'Earned Leave',
+        el_short: res.policy.el_short || 'EL',
         cl_credit_mode: res.policy.cl_credit_mode,
         cl_annual_quota: String(res.policy.cl_annual_quota),
         cl_monthly_credit: String(res.policy.cl_monthly_credit),
+        cl_label: res.policy.cl_label || 'Casual Leave',
+        cl_short: res.policy.cl_short || 'CL',
         ml_credit_mode: res.policy.ml_credit_mode,
         ml_annual_quota: String(res.policy.ml_annual_quota),
         ml_monthly_credit: String(res.policy.ml_monthly_credit),
+        ml_label: res.policy.ml_label || 'Medical Leave',
+        ml_short: res.policy.ml_short || 'ML',
         menstrual_leave_enabled: res.policy.menstrual_leave_enabled === 1,
         menstrual_monthly_credit: String(res.policy.menstrual_monthly_credit ?? 1),
+        menstrual_label: res.policy.menstrual_label || 'Menstrual Leave (Women)',
+        menstrual_short: res.policy.menstrual_short || 'MENS',
         mandatory_leave_limit: String(res.policy.mandatory_leave_limit),
         apply_to_existing: true,
         credit_current_month: false,
@@ -198,14 +278,22 @@ export function LeavesTab({
           el_credit_mode: policyForm.el_credit_mode,
           el_annual_quota: Number(policyForm.el_annual_quota) || 0,
           el_monthly_credit: Number(policyForm.el_monthly_credit) || 0,
+          el_label: policyForm.el_label.trim() || 'Earned Leave',
+          el_short: policyForm.el_short.trim() || 'EL',
           cl_credit_mode: policyForm.cl_credit_mode,
           cl_annual_quota: Number(policyForm.cl_annual_quota) || 0,
           cl_monthly_credit: Number(policyForm.cl_monthly_credit) || 0,
+          cl_label: policyForm.cl_label.trim() || 'Casual Leave',
+          cl_short: policyForm.cl_short.trim() || 'CL',
           ml_credit_mode: policyForm.ml_credit_mode,
           ml_annual_quota: Number(policyForm.ml_annual_quota) || 0,
           ml_monthly_credit: Number(policyForm.ml_monthly_credit) || 0,
+          ml_label: policyForm.ml_label.trim() || 'Medical Leave',
+          ml_short: policyForm.ml_short.trim() || 'ML',
           menstrual_leave_enabled: policyForm.menstrual_leave_enabled ? 1 : 0,
           menstrual_monthly_credit: Number(policyForm.menstrual_monthly_credit) || 0,
+          menstrual_label: policyForm.menstrual_label.trim() || 'Menstrual Leave (Women)',
+          menstrual_short: policyForm.menstrual_short.trim() || 'MENS',
           mandatory_leave_limit: Math.min(
             10,
             Math.max(1, Number(policyForm.mandatory_leave_limit) || 10)
@@ -220,12 +308,100 @@ export function LeavesTab({
               res.monthly_credit.currentYm
             )}.`
           : '';
+      setEditingBuiltinLabel(null);
       setNotice(`Leave policy saved.${creditNote}`);
       await loadOverview();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to save leave policy');
     } finally {
       setSavingPolicy(false);
+    }
+  };
+
+  const openCreateCustomType = () => {
+    setCustomTypeModal({ mode: 'create' });
+    setCustomTypeForm({
+      name: '',
+      short_name: '',
+      color: 'purple',
+      credit_mode: 'annual',
+      annual_quota: '5',
+      monthly_credit: '0.5',
+      apply_to_existing: true,
+      credit_current_month: false,
+    });
+  };
+
+  const openEditCustomType = (ct: CustomLeaveType) => {
+    setCustomTypeModal({ mode: 'edit', existing: ct });
+    setCustomTypeForm({
+      name: ct.name,
+      short_name: ct.short_name,
+      color: ct.color,
+      credit_mode: ct.credit_mode,
+      annual_quota: String(ct.annual_quota),
+      monthly_credit: String(ct.monthly_credit),
+      apply_to_existing: true,
+      credit_current_month: false,
+    });
+  };
+
+  const handleSaveCustomType = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customTypeModal) return;
+    setError(null);
+    setNotice(null);
+    setSavingCustomType(true);
+    try {
+      const payload = {
+        name: customTypeForm.name.trim(),
+        short_name: customTypeForm.short_name.trim().toUpperCase(),
+        color: customTypeForm.color,
+        credit_mode: customTypeForm.credit_mode,
+        annual_quota: Number(customTypeForm.annual_quota) || 0,
+        monthly_credit: Number(customTypeForm.monthly_credit) || 0,
+        apply_to_existing: customTypeForm.apply_to_existing,
+        credit_current_month: customTypeForm.credit_current_month,
+      };
+      if (customTypeModal.mode === 'create') {
+        await apiRequest('/api/admin/leaves/types', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setNotice(`Created leave type "${payload.name} (${payload.short_name})".`);
+      } else if (customTypeModal.existing) {
+        await apiRequest(`/api/admin/leaves/types/${customTypeModal.existing.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ ...payload, is_active: 1 }),
+        });
+        setNotice(`Updated leave type "${payload.name} (${payload.short_name})".`);
+      }
+      setCustomTypeModal(null);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to save custom leave type');
+    } finally {
+      setSavingCustomType(false);
+    }
+  };
+
+  const handleDeleteCustomType = async (ct: CustomLeaveType) => {
+    if (!window.confirm(`Remove leave type "${ct.name} (${ct.short_name})"?`)) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ archived?: boolean }>(
+        `/api/admin/leaves/types/${ct.id}`,
+        { method: 'DELETE' }
+      );
+      setNotice(
+        res.archived
+          ? `Archived "${ct.name}" (past requests preserved).`
+          : `Removed "${ct.name}".`
+      );
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to remove leave type');
     }
   };
 
@@ -262,6 +438,15 @@ export function LeavesTab({
 
   const openEditBalance = (b: EmployeeLeaveBalanceSummary) => {
     setEditingBalance(b);
+    const customMap: Record<string, { allocated: string; monthly_rate: string }> = {};
+    for (const ct of activeCustomTypes) {
+      const cb = b.custom?.[ct.code];
+      customMap[ct.code] = {
+        allocated: String(cb?.allocated ?? 0),
+        monthly_rate:
+          cb?.monthly_rate !== null && cb?.monthly_rate !== undefined ? String(cb.monthly_rate) : '',
+      };
+    }
     setBalanceForm({
       el_allocated: String(b.el.allocated),
       cl_allocated: String(b.cl.allocated),
@@ -275,6 +460,7 @@ export function LeavesTab({
           ? String(b.menstrual.monthly_rate)
           : '',
       gender: b.gender || '',
+      custom: customMap,
     });
   };
 
@@ -307,6 +493,16 @@ export function LeavesTab({
     setNotice(null);
     setSavingBalance(true);
     try {
+      const custom_balances: Record<
+        string,
+        { allocated: number; monthly_rate: number | null }
+      > = {};
+      for (const [code, val] of Object.entries(balanceForm.custom)) {
+        custom_balances[code] = {
+          allocated: Number(val.allocated) || 0,
+          monthly_rate: val.monthly_rate.trim() === '' ? null : Number(val.monthly_rate),
+        };
+      }
       await apiRequest(`/api/admin/leaves/balances/${editingBalance.employee_id}`, {
         method: 'PUT',
         body: JSON.stringify({
@@ -332,6 +528,7 @@ export function LeavesTab({
               ? null
               : Number(balanceForm.menstrual_monthly_rate),
           gender: balanceForm.gender || null,
+          custom_balances,
         }),
       });
       setNotice(`Updated leave quota for ${editingBalance.name || editingBalance.emp_code}`);
@@ -413,12 +610,15 @@ export function LeavesTab({
   );
 
   const policy = overview?.policy;
+  const customTypes = overview?.custom_types ?? [];
+  const activeCustomTypes = customTypes.filter((ct) => ct.is_active === 1);
   const hasMonthlyMode = Boolean(
     policy &&
       (policy.el_credit_mode === 'monthly' ||
         policy.cl_credit_mode === 'monthly' ||
         policy.ml_credit_mode === 'monthly' ||
-        policy.menstrual_leave_enabled === 1)
+        policy.menstrual_leave_enabled === 1 ||
+        activeCustomTypes.some((ct) => ct.credit_mode === 'monthly'))
   );
   const currentYm = overview?.current_ym ?? `${defaultYear}-01`;
   const uncreditedCount = (overview?.balances ?? []).filter(
@@ -456,19 +656,21 @@ export function LeavesTab({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white p-4 shadow-sm">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white p-3 shadow-sm sm:gap-3 sm:p-4">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => setSubTab('requests')}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+            title="Leave Requests"
+            className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold transition sm:px-3.5 ${
               subTab === 'requests'
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
             <CalendarCheck2 className="h-3.5 w-3.5" />
-            Leave Requests
+            <span className="sm:hidden">Requests</span>
+            <span className="hidden sm:inline">Leave Requests</span>
             {pendingCount > 0 && (
               <span
                 className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
@@ -484,36 +686,43 @@ export function LeavesTab({
           <button
             type="button"
             onClick={() => setSubTab('balances')}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+            title="Employee Quotas & Credit"
+            className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold transition sm:px-3.5 ${
               subTab === 'balances'
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
             <Users className="h-3.5 w-3.5" />
-            Employee Quotas &amp; Credit
+            <span className="sm:hidden">Quotas</span>
+            <span className="hidden sm:inline">Employee Quotas &amp; Credit</span>
           </button>
           <button
             type="button"
             onClick={() => setSubTab('policy')}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+            title={`Policy & Mandatory Holidays (${holidays.length}/${policy?.mandatory_leave_limit ?? 10})`}
+            aria-label="Policy and Mandatory Holidays"
+            className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold transition sm:px-3.5 ${
               subTab === 'policy'
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
-            <CalendarDays className="h-3.5 w-3.5" />
-            Policy &amp; Mandatory Holidays ({holidays.length}/
-            {policy?.mandatory_leave_limit ?? 10})
+            <Settings className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+            <span className="hidden sm:inline">
+              Policy &amp; Mandatory Holidays ({holidays.length}/
+              {policy?.mandatory_leave_limit ?? 10})
+            </span>
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
-          <label className="text-xs font-medium text-slate-500">Year:</label>
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <label className="hidden text-xs font-medium text-slate-500 sm:inline">Year:</label>
           <select
             value={year}
             onChange={(e) => setYear(Number(e.target.value))}
-            className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-800"
+            aria-label="Select Year"
+            className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-800 sm:px-3"
           >
             {[defaultYear - 1, defaultYear, defaultYear + 1].map((y) => (
               <option key={y} value={y}>
@@ -530,12 +739,12 @@ export function LeavesTab({
         </div>
       ) : subTab === 'requests' ? (
         <section className="space-y-4 rounded-2xl bg-white p-4 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="space-y-2 sm:flex sm:flex-wrap sm:items-center sm:justify-between sm:gap-2 sm:space-y-0">
+            <div className="flex w-full items-center gap-1.5 sm:w-auto sm:gap-2">
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium"
+                className="shrink-0 rounded-xl border border-slate-200 px-2 py-2 text-xs font-medium sm:px-3"
               >
                 <option value="all">All Statuses</option>
                 <option value="pending">Pending ({pendingCount})</option>
@@ -548,13 +757,8 @@ export function LeavesTab({
                 onChange={setSearchQuery}
                 placeholder="Employee or comment..."
                 ariaLabel="Search leave requests"
-                className="w-44 sm:w-56"
+                className="min-w-0 flex-1 sm:w-56 sm:flex-none"
               />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-500">
-                Showing {filteredRequests.length} request(s) for {year}
-              </span>
               <button
                 type="button"
                 disabled={exporting !== null}
@@ -563,6 +767,8 @@ export function LeavesTab({
                     exportLeaveRequestsExcel({
                       year,
                       requests: filteredRequests,
+                      policy,
+                      customTypes,
                       timezone,
                       tenantName,
                     })
@@ -570,12 +776,9 @@ export function LeavesTab({
                 }
                 title="Export Leave Requests to Excel"
                 aria-label="Export Leave Requests to Excel"
-                className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 sm:hidden"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">
-                  {exporting === 'excel' ? '...' : 'Excel'}
-                </span>
               </button>
               <button
                 type="button"
@@ -586,6 +789,8 @@ export function LeavesTab({
                       year,
                       statusFilter,
                       requests: filteredRequests,
+                      policy,
+                      customTypes,
                       timezone,
                       brand: exportBrand,
                     })
@@ -593,12 +798,59 @@ export function LeavesTab({
                 }
                 title="Export Leave Requests to PDF"
                 aria-label="Export Leave Requests to PDF"
-                className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 sm:hidden"
               >
                 <FileText className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">
-                  {exporting === 'pdf' ? '...' : 'PDF'}
-                </span>
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500 sm:text-xs">
+                Showing {filteredRequests.length} request(s) for {year}
+              </span>
+              <button
+                type="button"
+                disabled={exporting !== null}
+                onClick={() =>
+                  void runExport('excel', () =>
+                    exportLeaveRequestsExcel({
+                      year,
+                      requests: filteredRequests,
+                      policy,
+                      customTypes,
+                      timezone,
+                      tenantName,
+                    })
+                  )
+                }
+                title="Export Leave Requests to Excel"
+                aria-label="Export Leave Requests to Excel"
+                className="hidden items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 sm:inline-flex"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <span>{exporting === 'excel' ? '...' : 'Excel'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={exporting !== null}
+                onClick={() =>
+                  void runExport('pdf', () =>
+                    exportLeaveRequestsPdf({
+                      year,
+                      statusFilter,
+                      requests: filteredRequests,
+                      policy,
+                      customTypes,
+                      timezone,
+                      brand: exportBrand,
+                    })
+                  )
+                }
+                title="Export Leave Requests to PDF"
+                aria-label="Export Leave Requests to PDF"
+                className="hidden items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 sm:inline-flex"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>{exporting === 'pdf' ? '...' : 'PDF'}</span>
               </button>
             </div>
           </div>
@@ -618,8 +870,12 @@ export function LeavesTab({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-slate-900">{r.employee_name}</span>
                       <span className="font-mono text-xs text-slate-500">({r.emp_code})</span>
-                      <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
-                        {LEAVE_TYPE_SHORT[r.leave_type]}
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                          LEAVE_COLOR_STYLES[getLeaveTypeColor(r.leave_type, customTypes)].badge
+                        }`}
+                      >
+                        {getLeaveTypeShortLabel(r.leave_type, policy, customTypes)}
                       </span>
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
@@ -714,96 +970,65 @@ export function LeavesTab({
         </section>
       ) : subTab === 'balances' ? (
         <section className="space-y-4 rounded-2xl bg-white p-4 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <CompactSearchInput
-                value={searchQuery}
-                onChange={setSearchQuery}
-                placeholder="Search employee..."
-                ariaLabel="Search employees in leave quotas"
-                className="w-44 sm:w-56"
-              />
-              {policy && (
-                <span className="text-xs text-slate-500">
-                  Policy:{' '}
-                  <strong>
-                    EL{' '}
-                    {policy.el_credit_mode === 'monthly'
-                      ? `+${policy.el_monthly_credit}/mo`
-                      : `${policy.el_annual_quota}/yr`}
-                  </strong>{' '}
-                  &middot;{' '}
-                  <strong>
-                    CL{' '}
-                    {policy.cl_credit_mode === 'monthly'
-                      ? `+${policy.cl_monthly_credit}/mo`
-                      : `${policy.cl_annual_quota}/yr`}
-                  </strong>{' '}
-                  &middot;{' '}
-                  <strong>
-                    ML{' '}
-                    {policy.ml_credit_mode === 'monthly'
-                      ? `+${policy.ml_monthly_credit}/mo`
-                      : `${policy.ml_annual_quota}/yr`}
-                  </strong>
-                  {policy.menstrual_leave_enabled === 1 && (
-                    <>
-                      {' '}
-                      &middot;{' '}
-                      <strong className="text-rose-700">
-                        Menstrual (Women) +{policy.menstrual_monthly_credit}/mo
-                      </strong>
-                    </>
-                  )}
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={exporting !== null}
-                onClick={() =>
-                  void runExport('excel', () =>
-                    exportLeaveBalancesExcel({
-                      year,
-                      balances,
-                      menstrualEnabled: policy?.menstrual_leave_enabled === 1,
-                      tenantName,
-                    })
-                  )
-                }
-                title="Export Leave Quotas to Excel"
-                aria-label="Export Leave Quotas to Excel"
-                className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">
-                  {exporting === 'excel' ? '...' : 'Excel'}
-                </span>
-              </button>
-              <button
-                type="button"
-                disabled={exporting !== null}
-                onClick={() =>
-                  void runExport('pdf', () =>
-                    exportLeaveBalancesPdf({
-                      year,
-                      balances,
-                      menstrualEnabled: policy?.menstrual_leave_enabled === 1,
-                      brand: exportBrand,
-                    })
-                  )
-                }
-                title="Export Leave Quotas to PDF"
-                aria-label="Export Leave Quotas to PDF"
-                className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-              >
-                <FileText className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">
-                  {exporting === 'pdf' ? '...' : 'PDF'}
-                </span>
-              </button>
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex w-full items-center gap-1.5 sm:w-auto sm:gap-2">
+                <CompactSearchInput
+                  value={searchQuery}
+                  onChange={setSearchQuery}
+                  placeholder="Search employee..."
+                  ariaLabel="Search employees in leave quotas"
+                  className="min-w-0 flex-1 sm:w-56 sm:flex-none"
+                />
+                <button
+                  type="button"
+                  disabled={exporting !== null}
+                  onClick={() =>
+                    void runExport('excel', () =>
+                      exportLeaveBalancesExcel({
+                        year,
+                        balances,
+                        policy,
+                        customTypes,
+                        menstrualEnabled: policy?.menstrual_leave_enabled === 1,
+                        tenantName,
+                      })
+                    )
+                  }
+                  title="Export Leave Quotas to Excel"
+                  aria-label="Export Leave Quotas to Excel"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 sm:py-1.5"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">
+                    {exporting === 'excel' ? '...' : 'Excel'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting !== null}
+                  onClick={() =>
+                    void runExport('pdf', () =>
+                      exportLeaveBalancesPdf({
+                        year,
+                        balances,
+                        policy,
+                        customTypes,
+                        menstrualEnabled: policy?.menstrual_leave_enabled === 1,
+                        brand: exportBrand,
+                      })
+                    )
+                  }
+                  title="Export Leave Quotas to PDF"
+                  aria-label="Export Leave Quotas to PDF"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 sm:py-1.5"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">
+                    {exporting === 'pdf' ? '...' : 'PDF'}
+                  </span>
+                </button>
+              </div>
               {hasMonthlyMode && (
                 <button
                   type="button"
@@ -820,6 +1045,53 @@ export function LeavesTab({
                 </button>
               )}
             </div>
+
+            {policy && (
+              <p className="text-[11px] text-slate-500 sm:text-xs">
+                Policy:{' '}
+                <strong>
+                  {getLeaveTypeShortLabel('el', policy)}{' '}
+                  {policy.el_credit_mode === 'monthly'
+                    ? `+${policy.el_monthly_credit}/mo`
+                    : `${policy.el_annual_quota}/yr`}
+                </strong>{' '}
+                &middot;{' '}
+                <strong>
+                  {getLeaveTypeShortLabel('cl', policy)}{' '}
+                  {policy.cl_credit_mode === 'monthly'
+                    ? `+${policy.cl_monthly_credit}/mo`
+                    : `${policy.cl_annual_quota}/yr`}
+                </strong>{' '}
+                &middot;{' '}
+                <strong>
+                  {getLeaveTypeShortLabel('ml', policy)}{' '}
+                  {policy.ml_credit_mode === 'monthly'
+                    ? `+${policy.ml_monthly_credit}/mo`
+                    : `${policy.ml_annual_quota}/yr`}
+                </strong>
+                {policy.menstrual_leave_enabled === 1 && (
+                  <>
+                    {' '}
+                    &middot;{' '}
+                    <strong className="text-rose-700">
+                      {getLeaveTypeShortLabel('menstrual', policy)} +{policy.menstrual_monthly_credit}/mo
+                    </strong>
+                  </>
+                )}
+                {activeCustomTypes.map((ct) => (
+                  <span key={ct.id}>
+                    {' '}
+                    &middot;{' '}
+                    <strong>
+                      {ct.short_name}{' '}
+                      {ct.credit_mode === 'monthly'
+                        ? `+${ct.monthly_credit}/mo`
+                        : `${ct.annual_quota}/yr`}
+                    </strong>
+                  </span>
+                ))}
+              </p>
+            )}
           </div>
 
           <div className="overflow-x-auto">
@@ -827,12 +1099,19 @@ export function LeavesTab({
               <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
                 <tr>
                   <th className="px-3 py-2.5">Employee</th>
-                  <th className="px-3 py-2.5">Earned Leave (EL)</th>
-                  <th className="px-3 py-2.5">Casual Leave (CL)</th>
-                  <th className="px-3 py-2.5">Medical Leave (ML)</th>
+                  <th className="px-3 py-2.5">{getLeaveTypeFullLabel('el', policy)}</th>
+                  <th className="px-3 py-2.5">{getLeaveTypeFullLabel('cl', policy)}</th>
+                  <th className="px-3 py-2.5">{getLeaveTypeFullLabel('ml', policy)}</th>
                   {policy?.menstrual_leave_enabled === 1 && (
-                    <th className="px-3 py-2.5 text-rose-700">Menstrual (Women)</th>
+                    <th className="px-3 py-2.5 text-rose-700">
+                      {getLeaveTypeFullLabel('menstrual', policy)}
+                    </th>
                   )}
+                  {activeCustomTypes.map((ct) => (
+                    <th key={ct.id} className="px-3 py-2.5">
+                      {ct.name} ({ct.short_name})
+                    </th>
+                  ))}
                   <th className="px-3 py-2.5">Last Monthly Credit</th>
                   <th className="px-3 py-2.5 text-right">Action</th>
                 </tr>
@@ -911,6 +1190,28 @@ export function LeavesTab({
                         )}
                       </td>
                     )}
+                    {activeCustomTypes.map((ct) => {
+                      const cb = b.custom?.[ct.code];
+                      return (
+                        <td key={ct.id} className="px-3 py-2.5">
+                          <div className="font-semibold text-slate-900">
+                            {formatLeaveDays(cb?.remaining ?? 0)}{' '}
+                            <span className="font-normal text-slate-400">
+                              / {formatLeaveDays(cb?.allocated ?? 0)}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Used: {formatLeaveDays(cb?.used ?? 0)}
+                            {(cb?.pending ?? 0) > 0
+                              ? ` · Pending: ${formatLeaveDays(cb!.pending)}`
+                              : ''}
+                            {cb?.monthly_rate !== null && cb?.monthly_rate !== undefined
+                              ? ` · +${cb.monthly_rate}/mo`
+                              : ''}
+                          </div>
+                        </td>
+                      );
+                    })}
                     <td className="px-3 py-2.5 text-slate-600">
                       {b.last_credited_ym ? formatMonthLabel(b.last_credited_ym) : '—'}
                     </td>
@@ -928,7 +1229,9 @@ export function LeavesTab({
                 {balances.length === 0 && (
                   <tr>
                     <td
-                      colSpan={policy?.menstrual_leave_enabled === 1 ? 7 : 6}
+                      colSpan={
+                        (policy?.menstrual_leave_enabled === 1 ? 7 : 6) + activeCustomTypes.length
+                      }
                       className="px-4 py-8 text-center text-slate-500"
                     >
                       No active employees match the search.
@@ -941,227 +1244,396 @@ export function LeavesTab({
         </section>
       ) : (
         <div className="grid gap-5 lg:grid-cols-2">
-          <form onSubmit={handleSavePolicy} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Leave Quotas &amp; Credit Schedule
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Choose annual allocation (credited once a year) or automatic monthly credit (e.g.
-                  1.5 EL per month on the 1st).
-                </p>
-              </div>
-              {policy && (
-                <button
-                  type="button"
-                  disabled={exporting !== null}
-                  onClick={() =>
-                    void runExport('pdf', () =>
-                      exportLeavePolicyAndHolidaysPdf({
-                        year,
-                        policy,
-                        holidays,
-                        weeklyOffDays: overview?.weekly_off_days ?? [],
-                        brand: exportBrand,
-                        includeQuotaPolicy: true,
-                      })
-                    )
-                  }
-                  title="Export Leave Policy & Mandatory Holidays PDF to print/publish"
-                  aria-label="Export Leave Policy & Mandatory Holidays PDF"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                >
-                  <FileText className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">
-                    {exporting === 'pdf' ? '...' : 'Export PDF'}
-                  </span>
-                </button>
-              )}
-            </div>
-
-            {(['el', 'cl', 'ml'] as const).map((lt) => {
-              const modeKey = `${lt}_credit_mode` as
-                | 'el_credit_mode'
-                | 'cl_credit_mode'
-                | 'ml_credit_mode';
-              const annualKey = `${lt}_annual_quota` as
-                | 'el_annual_quota'
-                | 'cl_annual_quota'
-                | 'ml_annual_quota';
-              const monthlyKey = `${lt}_monthly_credit` as
-                | 'el_monthly_credit'
-                | 'cl_monthly_credit'
-                | 'ml_monthly_credit';
-              const mode = policyForm[modeKey];
-              const theme =
-                lt === 'el'
-                  ? { box: 'border-blue-200 bg-blue-50/50', title: 'text-blue-900' }
-                  : lt === 'cl'
-                    ? { box: 'border-amber-200 bg-amber-50/50', title: 'text-amber-900' }
-                    : { box: 'border-emerald-200 bg-emerald-50/50', title: 'text-emerald-900' };
-              return (
-                <div
-                  key={lt}
-                  className={`space-y-2 rounded-xl border p-3 ${theme.box}`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className={`text-xs font-bold ${theme.title}`}>
-                      {LEAVE_TYPE_LABELS[lt]}
-                    </span>
-                    <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-semibold">
-                      <button
-                        type="button"
-                        onClick={() => setPolicyForm((f) => ({ ...f, [modeKey]: 'annual' }))}
-                        className={`rounded-md px-2.5 py-1 transition ${
-                          mode === 'annual'
-                            ? 'bg-white text-blue-600 shadow-sm'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        Annual
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPolicyForm((f) => ({ ...f, [modeKey]: 'monthly' }))}
-                        className={`rounded-md px-2.5 py-1 transition ${
-                          mode === 'monthly'
-                            ? 'bg-white text-blue-600 shadow-sm'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        Monthly Auto-Credit
-                      </button>
-                    </div>
-                  </div>
-
-                  {mode === 'annual' ? (
-                    <label className="block text-xs text-slate-600">
-                      Annual Quota (days/year)
-                      <input
-                        type="number"
-                        step="0.5"
-                        min="0"
-                        max="365"
-                        required
-                        value={policyForm[annualKey]}
-                        onChange={(e) =>
-                          setPolicyForm((f) => ({ ...f, [annualKey]: e.target.value }))
-                        }
-                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-900"
-                      />
-                    </label>
-                  ) : (
-                    <label className="block text-xs text-slate-600">
-                      Monthly Credit (days added on 1st of every month)
-                      <input
-                        type="number"
-                        step="0.5"
-                        min="0"
-                        max="31"
-                        required
-                        value={policyForm[monthlyKey]}
-                        onChange={(e) =>
-                          setPolicyForm((f) => ({ ...f, [monthlyKey]: e.target.value }))
-                        }
-                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-900"
-                      />
-                    </label>
-                  )}
+          <div className="space-y-5">
+            <form onSubmit={handleSavePolicy} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Leave Quotas &amp; Credit Schedule
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Configure annual/monthly quotas or click the edit icon to rename any leave tile
+                    (e.g. Just Leaves, Sick Leave).
+                  </p>
                 </div>
-              );
-            })}
-
-            <div className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/50 p-3">
-              <label className="flex items-center justify-between gap-2 text-xs font-bold text-rose-900">
-                <span>Menstrual Leave (Extra Monthly Leave for Women)</span>
-                <input
-                  type="checkbox"
-                  checked={policyForm.menstrual_leave_enabled}
-                  onChange={(e) =>
-                    setPolicyForm((f) => ({
-                      ...f,
-                      menstrual_leave_enabled: e.target.checked,
-                    }))
-                  }
-                />
-              </label>
-              <p className="text-[11px] text-rose-800/80">
-                When enabled, employees marked as Female automatically receive extra Menstrual Leave
-                each month on the 1st.
-              </p>
-              {policyForm.menstrual_leave_enabled && (
-                <label className="block text-xs text-slate-700">
-                  Monthly Credit for Women Employees (days/month)
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    max="31"
-                    required
-                    value={policyForm.menstrual_monthly_credit}
-                    onChange={(e) =>
-                      setPolicyForm((f) => ({ ...f, menstrual_monthly_credit: e.target.value }))
+                {policy && (
+                  <button
+                    type="button"
+                    disabled={exporting !== null}
+                    onClick={() =>
+                      void runExport('pdf', () =>
+                        exportLeavePolicyAndHolidaysPdf({
+                          year,
+                          policy,
+                          customTypes,
+                          holidays,
+                          weeklyOffDays: overview?.weekly_off_days ?? [],
+                          brand: exportBrand,
+                          includeQuotaPolicy: true,
+                        })
+                      )
                     }
-                    className="mt-1 w-full rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-900"
+                    title="Export Leave Policy & Mandatory Holidays PDF to print/publish"
+                    aria-label="Export Leave Policy & Mandatory Holidays PDF"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">
+                      {exporting === 'pdf' ? '...' : 'Export PDF'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {(['el', 'cl', 'ml'] as const).map((lt) => {
+                const modeKey = `${lt}_credit_mode` as
+                  | 'el_credit_mode'
+                  | 'cl_credit_mode'
+                  | 'ml_credit_mode';
+                const annualKey = `${lt}_annual_quota` as
+                  | 'el_annual_quota'
+                  | 'cl_annual_quota'
+                  | 'ml_annual_quota';
+                const monthlyKey = `${lt}_monthly_credit` as
+                  | 'el_monthly_credit'
+                  | 'cl_monthly_credit'
+                  | 'ml_monthly_credit';
+                const labelKey = `${lt}_label` as 'el_label' | 'cl_label' | 'ml_label';
+                const shortKey = `${lt}_short` as 'el_short' | 'cl_short' | 'ml_short';
+                const mode = policyForm[modeKey];
+                const isEditingTitle = editingBuiltinLabel === lt;
+                const theme =
+                  lt === 'el'
+                    ? { box: 'border-blue-200 bg-blue-50/50', title: 'text-blue-900' }
+                    : lt === 'cl'
+                      ? { box: 'border-amber-200 bg-amber-50/50', title: 'text-amber-900' }
+                      : { box: 'border-emerald-200 bg-emerald-50/50', title: 'text-emerald-900' };
+                return (
+                  <div
+                    key={lt}
+                    className={`space-y-2 rounded-xl border p-3 ${theme.box}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className={`text-xs font-bold ${theme.title}`}>
+                          {policyForm[labelKey]} ({policyForm[shortKey]})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingBuiltinLabel((prev) => (prev === lt ? null : lt))
+                          }
+                          title="Rename leave title / short code"
+                          aria-label={`Rename ${policyForm[labelKey]}`}
+                          className="rounded-md p-1 text-slate-500 hover:bg-white/80 hover:text-slate-900"
+                        >
+                          <Edit3 className="h-3 w-3" />
+                        </button>
+                      </div>
+                      <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => setPolicyForm((f) => ({ ...f, [modeKey]: 'annual' }))}
+                          className={`rounded-md px-2.5 py-1 transition ${
+                            mode === 'annual'
+                              ? 'bg-white text-blue-600 shadow-sm'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          Annual
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPolicyForm((f) => ({ ...f, [modeKey]: 'monthly' }))}
+                          className={`rounded-md px-2.5 py-1 transition ${
+                            mode === 'monthly'
+                              ? 'bg-white text-blue-600 shadow-sm'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          Monthly Auto-Credit
+                        </button>
+                      </div>
+                    </div>
+
+                    {isEditingTitle && (
+                      <div className="grid grid-cols-3 gap-2 rounded-lg border border-slate-200 bg-white p-2">
+                        <label className="col-span-2 text-[11px] font-medium text-slate-600">
+                          Display Title
+                          <input
+                            type="text"
+                            maxLength={40}
+                            value={policyForm[labelKey]}
+                            onChange={(e) =>
+                              setPolicyForm((f) => ({ ...f, [labelKey]: e.target.value }))
+                            }
+                            className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-900"
+                          />
+                        </label>
+                        <label className="text-[11px] font-medium text-slate-600">
+                          Short Code
+                          <input
+                            type="text"
+                            maxLength={12}
+                            value={policyForm[shortKey]}
+                            onChange={(e) =>
+                              setPolicyForm((f) => ({ ...f, [shortKey]: e.target.value }))
+                            }
+                            className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold uppercase text-slate-900"
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    {mode === 'annual' ? (
+                      <label className="block text-xs text-slate-600">
+                        Annual Quota (days/year)
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="0"
+                          max="365"
+                          required
+                          value={policyForm[annualKey]}
+                          onChange={(e) =>
+                            setPolicyForm((f) => ({ ...f, [annualKey]: e.target.value }))
+                          }
+                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-900"
+                        />
+                      </label>
+                    ) : (
+                      <label className="block text-xs text-slate-600">
+                        Monthly Credit (days added on 1st of every month)
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="0"
+                          max="31"
+                          required
+                          value={policyForm[monthlyKey]}
+                          onChange={(e) =>
+                            setPolicyForm((f) => ({ ...f, [monthlyKey]: e.target.value }))
+                          }
+                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-900"
+                        />
+                      </label>
+                    )}
+                  </div>
+                );
+              })}
+
+              <div className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/50 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-bold text-rose-900">
+                      {policyForm.menstrual_label} ({policyForm.menstrual_short})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingBuiltinLabel((prev) =>
+                          prev === 'menstrual' ? null : 'menstrual'
+                        )
+                      }
+                      title="Rename Menstrual Leave title / short code"
+                      aria-label="Rename Menstrual Leave"
+                      className="rounded-md p-1 text-rose-600 hover:bg-white/80 hover:text-rose-900"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                    </button>
+                  </div>
+                  <input
+                    type="checkbox"
+                    aria-label="Enable Menstrual Leave"
+                    checked={policyForm.menstrual_leave_enabled}
+                    onChange={(e) =>
+                      setPolicyForm((f) => ({
+                        ...f,
+                        menstrual_leave_enabled: e.target.checked,
+                      }))
+                    }
                   />
-                </label>
-              )}
-            </div>
+                </div>
+                {editingBuiltinLabel === 'menstrual' && (
+                  <div className="grid grid-cols-3 gap-2 rounded-lg border border-rose-200 bg-white p-2">
+                    <label className="col-span-2 text-[11px] font-medium text-slate-600">
+                      Display Title
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={policyForm.menstrual_label}
+                        onChange={(e) =>
+                          setPolicyForm((f) => ({ ...f, menstrual_label: e.target.value }))
+                        }
+                        className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-900"
+                      />
+                    </label>
+                    <label className="text-[11px] font-medium text-slate-600">
+                      Short Code
+                      <input
+                        type="text"
+                        maxLength={12}
+                        value={policyForm.menstrual_short}
+                        onChange={(e) =>
+                          setPolicyForm((f) => ({ ...f, menstrual_short: e.target.value }))
+                        }
+                        className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold uppercase text-slate-900"
+                      />
+                    </label>
+                  </div>
+                )}
+                <p className="text-[11px] text-rose-800/80">
+                  When enabled, employees marked as Female automatically receive extra Monthly Leave
+                  on the 1st.
+                </p>
+                {policyForm.menstrual_leave_enabled && (
+                  <label className="block text-xs text-slate-700">
+                    Monthly Credit for Women Employees (days/month)
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="31"
+                      required
+                      value={policyForm.menstrual_monthly_credit}
+                      onChange={(e) =>
+                        setPolicyForm((f) => ({ ...f, menstrual_monthly_credit: e.target.value }))
+                      }
+                      className="mt-1 w-full rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-900"
+                    />
+                  </label>
+                )}
+              </div>
 
-            <label className="block text-xs font-medium text-slate-700">
-              Mandatory Leave / Public Holidays Limit per Year (max 10)
-              <input
-                type="number"
-                min="1"
-                max="10"
-                required
-                value={policyForm.mandatory_leave_limit}
-                onChange={(e) =>
-                  setPolicyForm((f) => ({ ...f, mandatory_leave_limit: e.target.value }))
-                }
-                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-            </label>
-
-            <div className="space-y-2 rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs text-slate-700">
-              <label className="flex items-center gap-2">
+              <label className="block text-xs font-medium text-slate-700">
+                Mandatory Leave / Public Holidays Limit per Year (max 10)
                 <input
-                  type="checkbox"
-                  checked={policyForm.apply_to_existing}
+                  type="number"
+                  min="1"
+                  max="10"
+                  required
+                  value={policyForm.mandatory_leave_limit}
                   onChange={(e) =>
-                    setPolicyForm((f) => ({ ...f, apply_to_existing: e.target.checked }))
+                    setPolicyForm((f) => ({ ...f, mandatory_leave_limit: e.target.value }))
                   }
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
                 />
-                <span>Update annual quotas for all active employees in {defaultYear}</span>
               </label>
-              {(policyForm.el_credit_mode === 'monthly' ||
-                policyForm.cl_credit_mode === 'monthly' ||
-                policyForm.ml_credit_mode === 'monthly' ||
-                policyForm.menstrual_leave_enabled) && (
+
+              <div className="space-y-2 rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs text-slate-700">
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    checked={policyForm.credit_current_month}
+                    checked={policyForm.apply_to_existing}
                     onChange={(e) =>
-                      setPolicyForm((f) => ({ ...f, credit_current_month: e.target.checked }))
+                      setPolicyForm((f) => ({ ...f, apply_to_existing: e.target.checked }))
                     }
                   />
-                  <span>
-                    Also run monthly credit for {formatMonthLabel(currentYm)} immediately on save
-                  </span>
+                  <span>Update annual quotas for all active employees in {defaultYear}</span>
                 </label>
-              )}
-            </div>
+                {(policyForm.el_credit_mode === 'monthly' ||
+                  policyForm.cl_credit_mode === 'monthly' ||
+                  policyForm.ml_credit_mode === 'monthly' ||
+                  policyForm.menstrual_leave_enabled) && (
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={policyForm.credit_current_month}
+                      onChange={(e) =>
+                        setPolicyForm((f) => ({ ...f, credit_current_month: e.target.checked }))
+                      }
+                    />
+                    <span>
+                      Also run monthly credit for {formatMonthLabel(currentYm)} immediately on save
+                    </span>
+                  </label>
+                )}
+              </div>
 
-            <button
-              type="submit"
-              disabled={savingPolicy}
-              className="w-full rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              {savingPolicy ? 'Saving Policy...' : 'Save Leave Policy'}
-            </button>
-          </form>
+              <button
+                type="submit"
+                disabled={savingPolicy}
+                className="w-full rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {savingPolicy ? 'Saving Policy...' : 'Save Leave Policy'}
+              </button>
+            </form>
+
+            <section className="space-y-3 rounded-2xl bg-white p-5 shadow-sm">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Custom Leave Types</h3>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Create additional leave categories (e.g. Just Leaves, Bereavement, Paternity,
+                    Comp-Off) and allocate days.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={openCreateCustomType}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Type</span>
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {activeCustomTypes.map((ct) => {
+                  const theme = LEAVE_COLOR_STYLES[ct.color] ?? LEAVE_COLOR_STYLES.purple;
+                  return (
+                    <div
+                      key={ct.id}
+                      className={`flex items-center justify-between gap-2 rounded-xl border p-3 ${theme.card}`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${theme.badge}`}
+                          >
+                            {ct.short_name}
+                          </span>
+                          <span className={`truncate text-xs font-bold ${theme.value}`}>
+                            {ct.name}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-slate-600">
+                          {ct.credit_mode === 'monthly'
+                            ? `Monthly Auto-Credit (+${formatLeaveDays(ct.monthly_credit)}/mo)`
+                            : `Annual Quota (${formatLeaveDays(ct.annual_quota)} days/yr)`}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openEditCustomType(ct)}
+                          title="Edit leave type"
+                          aria-label={`Edit ${ct.name}`}
+                          className="rounded-lg bg-white/80 p-1.5 text-slate-600 hover:bg-white hover:text-slate-900"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteCustomType(ct)}
+                          title="Remove leave type"
+                          aria-label={`Delete ${ct.name}`}
+                          className="rounded-lg bg-white/80 p-1.5 text-red-600 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {activeCustomTypes.length === 0 && (
+                  <div className="rounded-xl border border-dashed border-slate-200 px-4 py-5 text-center text-xs text-slate-500">
+                    No custom leave types created yet. Click <strong>Add Type</strong> to add one.
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
 
           <section className="space-y-4 rounded-2xl border border-purple-200 bg-purple-50/30 p-5 shadow-sm">
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1189,6 +1661,7 @@ export function LeavesTab({
                         exportLeavePolicyAndHolidaysPdf({
                           year,
                           policy,
+                          customTypes,
                           holidays,
                           weeklyOffDays: overview?.weekly_off_days ?? [],
                           brand: exportBrand,
@@ -1330,7 +1803,8 @@ export function LeavesTab({
             </h3>
             <p className="text-xs text-slate-600">
               <strong>{reviewModal.request.employee_name}</strong> ({reviewModal.request.emp_code})
-              &middot; {LEAVE_TYPE_LABELS[reviewModal.request.leave_type]} &middot;{' '}
+              &middot;{' '}
+              {getLeaveTypeFullLabel(reviewModal.request.leave_type, policy, customTypes)} &middot;{' '}
               {formatIsoDateToDDMMYYYY(reviewModal.request.from_date)}
               {reviewModal.request.to_date !== reviewModal.request.from_date
                 ? ` → ${formatIsoDateToDDMMYYYY(reviewModal.request.to_date)}`
@@ -1392,7 +1866,7 @@ export function LeavesTab({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <form
             onSubmit={handleSaveBalance}
-            className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-xl"
+            className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"
           >
             <h3 className="text-base font-bold text-slate-900">
               Edit {year} Leave Quota &middot; {editingBalance.name} ({editingBalance.emp_code})
@@ -1421,7 +1895,7 @@ export function LeavesTab({
             </label>
             <div className="grid grid-cols-2 gap-3">
               <label className="text-xs font-medium text-slate-700">
-                EL Allocated ({year})
+                {getLeaveTypeShortLabel('el', policy)} Allocated ({year})
                 <input
                   type="number"
                   step="0.5"
@@ -1436,7 +1910,7 @@ export function LeavesTab({
                 />
               </label>
               <label className="text-xs font-medium text-slate-700">
-                EL Monthly Rate (opt.)
+                {getLeaveTypeShortLabel('el', policy)} Monthly (opt.)
                 <input
                   type="number"
                   step="0.5"
@@ -1451,7 +1925,7 @@ export function LeavesTab({
                 />
               </label>
               <label className="text-xs font-medium text-slate-700">
-                CL Allocated ({year})
+                {getLeaveTypeShortLabel('cl', policy)} Allocated ({year})
                 <input
                   type="number"
                   step="0.5"
@@ -1466,7 +1940,7 @@ export function LeavesTab({
                 />
               </label>
               <label className="text-xs font-medium text-slate-700">
-                CL Monthly Rate (opt.)
+                {getLeaveTypeShortLabel('cl', policy)} Monthly (opt.)
                 <input
                   type="number"
                   step="0.5"
@@ -1481,7 +1955,7 @@ export function LeavesTab({
                 />
               </label>
               <label className="text-xs font-medium text-slate-700">
-                ML Allocated ({year})
+                {getLeaveTypeShortLabel('ml', policy)} Allocated ({year})
                 <input
                   type="number"
                   step="0.5"
@@ -1496,7 +1970,7 @@ export function LeavesTab({
                 />
               </label>
               <label className="text-xs font-medium text-slate-700">
-                ML Monthly Rate (opt.)
+                {getLeaveTypeShortLabel('ml', policy)} Monthly (opt.)
                 <input
                   type="number"
                   step="0.5"
@@ -1513,7 +1987,7 @@ export function LeavesTab({
               {(policy?.menstrual_leave_enabled === 1 || balanceForm.gender === 'female') && (
                 <>
                   <label className="text-xs font-medium text-rose-800">
-                    Menstrual Allocated ({year})
+                    {getLeaveTypeShortLabel('menstrual', policy)} Allocated ({year})
                     <input
                       type="number"
                       step="0.5"
@@ -1527,7 +2001,7 @@ export function LeavesTab({
                     />
                   </label>
                   <label className="text-xs font-medium text-rose-800">
-                    Menstrual Monthly (opt.)
+                    {getLeaveTypeShortLabel('menstrual', policy)} Monthly (opt.)
                     <input
                       type="number"
                       step="0.5"
@@ -1543,6 +2017,54 @@ export function LeavesTab({
                   </label>
                 </>
               )}
+              {activeCustomTypes.map((ct) => {
+                const entry = balanceForm.custom[ct.code] ?? { allocated: '0', monthly_rate: '' };
+                return (
+                  <div key={ct.id} className="col-span-2 grid grid-cols-2 gap-3">
+                    <label className="text-xs font-medium text-slate-700">
+                      {ct.short_name} Allocated ({year})
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0"
+                        max="365"
+                        value={entry.allocated}
+                        onChange={(e) =>
+                          setBalanceForm((f) => ({
+                            ...f,
+                            custom: {
+                              ...f.custom,
+                              [ct.code]: { ...entry, allocated: e.target.value },
+                            },
+                          }))
+                        }
+                        className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                      />
+                    </label>
+                    <label className="text-xs font-medium text-slate-700">
+                      {ct.short_name} Monthly (opt.)
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0"
+                        max="31"
+                        placeholder={`Default (${ct.monthly_credit})`}
+                        value={entry.monthly_rate}
+                        onChange={(e) =>
+                          setBalanceForm((f) => ({
+                            ...f,
+                            custom: {
+                              ...f.custom,
+                              [ct.code]: { ...entry, monthly_rate: e.target.value },
+                            },
+                          }))
+                        }
+                        className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                      />
+                    </label>
+                  </div>
+                );
+              })}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -1558,6 +2080,210 @@ export function LeavesTab({
                 className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
               >
                 {savingBalance ? 'Saving...' : 'Save Quota'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {customTypeModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <form
+            onSubmit={handleSaveCustomType}
+            className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                {customTypeModal.mode === 'create'
+                  ? 'Create Custom Leave Type'
+                  : `Edit ${customTypeModal.existing?.name}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCustomTypeModal(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <label className="col-span-2 text-xs font-medium text-slate-700">
+                Leave Title
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={40}
+                  placeholder="e.g. Just Leaves, Bereavement"
+                  value={customTypeForm.name}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    setCustomTypeForm((f) => ({
+                      ...f,
+                      name: nextName,
+                      short_name:
+                        customTypeModal.mode === 'create' && !f.short_name
+                          ? nextName
+                              .trim()
+                              .split(/\s+/)
+                              .map((w) => w[0] || '')
+                              .join('')
+                              .slice(0, 4)
+                              .toUpperCase()
+                          : f.short_name,
+                    }));
+                  }}
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="text-xs font-medium text-slate-700">
+                Short Code
+                <input
+                  type="text"
+                  required
+                  minLength={1}
+                  maxLength={12}
+                  placeholder="e.g. JL"
+                  value={customTypeForm.short_name}
+                  onChange={(e) =>
+                    setCustomTypeForm((f) => ({
+                      ...f,
+                      short_name: e.target.value.toUpperCase(),
+                    }))
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm uppercase"
+                />
+              </label>
+            </div>
+
+            <div>
+              <span className="block text-xs font-medium text-slate-700">Card Color</span>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {CUSTOM_COLOR_OPTIONS.map((colorKey) => {
+                  const style = LEAVE_COLOR_STYLES[colorKey];
+                  const selected = customTypeForm.color === colorKey;
+                  return (
+                    <button
+                      key={colorKey}
+                      type="button"
+                      onClick={() => setCustomTypeForm((f) => ({ ...f, color: colorKey }))}
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-bold capitalize transition ${style.badge} ${
+                        selected ? 'ring-2 ring-slate-900 ring-offset-1' : 'opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      {colorKey}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-xs font-medium text-slate-700">Credit Mode</span>
+              <div className="mt-1 inline-flex rounded-lg bg-slate-100 p-0.5 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setCustomTypeForm((f) => ({ ...f, credit_mode: 'annual' }))}
+                  className={`rounded-md px-3 py-1.5 ${
+                    customTypeForm.credit_mode === 'annual'
+                      ? 'bg-white text-blue-600 shadow-sm'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Annual Quota
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCustomTypeForm((f) => ({ ...f, credit_mode: 'monthly' }))}
+                  className={`rounded-md px-3 py-1.5 ${
+                    customTypeForm.credit_mode === 'monthly'
+                      ? 'bg-white text-blue-600 shadow-sm'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Monthly Auto-Credit
+                </button>
+              </div>
+            </div>
+
+            {customTypeForm.credit_mode === 'annual' ? (
+              <label className="block text-xs font-medium text-slate-700">
+                Annual Quota (days/year)
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  max="365"
+                  required
+                  value={customTypeForm.annual_quota}
+                  onChange={(e) =>
+                    setCustomTypeForm((f) => ({ ...f, annual_quota: e.target.value }))
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </label>
+            ) : (
+              <label className="block text-xs font-medium text-slate-700">
+                Monthly Credit (days added on 1st of month)
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  max="31"
+                  required
+                  value={customTypeForm.monthly_credit}
+                  onChange={(e) =>
+                    setCustomTypeForm((f) => ({ ...f, monthly_credit: e.target.value }))
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </label>
+            )}
+
+            <div className="space-y-2 rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs text-slate-700">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={customTypeForm.apply_to_existing}
+                  onChange={(e) =>
+                    setCustomTypeForm((f) => ({ ...f, apply_to_existing: e.target.checked }))
+                  }
+                />
+                <span>Allocate to all active employees in {defaultYear}</span>
+              </label>
+              {customTypeForm.credit_mode === 'monthly' && (
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={customTypeForm.credit_current_month}
+                    onChange={(e) =>
+                      setCustomTypeForm((f) => ({ ...f, credit_current_month: e.target.checked }))
+                    }
+                  />
+                  <span>Run {formatMonthLabel(currentYm)} monthly credit immediately</span>
+                </label>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCustomTypeModal(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingCustomType}
+                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {savingCustomType
+                  ? 'Saving...'
+                  : customTypeModal.mode === 'create'
+                    ? 'Create Leave Type'
+                    : 'Save Changes'}
               </button>
             </div>
           </form>

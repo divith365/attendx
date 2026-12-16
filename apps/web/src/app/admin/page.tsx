@@ -176,7 +176,14 @@ export default function AdminDashboardPage() {
       onSelect={(id) => setTab(id as AdminTab)}
       onLogout={logout}
       headerTitle={
-        activeTab === 'dashboard' ? `Today's Attendance Overview (${todayDDMMYYYY})` : undefined
+        activeTab === 'dashboard' ? (
+          <>
+            <span className="sm:hidden">Today ({todayDDMMYYYY})</span>
+            <span className="hidden sm:inline">
+              Today&apos;s Attendance Overview ({todayDDMMYYYY})
+            </span>
+          </>
+        ) : undefined
       }
       headerRight={
         <div className="flex items-center gap-2 sm:gap-2.5">

@@ -5,6 +5,7 @@ import {
   evaluatePunchInShift,
   evaluatePunchOutShift,
   findMatchingWifiLocation,
+  getLeaveTypeFullLabel,
   getLocalParts,
   isWeeklyOffDate,
   MIN_REGISTRATION_QUALITY_SCORE,
@@ -16,6 +17,7 @@ import {
 import type { AppEnv } from '../types.js';
 import { signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { getLeavePolicy, listCustomLeaveTypes } from '../lib/leave-helpers.js';
 import {
   appendFlag,
   computeDescriptorSpread,
@@ -432,6 +434,15 @@ employeeRoutes.get('/me/status', async (c) => {
       ])
     : [null, null];
 
+  let onLeaveTodayLabel: string | null = null;
+  if (leaveEnabled && todayLeave) {
+    const [policy, customTypes] = await Promise.all([
+      getLeavePolicy(c.env.DB, tenantId),
+      listCustomLeaveTypes(c.env.DB, tenantId, false),
+    ]);
+    onLeaveTodayLabel = getLeaveTypeFullLabel(todayLeave.leave_type, policy, customTypes);
+  }
+
   return c.json({
     employee: {
       ...emp,
@@ -450,7 +461,7 @@ employeeRoutes.get('/me/status', async (c) => {
     daily_completed: dailyCompleted,
     leave_enabled: leaveEnabled,
     mandatory_holiday_today: todayHoliday ? todayHoliday.name : null,
-    on_leave_today: todayLeave ? todayLeave.leave_type : null,
+    on_leave_today: onLeaveTodayLabel,
     is_weekly_off_today: isWeeklyOffDate(todayLocal, settings.weekly_off_days),
     weekly_off_days: parseWeeklyOffDays(settings.weekly_off_days),
     today_punches: todayPunches,

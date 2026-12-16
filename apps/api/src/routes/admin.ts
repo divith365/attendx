@@ -13,6 +13,7 @@ import {
   formatPunchLocationText,
   formatTenantAppName,
   formatTime12Hour,
+  getLeaveTypeShortLabel,
   getLocalParts,
   isValidEmpCodeStart,
   isWeeklyOffDate,
@@ -29,6 +30,7 @@ import {
 import type { AppEnv } from '../types.js';
 import { hashSecret, signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { getLeavePolicy, listCustomLeaveTypes } from '../lib/leave-helpers.js';
 import {
   appendFlag,
   computeDescriptorSpread,
@@ -3266,7 +3268,19 @@ adminRoutes.get('/dashboard', async (c) => {
             .all<{ employee_id: string; leave_type: string; from_date: string; to_date: string }>()
         ).results
     : [];
-  const todayLeaveByEmp = new Map(todayApprovedLeaves.map((l) => [l.employee_id, l.leave_type]));
+  const [dashLeavePolicy, dashCustomLeaveTypes] =
+    leaveEnabled && todayApprovedLeaves.length > 0
+      ? await Promise.all([
+          getLeavePolicy(c.env.DB, tenantId),
+          listCustomLeaveTypes(c.env.DB, tenantId, false),
+        ])
+      : [null, []];
+  const todayLeaveByEmp = new Map(
+    todayApprovedLeaves.map((l) => [
+      l.employee_id,
+      getLeaveTypeShortLabel(l.leave_type, dashLeavePolicy, dashCustomLeaveTypes),
+    ])
+  );
 
   const weeklyOffDays = parseWeeklyOffDays(settings.weekly_off_days);
   const isWeeklyOffToday = isWeeklyOffDate(today, settings.weekly_off_days);

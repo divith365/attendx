@@ -1382,26 +1382,49 @@ export function EmployeesTab({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          {filteredEmployees.length > 0 && (
-            <label className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700">
-              <input
-                type="checkbox"
-                checked={allSelected}
-                onChange={toggleSelectAll}
+        <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:flex-none sm:gap-2">
+            {filteredEmployees.length > 0 && (
+              <label className="flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 sm:px-3">
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  onChange={toggleSelectAll}
+                />
+                <span className="sm:hidden">All ({filteredEmployees.length})</span>
+                <span className="hidden sm:inline">Select All ({filteredEmployees.length})</span>
+              </label>
+            )}
+            {employees.length > 0 && (
+              <CompactSearchInput
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="Name, phone, ID..."
+                ariaLabel="Search employees by name, phone, or ID"
+                className="min-w-0 flex-1 sm:w-44 sm:flex-none"
               />
-              Select All ({filteredEmployees.length})
-            </label>
-          )}
-          {employees.length > 0 && (
-            <CompactSearchInput
-              value={searchQuery}
-              onChange={setSearchQuery}
-              placeholder="Name, phone, ID..."
-              ariaLabel="Search employees by name, phone, or ID"
-              className="w-36 sm:w-44"
-            />
-          )}
+            )}
+            <button
+              type="button"
+              disabled={exporting !== null || filteredEmployees.length === 0}
+              onClick={handleExportExcel}
+              aria-label={`Export ${activeFilterLabel} employees to Excel`}
+              className="flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 sm:hidden"
+              title={`Export ${activeFilterLabel} employees to Excel`}
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              disabled={exporting !== null || filteredEmployees.length === 0}
+              onClick={handleExportPdf}
+              aria-label={`Export ${activeFilterLabel} employees to PDF`}
+              className="flex shrink-0 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 sm:hidden"
+              title={`Export ${activeFilterLabel} employees to PDF`}
+            >
+              <FileText className="h-4 w-4" />
+            </button>
+          </div>
           {selectedIds.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs">
               <span className="font-semibold text-blue-900">
@@ -1458,26 +1481,22 @@ export function EmployeesTab({
             disabled={exporting !== null || filteredEmployees.length === 0}
             onClick={handleExportExcel}
             aria-label={`Export ${activeFilterLabel} employees to Excel`}
-            className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 sm:px-3"
+            className="hidden items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 sm:flex"
             title={`Export ${activeFilterLabel} employees to Excel`}
           >
             <FileSpreadsheet className="h-4 w-4" />
-            <span className="hidden sm:inline">
-              {exporting === 'excel' ? 'Exporting...' : 'Excel'}
-            </span>
+            <span>{exporting === 'excel' ? 'Exporting...' : 'Excel'}</span>
           </button>
           <button
             type="button"
             disabled={exporting !== null || filteredEmployees.length === 0}
             onClick={handleExportPdf}
             aria-label={`Export ${activeFilterLabel} employees to PDF`}
-            className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 sm:px-3"
+            className="hidden items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 sm:flex"
             title={`Export ${activeFilterLabel} employees to PDF`}
           >
             <FileText className="h-4 w-4" />
-            <span className="hidden sm:inline">
-              {exporting === 'pdf' ? 'Exporting...' : 'PDF'}
-            </span>
+            <span>{exporting === 'pdf' ? 'Exporting...' : 'PDF'}</span>
           </button>
           <button
             type="button"

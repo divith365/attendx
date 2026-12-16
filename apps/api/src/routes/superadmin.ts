@@ -445,7 +445,9 @@ superadminRoutes.delete('/tenants/:id', async (c) => {
   // Delete child rows in dependency order before deleting the tenant row
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM leave_requests WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM employee_custom_leave_balances WHERE tenant_id = ?').bind(tenantId),
     c.env.DB.prepare('DELETE FROM employee_leave_balances WHERE tenant_id = ?').bind(tenantId),
+    c.env.DB.prepare('DELETE FROM custom_leave_types WHERE tenant_id = ?').bind(tenantId),
     c.env.DB.prepare('DELETE FROM mandatory_holidays WHERE tenant_id = ?').bind(tenantId),
     c.env.DB.prepare('DELETE FROM leave_policies WHERE tenant_id = ?').bind(tenantId),
     c.env.DB.prepare('DELETE FROM face_stats_daily WHERE tenant_id = ?').bind(tenantId),

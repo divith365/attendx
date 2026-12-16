@@ -474,7 +474,7 @@ export function DashboardTab({
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
                           {emp.status_today === 'on_leave' ? (
                             <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-semibold text-teal-800">
-                              On Leave ({(emp.leave_type || '').toUpperCase()})
+                              On Leave ({emp.leave_type || ''})
                             </span>
                           ) : emp.status_today === 'mandatory_holiday' ? (
                             <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-800">
@@ -537,7 +537,7 @@ export function DashboardTab({
                         <td className="px-3 py-2">
                           {emp.status_today === 'on_leave' ? (
                             <span className="rounded-full bg-teal-100 px-2 py-0.5 font-semibold text-teal-800">
-                              On Leave ({(emp.leave_type || '').toUpperCase()})
+                              On Leave ({emp.leave_type || ''})
                             </span>
                           ) : emp.status_today === 'mandatory_holiday' ? (
                             <span className="rounded-full bg-purple-100 px-2 py-0.5 font-semibold text-purple-800">

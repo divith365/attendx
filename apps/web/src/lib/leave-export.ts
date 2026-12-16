@@ -1,4 +1,5 @@
 import type {
+  CustomLeaveType,
   EmployeeLeaveBalanceSummary,
   LeavePolicy,
   LeaveRequest,
@@ -9,9 +10,9 @@ import {
   formatIsoDateToDDMMYYYY,
   formatLeaveDays,
   formatMonthLabel,
+  getLeaveTypeFullLabel,
+  getLeaveTypeShortLabel,
   getLocalDayOfWeek,
-  LEAVE_TYPE_LABELS,
-  LEAVE_TYPE_SHORT,
 } from '@attendance/shared';
 import { resolveFileUrl } from './api';
 import { autoFitSheetColumns } from './excel';
@@ -50,17 +51,20 @@ function formatCreditRule(
 }
 
 function toSafeSlug(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'company';
+  return (
+    value
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'company'
+  );
 }
 
 /** Exports Leave Policy and/or Mandatory Holidays & Weekly Off as a print-ready branded PDF. */
 export async function exportLeavePolicyAndHolidaysPdf(opts: {
   year: number;
   policy: LeavePolicy;
+  customTypes?: CustomLeaveType[];
   holidays: MandatoryHoliday[];
   weeklyOffDays: number[];
   brand: LeaveExportBrand;
@@ -104,7 +108,7 @@ export async function exportLeavePolicyAndHolidaysPdf(opts: {
 
     const policyRows: string[][] = [
       [
-        LEAVE_TYPE_LABELS.el,
+        getLeaveTypeFullLabel('el', opts.policy),
         formatCreditRule(
           opts.policy.el_credit_mode,
           opts.policy.el_annual_quota,
@@ -112,7 +116,7 @@ export async function exportLeavePolicyAndHolidaysPdf(opts: {
         ),
       ],
       [
-        LEAVE_TYPE_LABELS.cl,
+        getLeaveTypeFullLabel('cl', opts.policy),
         formatCreditRule(
           opts.policy.cl_credit_mode,
           opts.policy.cl_annual_quota,
@@ -120,7 +124,7 @@ export async function exportLeavePolicyAndHolidaysPdf(opts: {
         ),
       ],
       [
-        LEAVE_TYPE_LABELS.ml,
+        getLeaveTypeFullLabel('ml', opts.policy),
         formatCreditRule(
           opts.policy.ml_credit_mode,
           opts.policy.ml_annual_quota,
@@ -131,8 +135,15 @@ export async function exportLeavePolicyAndHolidaysPdf(opts: {
 
     if (opts.policy.menstrual_leave_enabled === 1) {
       policyRows.push([
-        LEAVE_TYPE_LABELS.menstrual,
+        getLeaveTypeFullLabel('menstrual', opts.policy),
         `Women Employees — Monthly Auto-Credit (+${formatLeaveDays(opts.policy.menstrual_monthly_credit)} day(s) on 1st of month)`,
+      ]);
+    }
+
+    for (const ct of (opts.customTypes ?? []).filter((t) => t.is_active === 1)) {
+      policyRows.push([
+        `${ct.name} (${ct.short_name})`,
+        formatCreditRule(ct.credit_mode, ct.annual_quota, ct.monthly_credit),
       ]);
     }
 
@@ -199,7 +210,9 @@ export async function exportLeavePolicyAndHolidaysPdf(opts: {
 
   addTrustWorkPdfFooter(doc, logoDataUrl, opts.brand.tenantName);
   const slug = toSafeSlug(opts.brand.tenantName);
-  const prefix = opts.filePrefix || (opts.includeQuotaPolicy ? 'leave-policy-holidays' : 'mandatory-holidays');
+  const prefix =
+    opts.filePrefix ||
+    (opts.includeQuotaPolicy ? 'leave-policy-holidays' : 'mandatory-holidays');
   doc.save(`${slug}-${prefix}-${opts.year}.pdf`);
 }
 
@@ -207,6 +220,8 @@ export async function exportLeavePolicyAndHolidaysPdf(opts: {
 export async function exportLeaveRequestsExcel(opts: {
   year: number;
   requests: LeaveRequest[];
+  policy?: LeavePolicy | null;
+  customTypes?: CustomLeaveType[];
   timezone: string;
   tenantName: string;
 }): Promise<void> {
@@ -214,7 +229,7 @@ export async function exportLeaveRequestsExcel(opts: {
   const rows = opts.requests.map((r) => ({
     'Emp Code': r.emp_code || '',
     Employee: r.employee_name || '',
-    'Leave Type': LEAVE_TYPE_SHORT[r.leave_type],
+    'Leave Type': getLeaveTypeFullLabel(r.leave_type, opts.policy, opts.customTypes),
     'From Date': formatIsoDateToDDMMYYYY(r.from_date),
     'To Date': formatIsoDateToDDMMYYYY(r.to_date),
     Days: r.days_count,
@@ -245,6 +260,8 @@ export async function exportLeaveRequestsPdf(opts: {
   year: number;
   statusFilter: string;
   requests: LeaveRequest[];
+  policy?: LeavePolicy | null;
+  customTypes?: CustomLeaveType[];
   timezone: string;
   brand: LeaveExportBrand;
 }): Promise<void> {
@@ -290,7 +307,7 @@ export async function exportLeaveRequestsPdf(opts: {
         ? opts.requests.map((r) => [
             r.emp_code || '—',
             r.employee_name || '—',
-            LEAVE_TYPE_SHORT[r.leave_type],
+            getLeaveTypeShortLabel(r.leave_type, opts.policy, opts.customTypes),
             formatIsoDateToDDMMYYYY(r.from_date),
             formatIsoDateToDDMMYYYY(r.to_date),
             r.is_half_day === 1
@@ -314,37 +331,55 @@ export async function exportLeaveRequestsPdf(opts: {
 export async function exportLeaveBalancesExcel(opts: {
   year: number;
   balances: EmployeeLeaveBalanceSummary[];
+  policy?: LeavePolicy | null;
+  customTypes?: CustomLeaveType[];
   menstrualEnabled: boolean;
   tenantName: string;
 }): Promise<void> {
   const XLSX = await import('xlsx');
-  const rows = opts.balances.map((b) => ({
-    'Emp Code': b.emp_code ?? '',
-    Employee: b.name ?? '',
-    ...(opts.menstrualEnabled
-      ? { Eligibility: b.gender === 'female' ? 'Female (Menstrual Eligible)' : b.gender || 'Standard' }
-      : {}),
-    'EL Allocated': b.el.allocated,
-    'EL Used': b.el.used,
-    'EL Pending': b.el.pending,
-    'EL Available': b.el.available,
-    'CL Allocated': b.cl.allocated,
-    'CL Used': b.cl.used,
-    'CL Pending': b.cl.pending,
-    'CL Available': b.cl.available,
-    'ML Allocated': b.ml.allocated,
-    'ML Used': b.ml.used,
-    'ML Pending': b.ml.pending,
-    'ML Available': b.ml.available,
-    ...(opts.menstrualEnabled
-      ? {
-          'Menstrual Allocated': b.gender === 'female' ? (b.menstrual?.allocated ?? 0) : '',
-          'Menstrual Used': b.gender === 'female' ? (b.menstrual?.used ?? 0) : '',
-          'Menstrual Available': b.gender === 'female' ? (b.menstrual?.available ?? 0) : '',
-        }
-      : {}),
-    'Last Monthly Credit': b.last_credited_ym ? formatMonthLabel(b.last_credited_ym) : '',
-  }));
+  const elShort = getLeaveTypeShortLabel('el', opts.policy);
+  const clShort = getLeaveTypeShortLabel('cl', opts.policy);
+  const mlShort = getLeaveTypeShortLabel('ml', opts.policy);
+  const mensShort = getLeaveTypeShortLabel('menstrual', opts.policy);
+  const activeCustom = (opts.customTypes ?? []).filter((t) => t.is_active === 1);
+
+  const rows = opts.balances.map((b) => {
+    const row: Record<string, string | number> = {
+      'Emp Code': b.emp_code ?? '',
+      Employee: b.name ?? '',
+      ...(opts.menstrualEnabled
+        ? { Eligibility: b.gender === 'female' ? 'Female (Menstrual Eligible)' : b.gender || 'Standard' }
+        : {}),
+      [`${elShort} Allocated`]: b.el.allocated,
+      [`${elShort} Used`]: b.el.used,
+      [`${elShort} Pending`]: b.el.pending,
+      [`${elShort} Available`]: b.el.available,
+      [`${clShort} Allocated`]: b.cl.allocated,
+      [`${clShort} Used`]: b.cl.used,
+      [`${clShort} Pending`]: b.cl.pending,
+      [`${clShort} Available`]: b.cl.available,
+      [`${mlShort} Allocated`]: b.ml.allocated,
+      [`${mlShort} Used`]: b.ml.used,
+      [`${mlShort} Pending`]: b.ml.pending,
+      [`${mlShort} Available`]: b.ml.available,
+    };
+
+    if (opts.menstrualEnabled) {
+      row[`${mensShort} Allocated`] = b.gender === 'female' ? (b.menstrual?.allocated ?? 0) : '';
+      row[`${mensShort} Used`] = b.gender === 'female' ? (b.menstrual?.used ?? 0) : '';
+      row[`${mensShort} Available`] = b.gender === 'female' ? (b.menstrual?.available ?? 0) : '';
+    }
+
+    for (const ct of activeCustom) {
+      const cb = b.custom?.[ct.code];
+      row[`${ct.short_name} Allocated`] = cb?.allocated ?? 0;
+      row[`${ct.short_name} Used`] = cb?.used ?? 0;
+      row[`${ct.short_name} Available`] = cb?.available ?? 0;
+    }
+
+    row['Last Monthly Credit'] = b.last_credited_ym ? formatMonthLabel(b.last_credited_ym) : '';
+    return row;
+  });
 
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.json_to_sheet(
@@ -359,6 +394,8 @@ export async function exportLeaveBalancesExcel(opts: {
 export async function exportLeaveBalancesPdf(opts: {
   year: number;
   balances: EmployeeLeaveBalanceSummary[];
+  policy?: LeavePolicy | null;
+  customTypes?: CustomLeaveType[];
   menstrualEnabled: boolean;
   brand: LeaveExportBrand;
 }): Promise<void> {
@@ -386,6 +423,8 @@ export async function exportLeaveBalancesPdf(opts: {
       s.pending > 0 ? `, Pend ${formatLeaveDays(s.pending)}` : ''
     })`;
 
+  const activeCustom = (opts.customTypes ?? []).filter((t) => t.is_active === 1);
+
   autoTable(doc, {
     startY,
     margin: { top: 36, bottom: 52 },
@@ -393,10 +432,11 @@ export async function exportLeaveBalancesPdf(opts: {
       [
         'Code',
         'Employee',
-        'Earned Leave (EL)',
-        'Casual Leave (CL)',
-        'Medical Leave (ML)',
-        ...(opts.menstrualEnabled ? ['Menstrual (Women)'] : []),
+        getLeaveTypeFullLabel('el', opts.policy),
+        getLeaveTypeFullLabel('cl', opts.policy),
+        getLeaveTypeFullLabel('ml', opts.policy),
+        ...(opts.menstrualEnabled ? [getLeaveTypeFullLabel('menstrual', opts.policy)] : []),
+        ...activeCustom.map((ct) => `${ct.name} (${ct.short_name})`),
         'Last Credit',
       ],
     ],
@@ -407,15 +447,15 @@ export async function exportLeaveBalancesPdf(opts: {
       formatCell(b.cl),
       formatCell(b.ml),
       ...(opts.menstrualEnabled
-        ? [
-            b.gender === 'female' && b.menstrual
-              ? formatCell(b.menstrual)
-              : '—',
-          ]
+        ? [b.gender === 'female' && b.menstrual ? formatCell(b.menstrual) : '—']
         : []),
+      ...activeCustom.map((ct) => {
+        const cb = b.custom?.[ct.code];
+        return cb ? formatCell(cb) : '0 / 0';
+      }),
       b.last_credited_ym ? formatMonthLabel(b.last_credited_ym) : '—',
     ]),
-    styles: { fontSize: 8 },
+    styles: { fontSize: 7.5 },
     headStyles: { fillColor: [15, 23, 42] },
   });
 

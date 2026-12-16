@@ -330,7 +330,19 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   full_day_hours: 8,
 };
 
-export type LeaveType = 'el' | 'cl' | 'ml' | 'menstrual';
+export type BuiltinLeaveType = 'el' | 'cl' | 'ml' | 'menstrual';
+
+export type LeaveType = BuiltinLeaveType | (string & {});
+
+export type CustomLeaveTypeColor =
+  | 'blue'
+  | 'amber'
+  | 'emerald'
+  | 'rose'
+  | 'purple'
+  | 'indigo'
+  | 'teal'
+  | 'cyan';
 
 export type LeaveCreditMode = 'annual' | 'monthly';
 
@@ -343,14 +355,22 @@ export interface LeavePolicy {
   el_credit_mode: LeaveCreditMode;
   el_annual_quota: number;
   el_monthly_credit: number;
+  el_label?: string;
+  el_short?: string;
   cl_credit_mode: LeaveCreditMode;
   cl_annual_quota: number;
   cl_monthly_credit: number;
+  cl_label?: string;
+  cl_short?: string;
   ml_credit_mode: LeaveCreditMode;
   ml_annual_quota: number;
   ml_monthly_credit: number;
+  ml_label?: string;
+  ml_short?: string;
   menstrual_leave_enabled: number;
   menstrual_monthly_credit: number;
+  menstrual_label?: string;
+  menstrual_short?: string;
   mandatory_leave_limit: number;
   last_monthly_credit_ym: string | null;
   updated_at: string;
@@ -363,16 +383,40 @@ export const DEFAULT_LEAVE_POLICY: Omit<
   el_credit_mode: 'annual',
   el_annual_quota: 18,
   el_monthly_credit: 1.5,
+  el_label: 'Earned Leave',
+  el_short: 'EL',
   cl_credit_mode: 'annual',
   cl_annual_quota: 12,
   cl_monthly_credit: 1,
+  cl_label: 'Casual Leave',
+  cl_short: 'CL',
   ml_credit_mode: 'annual',
   ml_annual_quota: 7,
   ml_monthly_credit: 0.5,
+  ml_label: 'Medical Leave',
+  ml_short: 'ML',
   menstrual_leave_enabled: 0,
   menstrual_monthly_credit: 1,
+  menstrual_label: 'Menstrual Leave (Women)',
+  menstrual_short: 'MENS',
   mandatory_leave_limit: 10,
 };
+
+export interface CustomLeaveType {
+  id: string;
+  tenant_id: string;
+  code: string;
+  name: string;
+  short_name: string;
+  color: CustomLeaveTypeColor;
+  credit_mode: LeaveCreditMode;
+  annual_quota: number;
+  monthly_credit: number;
+  sort_order: number;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface MandatoryHoliday {
   id: string;
@@ -419,6 +463,7 @@ export interface EmployeeLeaveBalanceSummary {
   cl: LeaveTypeBalanceSummary;
   ml: LeaveTypeBalanceSummary;
   menstrual: LeaveTypeBalanceSummary;
+  custom?: Record<string, LeaveTypeBalanceSummary>;
   last_credited_ym: string | null;
 }
 

@@ -472,5 +472,101 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
       request: { id: string; apply_comment: string };
     };
     expect(noCommentReq.apply_comment).toBe('');
+
+    // 12. Admin renames EL -> Just Leaves (JL), ML -> Sick Leave (SL), and creates custom Bereavement Leave (BL)
+    const renameRes = await apiFetch('/api/admin/leaves/policy', adminJar, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        el_credit_mode: 'monthly',
+        el_annual_quota: 18,
+        el_monthly_credit: 1.5,
+        el_label: 'Just Leaves',
+        el_short: 'JL',
+        cl_credit_mode: 'annual',
+        cl_annual_quota: 6,
+        cl_monthly_credit: 1,
+        ml_credit_mode: 'annual',
+        ml_annual_quota: 10,
+        ml_monthly_credit: 0.5,
+        ml_label: 'Sick Leave',
+        ml_short: 'SL',
+        mandatory_leave_limit: 10,
+        apply_to_existing: false,
+      }),
+    });
+    expect(renameRes.status).toBe(200);
+    const { policy: renamedPolicy } = (await renameRes.json()) as {
+      policy: { el_label?: string; el_short?: string; ml_label?: string; ml_short?: string };
+    };
+    expect(renamedPolicy.el_label).toBe('Just Leaves');
+    expect(renamedPolicy.el_short).toBe('JL');
+    expect(renamedPolicy.ml_label).toBe('Sick Leave');
+    expect(renamedPolicy.ml_short).toBe('SL');
+
+    const createCustomRes = await apiFetch('/api/admin/leaves/types', adminJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Bereavement Leave',
+        short_name: 'BL',
+        color: 'teal',
+        credit_mode: 'annual',
+        annual_quota: 4,
+        monthly_credit: 0,
+        apply_to_existing: true,
+      }),
+    });
+    expect(createCustomRes.status).toBe(201);
+    const { leave_type: customType } = (await createCustomRes.json()) as {
+      leave_type: { id: string; code: string; name: string; short_name: string };
+    };
+    expect(customType.short_name).toBe('BL');
+
+    // Employee sees custom leave type with 4 days allocated
+    const empWithCustomRes = await apiFetch('/api/me/leaves?year=2026', empJar);
+    expect(empWithCustomRes.status).toBe(200);
+    const empWithCustom = (await empWithCustomRes.json()) as {
+      policy: { el_label?: string };
+      custom_types: Array<{ code: string }>;
+      balance: { custom?: Record<string, { allocated: number; available: number }> };
+    };
+    expect(empWithCustom.policy.el_label).toBe('Just Leaves');
+    expect(empWithCustom.custom_types.some((t) => t.code === customType.code)).toBe(true);
+    expect(empWithCustom.balance.custom?.[customType.code]?.allocated).toBe(4);
+
+    // Employee applies using custom leave type and Admin approves it
+    const customApplyRes = await apiFetch('/api/me/leaves', empJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        leave_type: customType.code,
+        from_date: '2026-08-03',
+        to_date: '2026-08-04',
+      }),
+    });
+    expect(customApplyRes.status).toBe(201);
+    const { request: customReq } = (await customApplyRes.json()) as {
+      request: { id: string; days_count: number };
+    };
+    expect(customReq.days_count).toBe(2);
+
+    const approveCustomRes = await apiFetch(
+      `/api/admin/leaves/requests/${customReq.id}/approve`,
+      adminJar,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }
+    );
+    expect(approveCustomRes.status).toBe(200);
+
+    // Deleting a custom leave type with requests archives it rather than breaking history
+    const delUsedRes = await apiFetch(`/api/admin/leaves/types/${customType.id}`, adminJar, {
+      method: 'DELETE',
+    });
+    expect(delUsedRes.status).toBe(200);
+    expect(((await delUsedRes.json()) as { archived?: boolean }).archived).toBe(true);
   }, 30_000);
 });

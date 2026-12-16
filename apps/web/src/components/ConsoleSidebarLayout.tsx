@@ -33,7 +33,7 @@ export function ConsoleSidebarLayout({
   onSelect: (id: string) => void;
   onLogout: () => void;
   sidebarFooterExtra?: ReactNode;
-  headerTitle?: string;
+  headerTitle?: ReactNode;
   headerRight?: ReactNode;
   banner?: ReactNode;
   children: ReactNode;
@@ -194,11 +194,11 @@ export function ConsoleSidebarLayout({
               )}
             </button>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <span
                   className={
                     headerTitle
-                      ? 'text-xs font-bold leading-tight text-slate-900 sm:truncate sm:text-sm'
+                      ? 'block truncate text-xs font-bold leading-tight text-slate-900 sm:text-sm'
                       : 'truncate text-sm font-bold text-slate-900'
                   }
                 >

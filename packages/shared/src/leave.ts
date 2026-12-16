@@ -1,19 +1,105 @@
 import { addDaysToDateStr, isWeeklyOffDate } from './time.js';
-import type { LeaveType, MandatoryHoliday } from './types.js';
+import type {
+  BuiltinLeaveType,
+  CustomLeaveType,
+  CustomLeaveTypeColor,
+  LeavePolicy,
+  LeaveType,
+  MandatoryHoliday,
+} from './types.js';
 
-export const LEAVE_TYPE_LABELS: Record<LeaveType, string> = {
+export const LEAVE_TYPE_LABELS: Record<BuiltinLeaveType, string> = {
   el: 'Earned Leave (EL)',
   cl: 'Casual Leave (CL)',
   ml: 'Medical Leave (ML)',
   menstrual: 'Menstrual Leave (Women)',
 };
 
-export const LEAVE_TYPE_SHORT: Record<LeaveType, string> = {
+export const LEAVE_TYPE_SHORT: Record<BuiltinLeaveType, string> = {
   el: 'EL',
   cl: 'CL',
   ml: 'ML',
   menstrual: 'Menstrual',
 };
+
+const BUILTIN_DEFAULT_NAMES: Record<BuiltinLeaveType, string> = {
+  el: 'Earned Leave',
+  cl: 'Casual Leave',
+  ml: 'Medical Leave',
+  menstrual: 'Menstrual Leave (Women)',
+};
+
+const BUILTIN_DEFAULT_COLORS: Record<BuiltinLeaveType, CustomLeaveTypeColor> = {
+  el: 'blue',
+  cl: 'amber',
+  ml: 'emerald',
+  menstrual: 'rose',
+};
+
+export function isBuiltinLeaveType(code: string): code is BuiltinLeaveType {
+  return code === 'el' || code === 'cl' || code === 'ml' || code === 'menstrual';
+}
+
+export function getLeaveTypeName(
+  typeCode: LeaveType,
+  policy?: Partial<LeavePolicy> | null,
+  customTypes?: CustomLeaveType[]
+): string {
+  if (isBuiltinLeaveType(typeCode)) {
+    const customName =
+      typeCode === 'el'
+        ? policy?.el_label
+        : typeCode === 'cl'
+          ? policy?.cl_label
+          : typeCode === 'ml'
+            ? policy?.ml_label
+            : policy?.menstrual_label;
+    return customName?.trim() || BUILTIN_DEFAULT_NAMES[typeCode];
+  }
+  const found = customTypes?.find((t) => t.code === typeCode);
+  return found?.name || typeCode.toUpperCase();
+}
+
+export function getLeaveTypeShortLabel(
+  typeCode: LeaveType,
+  policy?: Partial<LeavePolicy> | null,
+  customTypes?: CustomLeaveType[]
+): string {
+  if (isBuiltinLeaveType(typeCode)) {
+    const customShort =
+      typeCode === 'el'
+        ? policy?.el_short
+        : typeCode === 'cl'
+          ? policy?.cl_short
+          : typeCode === 'ml'
+            ? policy?.ml_short
+            : policy?.menstrual_short;
+    return customShort?.trim() || LEAVE_TYPE_SHORT[typeCode];
+  }
+  const found = customTypes?.find((t) => t.code === typeCode);
+  return found?.short_name || typeCode.slice(0, 6).toUpperCase();
+}
+
+export function getLeaveTypeFullLabel(
+  typeCode: LeaveType,
+  policy?: Partial<LeavePolicy> | null,
+  customTypes?: CustomLeaveType[]
+): string {
+  const name = getLeaveTypeName(typeCode, policy, customTypes);
+  const short = getLeaveTypeShortLabel(typeCode, policy, customTypes);
+  if (name.toUpperCase().includes(`(${short.toUpperCase()})`) || name.toUpperCase() === short.toUpperCase()) {
+    return name;
+  }
+  return `${name} (${short})`;
+}
+
+export function getLeaveTypeColor(
+  typeCode: LeaveType,
+  customTypes?: CustomLeaveType[]
+): CustomLeaveTypeColor {
+  if (isBuiltinLeaveType(typeCode)) return BUILTIN_DEFAULT_COLORS[typeCode];
+  return customTypes?.find((t) => t.code === typeCode)?.color ?? 'purple';
+}
 
 export interface MandatoryHolidayPreset {
   date: string; // YYYY-MM-DD

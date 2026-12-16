@@ -3,7 +3,9 @@ import { z } from 'zod';
 import {
   calculateLeaveDays,
   datesOverlap,
+  getLeaveTypeShortLabel,
   getLocalParts,
+  isBuiltinLeaveType,
   parseWeeklyOffDays,
   type LeaveRequest,
 } from '@attendance/shared';
@@ -13,6 +15,8 @@ import { getTenantSettings } from '../lib/punch-helpers.js';
 import {
   getEmployeeLeaveSummary,
   getLeavePolicy,
+  getSummaryForLeaveType,
+  listCustomLeaveTypes,
   listMandatoryHolidays,
 } from '../lib/leave-helpers.js';
 
@@ -36,8 +40,9 @@ employeeLeaveRoutes.get('/', async (c) => {
   const year =
     Number.isInteger(rawYear) && rawYear >= 2020 && rawYear <= 2100 ? rawYear : currentYear;
 
-  const [policy, holidays, settings, requestsRes] = await Promise.all([
+  const [policy, customTypes, holidays, settings, requestsRes] = await Promise.all([
     getLeavePolicy(c.env.DB, tenantId),
+    listCustomLeaveTypes(c.env.DB, tenantId, false),
     listMandatoryHolidays(c.env.DB, tenantId, year),
     getTenantSettings(c.env.DB, tenantId),
     c.env.DB.prepare(
@@ -54,12 +59,20 @@ employeeLeaveRoutes.get('/', async (c) => {
       .all<LeaveRequest>(),
   ]);
 
-  const balance = await getEmployeeLeaveSummary(c.env.DB, tenantId, employeeId, year, policy);
+  const balance = await getEmployeeLeaveSummary(
+    c.env.DB,
+    tenantId,
+    employeeId,
+    year,
+    policy,
+    customTypes
+  );
 
   return c.json({
     year,
     current_year: currentYear,
     policy,
+    custom_types: customTypes,
     holidays,
     weekly_off_days: parseWeeklyOffDays(settings.weekly_off_days),
     balance,
@@ -68,7 +81,7 @@ employeeLeaveRoutes.get('/', async (c) => {
 });
 
 const applyLeaveSchema = z.object({
-  leave_type: z.enum(['el', 'cl', 'ml', 'menstrual']),
+  leave_type: z.string().trim().min(1).max(60),
   from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   is_half_day: z.boolean().optional(),
@@ -94,8 +107,9 @@ employeeLeaveRoutes.post('/', async (c) => {
   const isHalfDay = Boolean(d.is_half_day);
   const halfDaySession = isHalfDay ? d.half_day_session || 'first_half' : null;
 
-  const [policy, holidays, settings, existingRes] = await Promise.all([
+  const [policy, customTypes, holidays, settings, existingRes] = await Promise.all([
     getLeavePolicy(c.env.DB, tenantId),
+    listCustomLeaveTypes(c.env.DB, tenantId, false),
     listMandatoryHolidays(c.env.DB, tenantId, year),
     getTenantSettings(c.env.DB, tenantId),
     c.env.DB.prepare(
@@ -106,6 +120,13 @@ employeeLeaveRoutes.post('/', async (c) => {
       .bind(tenantId, employeeId, year)
       .all<Pick<LeaveRequest, 'id' | 'from_date' | 'to_date' | 'status'>>(),
   ]);
+
+  if (!isBuiltinLeaveType(d.leave_type)) {
+    const matchedCustom = customTypes.find((ct) => ct.code === d.leave_type && ct.is_active === 1);
+    if (!matchedCustom) {
+      return c.json({ error: 'Selected leave type is invalid or inactive' }, 400);
+    }
+  }
 
   const calc = calculateLeaveDays({
     fromDate: d.from_date,
@@ -131,7 +152,14 @@ employeeLeaveRoutes.post('/', async (c) => {
     );
   }
 
-  const summary = await getEmployeeLeaveSummary(c.env.DB, tenantId, employeeId, year, policy);
+  const summary = await getEmployeeLeaveSummary(
+    c.env.DB,
+    tenantId,
+    employeeId,
+    year,
+    policy,
+    customTypes
+  );
   if (d.leave_type === 'menstrual') {
     if (policy.menstrual_leave_enabled !== 1) {
       return c.json({ error: 'Menstrual leave is not enabled for this organization' }, 403);
@@ -144,11 +172,13 @@ employeeLeaveRoutes.post('/', async (c) => {
     }
   }
 
-  const available = summary[d.leave_type].available;
+  const typeSummary = getSummaryForLeaveType(summary, d.leave_type);
+  const available = typeSummary?.available ?? 0;
+  const typeShort = getLeaveTypeShortLabel(d.leave_type, policy, customTypes);
   if (calc.daysCount > available) {
     return c.json(
       {
-        error: `Insufficient ${d.leave_type.toUpperCase()} balance (available: ${available}, requested: ${calc.daysCount})`,
+        error: `Insufficient ${typeShort} balance (available: ${available}, requested: ${calc.daysCount})`,
       },
       400
     );
