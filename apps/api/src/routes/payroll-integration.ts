@@ -4,12 +4,15 @@ import { normalizeTenDigitPhone } from '@attendance/shared';
 import type { AppEnv } from '../types.js';
 import { hashSecret } from '../lib/crypto.js';
 import { requireAuth } from '../middleware/auth.js';
+import { readPayrollAttendance } from '../lib/payroll-attendance.js';
 
 const routes = new Hono<AppEnv>();
 const encoder = new TextEncoder();
 const codePattern = /^[a-f0-9]{48}$/;
 const payload = z.object({
-  action: z.enum(['status', 'preview', 'connect', 'disconnect', 'sync']),
+  action: z.enum(['status', 'preview', 'connect', 'disconnect', 'sync', 'attendance']),
+  month: z.string().regex(/^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/).optional(),
+  employeeIds: z.array(z.string().uuid()).min(1).max(25).optional(),
   companyId: z.string().uuid(),
   code: z.string().regex(codePattern).optional(),
   tenantId: z.string().uuid().optional(),
@@ -22,7 +25,7 @@ const payload = z.object({
 });
 
 const connectionSelect = `
- SELECT t.id, t.slug, t.name
+ SELECT t.id, t.slug, t.name, t.timezone
  FROM attendx_payroll_connections c JOIN tenants t ON t.id=c.tenant_id
  WHERE t.status='active' AND
 `;
@@ -69,14 +72,14 @@ routes.post('/', async c => {
   const { action, companyId, code, employees, tenantId } = parsed.data;
   const db = c.env.DB;
   const connected = () => db.prepare(connectionSelect + ' c.payroll_company_id=?')
-    .bind(companyId).first<{id:string;slug:string;name:string}>();
+    .bind(companyId).first<{id:string;slug:string;name:string;timezone:string}>();
   if (action === 'status') return c.json({ tenant: await connected() });
 
   if (action === 'preview' || action === 'connect') {
     if (!code) return c.json({ error: 'Enter an AttendX connection code.' }, 400);
     const hash = await codeHash(code);
     const tenant = await db.prepare(connectionSelect + ' c.pairing_hash=? AND c.pairing_expires_at>? AND c.payroll_company_id IS NULL')
-      .bind(hash, Date.now()).first<{id:string;slug:string;name:string}>();
+      .bind(hash, Date.now()).first<{id:string;slug:string;name:string;timezone:string}>();
     if (!tenant) return c.json({ error: 'Connection code expired or already used.' }, 409);
     if (action === 'preview') return c.json({ tenant });
     if (tenant.id !== tenantId) return c.json({ error: 'The previewed tenant has changed. Preview the tenant again.' }, 409);
@@ -103,6 +106,14 @@ routes.post('/', async c => {
     await db.prepare('UPDATE attendx_payroll_connections SET payroll_company_id=NULL,pairing_hash=NULL,pairing_expires_at=NULL WHERE tenant_id=? AND payroll_company_id=?')
       .bind(tenant.id, companyId).run();
     return c.json({ tenant: null });
+  }
+  if (action === 'attendance') {
+    const { month, employeeIds } = parsed.data;
+    if (!month || !employeeIds || new Set(employeeIds).size !== employeeIds.length) {
+      return c.json({ error: 'Choose a month and distinct Payroll employees.' }, 400);
+    }
+    const rows = await readPayrollAttendance(db, tenant, companyId, month, employeeIds);
+    return c.json({ rows });
   }
   if (!employees) return c.json({ error: 'No employees were supplied.' }, 400);
 
