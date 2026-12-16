@@ -1,16 +1,29 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Clock, Image as ImageIcon, Plus, Smartphone, Trash2, X } from 'lucide-react';
 import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Image as ImageIcon,
+  Plus,
+  Smartphone,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  addDaysToDateStr,
   formatDateDDMMYYYY,
   formatDateTimeDDMMYYYY12Hr,
+  formatIsoDateToDDMMYYYY,
   formatTime12Hour,
   getLocalParts,
   localDateTimeToUtcIso,
   pairAttendanceSessions,
   type Employee,
   type Location,
+  type PairedAttendanceSession,
   type Punch,
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
@@ -27,6 +40,35 @@ interface AdminPunch extends Punch {
   employee_name: string;
   emp_code: string;
   reference_photo_url?: string | null;
+}
+
+function splitTodayAndOlder<T>(
+  items: T[],
+  getIso: (item: T) => string,
+  todayDateStr: string,
+  yesterdayDateStr: string,
+  timezone: string
+) {
+  const today: T[] = [];
+  const older: T[] = [];
+  let yesterdayCount = 0;
+  let olderThanYesterdayCount = 0;
+
+  for (const item of items) {
+    const dateStr = getLocalParts(getIso(item), timezone).dateStr;
+    if (dateStr === todayDateStr) {
+      today.push(item);
+    } else {
+      older.push(item);
+      if (dateStr === yesterdayDateStr) {
+        yesterdayCount++;
+      } else {
+        olderThanYesterdayCount++;
+      }
+    }
+  }
+
+  return { today, older, yesterdayCount, olderThanYesterdayCount };
 }
 
 export function ReviewPunchesTab({
@@ -49,6 +91,7 @@ export function ReviewPunchesTab({
   const [newDeviceOnly, setNewDeviceOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [employeeSort, setEmployeeSort] = useState<EmployeeSortDir>(null);
+  const [showOlderPunches, setShowOlderPunches] = useState(false);
   const [selectedPunchIds, setSelectedPunchIds] = useState<string[]>([]);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -287,6 +330,419 @@ export function ReviewPunchesTab({
   const exceptions = sortByEmployeeName(pairedExceptions, employeeSort, (p) => p.employee_name);
   const sortedRawPunches = sortByEmployeeName(filteredPunches, employeeSort, (p) => p.employee_name);
 
+  const todayDateStr = getLocalParts(new Date().toISOString(), timezone).dateStr;
+  const yesterdayDateStr = addDaysToDateStr(todayDateStr, -1);
+  const todayDisplayStr = formatIsoDateToDDMMYYYY(todayDateStr);
+
+  const {
+    today: todaySessions,
+    older: olderSessions,
+    yesterdayCount: yesterdaySessionsCount,
+    olderThanYesterdayCount: olderThanYesterdaySessionsCount,
+  } = splitTodayAndOlder(
+    sessions,
+    (s) => (s.inPunch ?? s.outPunch!).effective_time,
+    todayDateStr,
+    yesterdayDateStr,
+    timezone
+  );
+  const { today: todayExceptions, older: olderExceptions } = splitTodayAndOlder(
+    exceptions,
+    (p) => p.effective_time,
+    todayDateStr,
+    yesterdayDateStr,
+    timezone
+  );
+  const {
+    today: todayRawPunches,
+    older: olderRawPunches,
+    yesterdayCount: yesterdayRawCount,
+    olderThanYesterdayCount: olderThanYesterdayRawCount,
+  } = splitTodayAndOlder(
+    sortedRawPunches,
+    (p) => p.effective_time,
+    todayDateStr,
+    yesterdayDateStr,
+    timezone
+  );
+
+  const renderSessionsTable = (
+    rows: PairedAttendanceSession<AdminPunch>[],
+    emptyMessage: string
+  ) => {
+    const rowPunchIds = rows.flatMap((s) =>
+      [s.inPunch?.id, s.outPunch?.id].filter((id): id is string => Boolean(id))
+    );
+    return (
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
+            <tr>
+              <th className="w-8 px-2.5 py-2.5">
+                <input
+                  type="checkbox"
+                  aria-label="Select all session punches"
+                  checked={areAllSelected(rowPunchIds)}
+                  onChange={() => toggleSelectIds(rowPunchIds)}
+                />
+              </th>
+              <SortableEmployeeHeader sortDir={employeeSort} onToggle={toggleEmployeeSort} />
+              <th className="px-2.5 py-2.5">Date</th>
+              <th className="px-2.5 py-2.5">In Time</th>
+              <th className="px-2.5 py-2.5">Out Time</th>
+              <th className="px-2.5 py-2.5">Duration</th>
+              <th className="px-2.5 py-2.5">In / Out Location</th>
+              <th className="px-2.5 py-2.5">In Dist</th>
+              <th className="px-2.5 py-2.5">Out Dist</th>
+              <th className="px-2.5 py-2.5">In Score</th>
+              <th className="px-2.5 py-2.5">Out Score</th>
+              <th className="px-2.5 py-2.5">New Device</th>
+              <th className="px-2.5 py-2.5">Flags</th>
+              <th className="px-2.5 py-2.5 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {rows.map((s) => {
+              const anchor = s.inPunch ?? s.outPunch!;
+              const sessionPunchIds = [s.inPunch?.id, s.outPunch?.id].filter(
+                (id): id is string => Boolean(id)
+              );
+              const inNew = s.inPunch ? (s.inPunch.new_device === 1 ? 'Yes' : 'No') : '—';
+              const outNew = s.outPunch ? (s.outPunch.new_device === 1 ? 'Yes' : 'No') : '—';
+              return (
+                <tr key={s.sessionId} className="hover:bg-slate-50">
+                  <td className="px-2.5 py-2.5">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select session for ${anchor.employee_name}`}
+                      checked={areAllSelected(sessionPunchIds)}
+                      onChange={() => toggleSelectIds(sessionPunchIds)}
+                    />
+                  </td>
+                  <td className="px-2.5 py-2.5 font-semibold text-slate-900">
+                    {anchor.employee_name}
+                    <div className="font-mono text-[11px] font-normal text-slate-500">
+                      {anchor.emp_code}
+                    </div>
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap font-medium text-slate-700">
+                    {s.dateStr}
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap font-semibold text-emerald-700">
+                    {s.inTimeLabel}
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap font-semibold text-blue-700">
+                    {s.outTimeLabel}
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap font-bold text-slate-900">
+                    {s.durationLabel}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-slate-600">
+                    <div>
+                      <PunchLocationBadge punch={s.inPunch} prefix="In: " compact />
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-400">
+                      <PunchLocationBadge punch={s.outPunch} prefix="Out: " compact />
+                    </div>
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
+                    {s.inPunch?.distance_m !== null && s.inPunch?.distance_m !== undefined
+                      ? `${s.inPunch.distance_m}m`
+                      : '—'}
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
+                    {s.outPunch?.distance_m !== null && s.outPunch?.distance_m !== undefined
+                      ? `${s.outPunch.distance_m}m`
+                      : '—'}
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
+                    {s.inPunch?.match_score ?? '—'}
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
+                    {s.outPunch?.match_score ?? '—'}
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        inNew === 'Yes' || outNew === 'Yes'
+                          ? 'bg-purple-100 text-purple-700'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {inNew} / {outNew}
+                    </span>
+                  </td>
+                  <td className="px-2.5 py-2.5">
+                    <div className="flex flex-wrap gap-1">
+                      {s.flags.map((f) => (
+                        <span
+                          key={f}
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            f === 'admin'
+                              ? 'bg-blue-100 text-blue-700'
+                              : f === 'late'
+                                ? 'bg-amber-100 text-amber-800'
+                                : f === 'missed_out'
+                                  ? 'bg-red-100 text-red-700'
+                                  : f === 'wfh'
+                                    ? 'bg-indigo-100 text-indigo-700'
+                                    : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          {f}
+                        </span>
+                      ))}
+                      {s.flags.length === 0 && <span className="text-slate-400">—</span>}
+                    </div>
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right">
+                    <div className="flex flex-col items-end gap-1">
+                      {s.inPunch && renderPunchActions(s.inPunch, 'IN ')}
+                      {s.outPunch && renderPunchActions(s.outPunch, 'OUT ')}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {rows.length === 0 && (
+              <tr>
+                <td colSpan={14} className="px-4 py-8 text-center text-slate-500">
+                  {emptyMessage}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
+  const renderExceptionsTable = (rows: AdminPunch[], heading: string) => {
+    const rowExceptionIds = rows.map((ex) => ex.id);
+    return (
+      <div className="border-t border-slate-100 pt-4">
+        <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-red-700">
+          {heading}
+        </h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-100 bg-red-50/70 uppercase text-slate-600">
+              <tr>
+                <th className="w-8 px-2.5 py-2">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all rejected and pending punches"
+                    checked={areAllSelected(rowExceptionIds)}
+                    onChange={() => toggleSelectIds(rowExceptionIds)}
+                  />
+                </th>
+                <SortableEmployeeHeader
+                  sortDir={employeeSort}
+                  onToggle={toggleEmployeeSort}
+                  className="px-2.5 py-2"
+                />
+                <th className="px-2.5 py-2">Date</th>
+                <th className="px-2.5 py-2">Time</th>
+                <th className="px-2.5 py-2">Type</th>
+                <th className="px-2.5 py-2">Status / Reason</th>
+                <th className="px-2.5 py-2">Location</th>
+                <th className="px-2.5 py-2">Dist</th>
+                <th className="px-2.5 py-2">Score</th>
+                <th className="px-2.5 py-2">New Device</th>
+                <th className="px-2.5 py-2 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.map((p) => (
+                <tr key={p.id} className="hover:bg-slate-50">
+                  <td className="px-2.5 py-2">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select punch ${p.id}`}
+                      checked={selectedPunchIds.includes(p.id)}
+                      onChange={() => toggleSelectIds([p.id])}
+                    />
+                  </td>
+                  <td className="px-2.5 py-2 font-semibold text-slate-900">
+                    {p.employee_name}{' '}
+                    <span className="font-mono text-[11px] font-normal text-slate-500">
+                      ({p.emp_code})
+                    </span>
+                  </td>
+                  <td className="px-2.5 py-2 whitespace-nowrap">
+                    {formatDateDDMMYYYY(p.effective_time, timezone)}
+                  </td>
+                  <td className="px-2.5 py-2 whitespace-nowrap font-medium">
+                    {formatTime12Hour(p.effective_time, timezone)}
+                  </td>
+                  <td className="px-2.5 py-2 font-bold uppercase">{p.type}</td>
+                  <td className="px-2.5 py-2">
+                    <span
+                      className={`inline-block rounded-full px-2 py-0.5 font-semibold capitalize ${
+                        p.status === 'pending'
+                          ? 'bg-amber-50 text-amber-700'
+                          : 'bg-red-50 text-red-700'
+                      }`}
+                    >
+                      {p.status}
+                    </span>
+                    {p.reason && <div className="mt-0.5 text-slate-500">{p.reason}</div>}
+                  </td>
+                  <td className="px-2.5 py-2 text-slate-600">
+                    <PunchLocationBadge punch={p} compact />
+                  </td>
+                  <td className="px-2.5 py-2 whitespace-nowrap text-slate-600">
+                    {p.distance_m !== null ? `${p.distance_m}m` : '—'}
+                  </td>
+                  <td className="px-2.5 py-2 whitespace-nowrap text-slate-600">
+                    {p.match_score ?? '—'}
+                  </td>
+                  <td className="px-2.5 py-2 whitespace-nowrap">
+                    {p.new_device === 1 ? (
+                      <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-700">
+                        Yes
+                      </span>
+                    ) : (
+                      'No'
+                    )}
+                  </td>
+                  <td className="px-2.5 py-2 text-right">{renderPunchActions(p)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  };
+
+  const renderRawPunchesTable = (rows: AdminPunch[], emptyMessage: string) => {
+    const rowRawIds = rows.map((p) => p.id);
+    return (
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
+            <tr>
+              <th className="w-8 px-2.5 py-2.5">
+                <input
+                  type="checkbox"
+                  aria-label="Select all punches"
+                  checked={areAllSelected(rowRawIds)}
+                  onChange={() => toggleSelectIds(rowRawIds)}
+                />
+              </th>
+              <SortableEmployeeHeader sortDir={employeeSort} onToggle={toggleEmployeeSort} />
+              <th className="px-2.5 py-2.5">Type</th>
+              <th className="px-2.5 py-2.5">Date</th>
+              <th className="px-2.5 py-2.5">Time</th>
+              <th className="px-2.5 py-2.5">Status / Reason</th>
+              <th className="px-2.5 py-2.5">Location</th>
+              <th className="px-2.5 py-2.5">Dist</th>
+              <th className="px-2.5 py-2.5">Score</th>
+              <th className="px-2.5 py-2.5">New Device</th>
+              <th className="px-2.5 py-2.5">Flags</th>
+              <th className="px-2.5 py-2.5 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {rows.map((p) => (
+              <tr key={p.id} className="hover:bg-slate-50">
+                <td className="px-2.5 py-2.5">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select punch ${p.id}`}
+                    checked={selectedPunchIds.includes(p.id)}
+                    onChange={() => toggleSelectIds([p.id])}
+                  />
+                </td>
+                <td className="px-2.5 py-2.5 font-semibold text-slate-900">
+                  {p.employee_name}
+                  <div className="font-mono text-[11px] font-normal text-slate-500">
+                    {p.emp_code}
+                  </div>
+                </td>
+                <td className="px-2.5 py-2.5 font-bold uppercase">{p.type}</td>
+                <td className="px-2.5 py-2.5 whitespace-nowrap">
+                  {formatDateDDMMYYYY(p.effective_time, timezone)}
+                </td>
+                <td className="px-2.5 py-2.5 whitespace-nowrap">
+                  <div>{formatTime12Hour(p.effective_time, timezone)}</div>
+                  {p.effective_time !== p.server_time && (
+                    <div className="text-[11px] text-slate-400">
+                      Server: {formatDateTimeDDMMYYYY12Hr(p.server_time, timezone)}
+                    </div>
+                  )}
+                </td>
+                <td className="px-2.5 py-2.5">
+                  <span
+                    className={`inline-block rounded-full px-2 py-0.5 font-semibold capitalize ${
+                      p.status === 'accepted'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : p.status === 'pending'
+                          ? 'bg-amber-50 text-amber-700'
+                          : 'bg-red-50 text-red-700'
+                    }`}
+                  >
+                    {p.status}
+                  </span>
+                  {p.reason && <div className="mt-0.5 text-slate-500">{p.reason}</div>}
+                </td>
+                <td className="px-2.5 py-2.5 text-slate-600">
+                  <PunchLocationBadge punch={p} compact />
+                </td>
+                <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
+                  {p.distance_m !== null ? `${p.distance_m}m` : '—'}
+                </td>
+                <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
+                  {p.match_score ?? '—'}
+                </td>
+                <td className="px-2.5 py-2.5 whitespace-nowrap">
+                  {p.new_device === 1 ? (
+                    <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-700">
+                      Yes
+                    </span>
+                  ) : (
+                    'No'
+                  )}
+                </td>
+                <td className="px-2.5 py-2.5">
+                  <div className="flex flex-wrap gap-1">
+                    {p.source === 'admin' && (
+                      <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                        Admin
+                      </span>
+                    )}
+                    {p.flags &&
+                      p.flags.split(',').map((f) => (
+                        <span
+                          key={f}
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            f.trim() === 'wfh'
+                              ? 'bg-indigo-100 text-indigo-700'
+                              : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          {f}
+                        </span>
+                      ))}
+                  </div>
+                </td>
+                <td className="px-2.5 py-2.5 text-right">{renderPunchActions(p)}</td>
+              </tr>
+            ))}
+            {rows.length === 0 && (
+              <tr>
+                <td colSpan={12} className="px-4 py-8 text-center text-slate-500">
+                  {emptyMessage}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6">
       {error && (
@@ -419,12 +875,24 @@ export function ReviewPunchesTab({
               <option value="pending">Pending</option>
               <option value="rejected">Rejected</option>
             </select>
-            <input
-              type="date"
-              value={dateFilter}
-              onChange={(e) => setDateFilter(e.target.value)}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
-            />
+            <div className="flex items-center gap-1">
+              <input
+                type="date"
+                value={dateFilter}
+                onChange={(e) => setDateFilter(e.target.value)}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+              {dateFilter && (
+                <button
+                  type="button"
+                  onClick={() => setDateFilter('')}
+                  className="rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                  title="Clear date filter"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
             <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
               <input
                 type="checkbox"
@@ -483,375 +951,149 @@ export function ReviewPunchesTab({
           </div>
         )}
 
-        {viewMode === 'sessions' ? (() => {
-          const allSessionPunchIds = sessions.flatMap((s) =>
-            [s.inPunch?.id, s.outPunch?.id].filter((id): id is string => Boolean(id))
-          );
-          const allExceptionIds = exceptions.map((ex) => ex.id);
-          return (
-          <div className="space-y-5">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
-                  <tr>
-                    <th className="w-8 px-2.5 py-2.5">
-                      <input
-                        type="checkbox"
-                        aria-label="Select all session punches"
-                        checked={areAllSelected(allSessionPunchIds)}
-                        onChange={() => toggleSelectIds(allSessionPunchIds)}
-                      />
-                    </th>
-                    <SortableEmployeeHeader sortDir={employeeSort} onToggle={toggleEmployeeSort} />
-                    <th className="px-2.5 py-2.5">Date</th>
-                    <th className="px-2.5 py-2.5">In Time</th>
-                    <th className="px-2.5 py-2.5">Out Time</th>
-                    <th className="px-2.5 py-2.5">Duration</th>
-                    <th className="px-2.5 py-2.5">In / Out Location</th>
-                    <th className="px-2.5 py-2.5">In Dist</th>
-                    <th className="px-2.5 py-2.5">Out Dist</th>
-                    <th className="px-2.5 py-2.5">In Score</th>
-                    <th className="px-2.5 py-2.5">Out Score</th>
-                    <th className="px-2.5 py-2.5">New Device</th>
-                    <th className="px-2.5 py-2.5">Flags</th>
-                    <th className="px-2.5 py-2.5 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {sessions.map((s) => {
-                    const anchor = s.inPunch ?? s.outPunch!;
-                    const sessionPunchIds = [s.inPunch?.id, s.outPunch?.id].filter(
-                      (id): id is string => Boolean(id)
-                    );
-                    const inNew = s.inPunch ? (s.inPunch.new_device === 1 ? 'Yes' : 'No') : '—';
-                    const outNew = s.outPunch ? (s.outPunch.new_device === 1 ? 'Yes' : 'No') : '—';
-                    return (
-                      <tr key={s.sessionId} className="hover:bg-slate-50">
-                        <td className="px-2.5 py-2.5">
-                          <input
-                            type="checkbox"
-                            aria-label={`Select session for ${anchor.employee_name}`}
-                            checked={areAllSelected(sessionPunchIds)}
-                            onChange={() => toggleSelectIds(sessionPunchIds)}
-                          />
-                        </td>
-                        <td className="px-2.5 py-2.5 font-semibold text-slate-900">
-                          {anchor.employee_name}
-                          <div className="font-mono text-[11px] font-normal text-slate-500">
-                            {anchor.emp_code}
-                          </div>
-                        </td>
-                        <td className="px-2.5 py-2.5 whitespace-nowrap font-medium text-slate-700">
-                          {s.dateStr}
-                        </td>
-                        <td className="px-2.5 py-2.5 whitespace-nowrap font-semibold text-emerald-700">
-                          {s.inTimeLabel}
-                        </td>
-                        <td className="px-2.5 py-2.5 whitespace-nowrap font-semibold text-blue-700">
-                          {s.outTimeLabel}
-                        </td>
-                        <td className="px-2.5 py-2.5 whitespace-nowrap font-bold text-slate-900">
-                          {s.durationLabel}
-                        </td>
-                        <td className="px-2.5 py-2.5 text-slate-600">
-                          <div>
-                            <PunchLocationBadge punch={s.inPunch} prefix="In: " compact />
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-slate-400">
-                            <PunchLocationBadge punch={s.outPunch} prefix="Out: " compact />
-                          </div>
-                        </td>
-                        <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
-                          {s.inPunch?.distance_m !== null && s.inPunch?.distance_m !== undefined
-                            ? `${s.inPunch.distance_m}m`
-                            : '—'}
-                        </td>
-                        <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
-                          {s.outPunch?.distance_m !== null && s.outPunch?.distance_m !== undefined
-                            ? `${s.outPunch.distance_m}m`
-                            : '—'}
-                        </td>
-                        <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
-                          {s.inPunch?.match_score ?? '—'}
-                        </td>
-                        <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
-                          {s.outPunch?.match_score ?? '—'}
-                        </td>
-                        <td className="px-2.5 py-2.5 whitespace-nowrap">
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                              inNew === 'Yes' || outNew === 'Yes'
-                                ? 'bg-purple-100 text-purple-700'
-                                : 'bg-slate-100 text-slate-500'
-                            }`}
-                          >
-                            {inNew} / {outNew}
-                          </span>
-                        </td>
-                        <td className="px-2.5 py-2.5">
-                          <div className="flex flex-wrap gap-1">
-                            {s.flags.map((f) => (
-                              <span
-                                key={f}
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                  f === 'admin'
-                                    ? 'bg-blue-100 text-blue-700'
-                                    : f === 'late'
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : f === 'missed_out'
-                                        ? 'bg-red-100 text-red-700'
-                                        : f === 'wfh'
-                                          ? 'bg-indigo-100 text-indigo-700'
-                                          : 'bg-slate-100 text-slate-700'
-                                }`}
-                              >
-                                {f}
-                              </span>
-                            ))}
-                            {s.flags.length === 0 && <span className="text-slate-400">—</span>}
-                          </div>
-                        </td>
-                        <td className="px-2.5 py-2.5 text-right">
-                          <div className="flex flex-col items-end gap-1">
-                            {s.inPunch && renderPunchActions(s.inPunch, 'IN ')}
-                            {s.outPunch && renderPunchActions(s.outPunch, 'OUT ')}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {sessions.length === 0 && (
-                    <tr>
-                      <td colSpan={14} className="px-4 py-8 text-center text-slate-500">
-                        No paired attendance sessions match the current filters.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+        {dateFilter ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                Punches for {formatIsoDateToDDMMYYYY(dateFilter)}
+              </h3>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                {viewMode === 'sessions' ? sessions.length : sortedRawPunches.length}
+              </span>
             </div>
-
-            {exceptions.length > 0 && (
-              <div className="border-t border-slate-100 pt-4">
-                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-red-700">
-                  Rejected &amp; Pending Attempts ({exceptions.length})
-                </h3>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-100 bg-red-50/70 uppercase text-slate-600">
-                      <tr>
-                        <th className="w-8 px-2.5 py-2">
-                          <input
-                            type="checkbox"
-                            aria-label="Select all rejected and pending punches"
-                            checked={areAllSelected(allExceptionIds)}
-                            onChange={() => toggleSelectIds(allExceptionIds)}
-                          />
-                        </th>
-                        <SortableEmployeeHeader
-                          sortDir={employeeSort}
-                          onToggle={toggleEmployeeSort}
-                          className="px-2.5 py-2"
-                        />
-                        <th className="px-2.5 py-2">Date</th>
-                        <th className="px-2.5 py-2">Time</th>
-                        <th className="px-2.5 py-2">Type</th>
-                        <th className="px-2.5 py-2">Status / Reason</th>
-                        <th className="px-2.5 py-2">Location</th>
-                        <th className="px-2.5 py-2">Dist</th>
-                        <th className="px-2.5 py-2">Score</th>
-                        <th className="px-2.5 py-2">New Device</th>
-                        <th className="px-2.5 py-2 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {exceptions.map((p) => (
-                        <tr key={p.id} className="hover:bg-slate-50">
-                          <td className="px-2.5 py-2">
-                            <input
-                              type="checkbox"
-                              aria-label={`Select punch ${p.id}`}
-                              checked={selectedPunchIds.includes(p.id)}
-                              onChange={() => toggleSelectIds([p.id])}
-                            />
-                          </td>
-                          <td className="px-2.5 py-2 font-semibold text-slate-900">
-                            {p.employee_name}{' '}
-                            <span className="font-mono text-[11px] font-normal text-slate-500">
-                              ({p.emp_code})
-                            </span>
-                          </td>
-                          <td className="px-2.5 py-2 whitespace-nowrap">
-                            {formatDateDDMMYYYY(p.effective_time, timezone)}
-                          </td>
-                          <td className="px-2.5 py-2 whitespace-nowrap font-medium">
-                            {formatTime12Hour(p.effective_time, timezone)}
-                          </td>
-                          <td className="px-2.5 py-2 font-bold uppercase">{p.type}</td>
-                          <td className="px-2.5 py-2">
-                            <span
-                              className={`inline-block rounded-full px-2 py-0.5 font-semibold capitalize ${
-                                p.status === 'pending'
-                                  ? 'bg-amber-50 text-amber-700'
-                                  : 'bg-red-50 text-red-700'
-                              }`}
-                            >
-                              {p.status}
-                            </span>
-                            {p.reason && <div className="mt-0.5 text-slate-500">{p.reason}</div>}
-                          </td>
-                          <td className="px-2.5 py-2 text-slate-600">
-                            <PunchLocationBadge punch={p} compact />
-                          </td>
-                          <td className="px-2.5 py-2 whitespace-nowrap text-slate-600">
-                            {p.distance_m !== null ? `${p.distance_m}m` : '—'}
-                          </td>
-                          <td className="px-2.5 py-2 whitespace-nowrap text-slate-600">
-                            {p.match_score ?? '—'}
-                          </td>
-                          <td className="px-2.5 py-2 whitespace-nowrap">
-                            {p.new_device === 1 ? (
-                              <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-700">
-                                Yes
-                              </span>
-                            ) : (
-                              'No'
-                            )}
-                          </td>
-                          <td className="px-2.5 py-2 text-right">{renderPunchActions(p)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+            {viewMode === 'sessions' ? (
+              <div className="space-y-5">
+                {renderSessionsTable(
+                  sessions,
+                  'No paired attendance sessions match the current filters.'
+                )}
+                {exceptions.length > 0 &&
+                  renderExceptionsTable(
+                    exceptions,
+                    `Rejected & Pending Attempts (${exceptions.length})`
+                  )}
               </div>
+            ) : (
+              renderRawPunchesTable(sortedRawPunches, 'No punches match the current filters.')
             )}
           </div>
-          );
-        })() : (() => {
-          const allRawIds = sortedRawPunches.map((p) => p.id);
+        ) : (() => {
+          const todayCount =
+            viewMode === 'sessions' ? todaySessions.length : todayRawPunches.length;
+          const olderPrimaryCount =
+            viewMode === 'sessions' ? olderSessions.length : olderRawPunches.length;
+          const olderYesterdayCount =
+            viewMode === 'sessions' ? yesterdaySessionsCount : yesterdayRawCount;
+          const olderEarlierCount =
+            viewMode === 'sessions'
+              ? olderThanYesterdaySessionsCount
+              : olderThanYesterdayRawCount;
+          const olderHasItems =
+            viewMode === 'sessions'
+              ? olderSessions.length > 0 || olderExceptions.length > 0
+              : olderRawPunches.length > 0;
+          const olderParts: string[] = [];
+          if (olderYesterdayCount > 0) olderParts.push(`${olderYesterdayCount} yesterday`);
+          if (olderEarlierCount > 0) olderParts.push(`${olderEarlierCount} older`);
+          const olderSubtitle = olderParts.join(' · ');
+
           return (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
-                <tr>
-                  <th className="w-8 px-2.5 py-2.5">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all punches"
-                      checked={areAllSelected(allRawIds)}
-                      onChange={() => toggleSelectIds(allRawIds)}
-                    />
-                  </th>
-                  <SortableEmployeeHeader sortDir={employeeSort} onToggle={toggleEmployeeSort} />
-                  <th className="px-2.5 py-2.5">Type</th>
-                  <th className="px-2.5 py-2.5">Date</th>
-                  <th className="px-2.5 py-2.5">Time</th>
-                  <th className="px-2.5 py-2.5">Status / Reason</th>
-                  <th className="px-2.5 py-2.5">Location</th>
-                  <th className="px-2.5 py-2.5">Dist</th>
-                  <th className="px-2.5 py-2.5">Score</th>
-                  <th className="px-2.5 py-2.5">New Device</th>
-                  <th className="px-2.5 py-2.5">Flags</th>
-                  <th className="px-2.5 py-2.5 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {sortedRawPunches.map((p) => (
-                  <tr key={p.id} className="hover:bg-slate-50">
-                    <td className="px-2.5 py-2.5">
-                      <input
-                        type="checkbox"
-                        aria-label={`Select punch ${p.id}`}
-                        checked={selectedPunchIds.includes(p.id)}
-                        onChange={() => toggleSelectIds([p.id])}
-                      />
-                    </td>
-                    <td className="px-2.5 py-2.5 font-semibold text-slate-900">
-                      {p.employee_name}
-                      <div className="font-mono text-[11px] font-normal text-slate-500">
-                        {p.emp_code}
-                      </div>
-                    </td>
-                    <td className="px-2.5 py-2.5 font-bold uppercase">{p.type}</td>
-                    <td className="px-2.5 py-2.5 whitespace-nowrap">
-                      {formatDateDDMMYYYY(p.effective_time, timezone)}
-                    </td>
-                    <td className="px-2.5 py-2.5 whitespace-nowrap">
-                      <div>{formatTime12Hour(p.effective_time, timezone)}</div>
-                      {p.effective_time !== p.server_time && (
-                        <div className="text-[11px] text-slate-400">
-                          Server: {formatDateTimeDDMMYYYY12Hr(p.server_time, timezone)}
-                        </div>
+            <div className="space-y-5">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                      Today&apos;s Punches
+                    </h3>
+                    <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
+                      {todayDisplayStr}
+                    </span>
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                      {todayCount}
+                    </span>
+                  </div>
+                </div>
+
+                {viewMode === 'sessions' ? (
+                  <div className="space-y-5">
+                    {renderSessionsTable(
+                      todaySessions,
+                      'No paired attendance sessions recorded today.'
+                    )}
+                    {todayExceptions.length > 0 &&
+                      renderExceptionsTable(
+                        todayExceptions,
+                        `Today's Rejected & Pending Attempts (${todayExceptions.length})`
                       )}
-                    </td>
-                    <td className="px-2.5 py-2.5">
-                      <span
-                        className={`inline-block rounded-full px-2 py-0.5 font-semibold capitalize ${
-                          p.status === 'accepted'
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : p.status === 'pending'
-                              ? 'bg-amber-50 text-amber-700'
-                              : 'bg-red-50 text-red-700'
-                        }`}
-                      >
-                        {p.status}
-                      </span>
-                      {p.reason && <div className="mt-0.5 text-slate-500">{p.reason}</div>}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-slate-600">
-                      <PunchLocationBadge punch={p} compact />
-                    </td>
-                    <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
-                      {p.distance_m !== null ? `${p.distance_m}m` : '—'}
-                    </td>
-                    <td className="px-2.5 py-2.5 whitespace-nowrap text-slate-600">
-                      {p.match_score ?? '—'}
-                    </td>
-                    <td className="px-2.5 py-2.5 whitespace-nowrap">
-                      {p.new_device === 1 ? (
-                        <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-700">
-                          Yes
-                        </span>
-                      ) : (
-                        'No'
-                      )}
-                    </td>
-                    <td className="px-2.5 py-2.5">
-                      <div className="flex flex-wrap gap-1">
-                        {p.source === 'admin' && (
-                          <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
-                            Admin
-                          </span>
-                        )}
-                        {p.flags &&
-                          p.flags.split(',').map((f) => (
-                            <span
-                              key={f}
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                f.trim() === 'wfh'
-                                  ? 'bg-indigo-100 text-indigo-700'
-                                  : 'bg-slate-100 text-slate-700'
-                              }`}
-                            >
-                              {f}
-                            </span>
-                          ))}
-                      </div>
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right">{renderPunchActions(p)}</td>
-                  </tr>
-                ))}
-                {filteredPunches.length === 0 && (
-                  <tr>
-                    <td colSpan={12} className="px-4 py-8 text-center text-slate-500">
-                      No punches match the current filters.
-                    </td>
-                  </tr>
+                  </div>
+                ) : (
+                  renderRawPunchesTable(todayRawPunches, 'No punches recorded today.')
                 )}
-              </tbody>
-            </table>
-          </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/60">
+                <button
+                  type="button"
+                  disabled={!olderHasItems}
+                  onClick={() => setShowOlderPunches((prev) => !prev)}
+                  aria-expanded={olderHasItems ? showOlderPunches : false}
+                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-slate-100/70 disabled:cursor-default disabled:hover:bg-transparent"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                      Yesterday &amp; Older Punches
+                    </span>
+                    <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                      {olderPrimaryCount}
+                    </span>
+                    {viewMode === 'sessions' && olderExceptions.length > 0 && (
+                      <span className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+                        {olderExceptions.length} rejected/pending
+                      </span>
+                    )}
+                    {olderSubtitle && (
+                      <span className="text-[11px] text-slate-500">{olderSubtitle}</span>
+                    )}
+                  </div>
+                  {olderHasItems ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-slate-600">
+                      {showOlderPunches ? 'Hide' : 'Click to expand'}
+                      {showOlderPunches ? (
+                        <ChevronUp className="h-4 w-4" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4" />
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-slate-400">None</span>
+                  )}
+                </button>
+
+                {showOlderPunches && olderHasItems && (
+                  <div className="space-y-5 rounded-b-xl border-t border-slate-200 bg-white p-3.5">
+                    {viewMode === 'sessions' ? (
+                      <>
+                        {olderSessions.length > 0 &&
+                          renderSessionsTable(
+                            olderSessions,
+                            'No older paired attendance sessions match the current filters.'
+                          )}
+                        {olderExceptions.length > 0 &&
+                          renderExceptionsTable(
+                            olderExceptions,
+                            `Yesterday & Older Rejected & Pending Attempts (${olderExceptions.length})`
+                          )}
+                      </>
+                    ) : (
+                      renderRawPunchesTable(
+                        olderRawPunches,
+                        'No older punches match the current filters.'
+                      )
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
           );
         })()}
       </section>
