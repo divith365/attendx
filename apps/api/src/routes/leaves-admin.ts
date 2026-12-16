@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  canAdminCancelApprovedLeave,
   getLeaveTypeFullLabel,
   getLeaveTypeShortLabel,
   getLocalParts,
@@ -17,6 +18,7 @@ import {
   ensureEmployeeBalanceRow,
   ensureEmployeeCustomBalances,
   getEmployeeLeaveSummary,
+  getEmployeeShiftStartMap,
   getLeavePolicy,
   getSummaryForLeaveType,
   getTenantLeaveSummaries,
@@ -39,7 +41,8 @@ adminLeaveRoutes.get('/overview', async (c) => {
   const session = c.get('session');
   const tenantId = session.tenant_id!;
   const tz = session.timezone;
-  const nowParts = getLocalParts(new Date().toISOString(), tz);
+  const nowIso = new Date().toISOString();
+  const nowParts = getLocalParts(nowIso, tz);
   const currentYear = nowParts.year;
   const currentYm = nowParts.dateStr.slice(0, 7);
 
@@ -48,11 +51,12 @@ adminLeaveRoutes.get('/overview', async (c) => {
     Number.isInteger(rawYear) && rawYear >= 2020 && rawYear <= 2100 ? rawYear : currentYear;
   const statusFilter = (c.req.query('status') || '').trim();
 
-  const [policy, customTypes, holidays, settings] = await Promise.all([
+  const [policy, customTypes, holidays, settings, shiftInfo] = await Promise.all([
     getLeavePolicy(c.env.DB, tenantId),
     listCustomLeaveTypes(c.env.DB, tenantId, false),
     listMandatoryHolidays(c.env.DB, tenantId, year),
     getTenantSettings(c.env.DB, tenantId),
+    getEmployeeShiftStartMap(c.env.DB, tenantId),
   ]);
 
   const balances = await getTenantLeaveSummaries(c.env.DB, tenantId, year, policy, customTypes);
@@ -82,15 +86,35 @@ adminLeaveRoutes.get('/overview', async (c) => {
     .bind(...reqParams)
     .all<LeaveRequest>();
 
+  const requests = requestsRes.results.map((r) => {
+    const shiftStartTime =
+      shiftInfo.byEmployeeId.get(r.employee_id) ?? shiftInfo.defaultStartTime;
+    const cancelCheck =
+      r.status === 'approved'
+        ? canAdminCancelApprovedLeave({
+            fromDate: r.from_date,
+            shiftStartTime,
+            timeZone: tz,
+            nowIso,
+          })
+        : { canCancel: false, shiftStartTime };
+    return {
+      ...r,
+      shift_start_time: cancelCheck.shiftStartTime,
+      can_admin_cancel: cancelCheck.canCancel,
+    };
+  });
+
   return c.json({
     year,
     current_year: currentYear,
     current_ym: currentYm,
+    today_date: nowParts.dateStr,
     policy,
     custom_types: customTypes,
     holidays,
     balances,
-    requests: requestsRes.results,
+    requests,
     weekly_off_days: parseWeeklyOffDays(settings.weekly_off_days),
   });
 });
@@ -1031,4 +1055,119 @@ adminLeaveRoutes.post('/requests/:id/reject', async (c) => {
   return c.json({ request: updated });
 });
 
+adminLeaveRoutes.post('/requests/:id/cancel', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = approveSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid cancellation payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const reqRow = await c.env.DB.prepare(
+    'SELECT * FROM leave_requests WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(id, tenantId)
+    .first<LeaveRequest>();
+  if (!reqRow) return c.json({ error: 'Leave request not found' }, 404);
+  if (reqRow.status !== 'approved') {
+    return c.json(
+      { error: `Only approved leave requests can be cancelled here (current: ${reqRow.status})` },
+      400
+    );
+  }
+
+  const [policy, customTypes, shiftInfo] = await Promise.all([
+    getLeavePolicy(c.env.DB, tenantId),
+    listCustomLeaveTypes(c.env.DB, tenantId, false),
+    getEmployeeShiftStartMap(c.env.DB, tenantId),
+  ]);
+  const shiftStartTime =
+    shiftInfo.byEmployeeId.get(reqRow.employee_id) ?? shiftInfo.defaultStartTime;
+  const nowIso = new Date().toISOString();
+  const cancelCheck = canAdminCancelApprovedLeave({
+    fromDate: reqRow.from_date,
+    shiftStartTime,
+    timeZone: session.timezone,
+    nowIso,
+  });
+
+  if (!cancelCheck.canCancel) {
+    return c.json(
+      {
+        error: `Approved leave cannot be cancelled after shift start (${cancelCheck.shiftStartTime} on ${reqRow.from_date})`,
+      },
+      400
+    );
+  }
+
+  const comment = parsed.data.review_comment?.trim() || null;
+  const nextComment = comment
+    ? comment
+    : reqRow.review_comment
+      ? `${reqRow.review_comment} · Cancelled by Admin`
+      : 'Cancelled by Admin';
+
+  await c.env.DB.prepare(
+    `UPDATE leave_requests
+     SET status = 'cancelled', review_comment = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ?
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(nextComment, session.sub, nowIso, nowIso, id, tenantId)
+    .run();
+
+  const updatedBalance = await getEmployeeLeaveSummary(
+    c.env.DB,
+    tenantId,
+    reqRow.employee_id,
+    reqRow.year,
+    policy,
+    customTypes
+  );
+
+  const typeFull = getLeaveTypeFullLabel(reqRow.leave_type, policy, customTypes);
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    employeeId: reqRow.employee_id,
+    action: 'leave_approved_cancelled',
+    oldValue: {
+      status: reqRow.status,
+      leave_type: reqRow.leave_type,
+      from_date: reqRow.from_date,
+      to_date: reqRow.to_date,
+      days_count: reqRow.days_count,
+    },
+    newValue: {
+      status: 'cancelled',
+      credited_back_days: reqRow.days_count,
+      shift_start_time: cancelCheck.shiftStartTime,
+      review_comment: nextComment,
+    },
+    reason:
+      comment ||
+      `Admin cancelled approved ${typeFull} (${reqRow.from_date} to ${reqRow.to_date}) before shift start; credited back ${reqRow.days_count} day(s)`,
+  });
+
+  const updated = await c.env.DB.prepare(
+    `SELECT r.*,
+            COALESCE(adm.name, sa.name) as reviewed_by_name
+     FROM leave_requests r
+     LEFT JOIN admins adm ON adm.id = r.reviewed_by AND adm.tenant_id = r.tenant_id
+     LEFT JOIN superadmins sa ON sa.id = r.reviewed_by
+     WHERE r.id = ? AND r.tenant_id = ?`
+  )
+    .bind(id, tenantId)
+    .first<LeaveRequest>();
+
+  return c.json({
+    request: updated,
+    credited_back_days: reqRow.days_count,
+    balance: updatedBalance,
+  });
+});
+
 export default adminLeaveRoutes;
+

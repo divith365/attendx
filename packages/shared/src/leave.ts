@@ -1,11 +1,17 @@
-import { addDaysToDateStr, isWeeklyOffDate } from './time.js';
-import type {
-  BuiltinLeaveType,
-  CustomLeaveType,
-  CustomLeaveTypeColor,
-  LeavePolicy,
-  LeaveType,
-  MandatoryHoliday,
+import {
+  addDaysToDateStr,
+  getLocalParts,
+  isWeeklyOffDate,
+  localDateTimeToUtcIso,
+} from './time.js';
+import {
+  DEFAULT_TIMEZONE,
+  type BuiltinLeaveType,
+  type CustomLeaveType,
+  type CustomLeaveTypeColor,
+  type LeavePolicy,
+  type LeaveType,
+  type MandatoryHoliday,
 } from './types.js';
 
 export const LEAVE_TYPE_LABELS: Record<BuiltinLeaveType, string> = {
@@ -104,6 +110,7 @@ export function getLeaveTypeColor(
 export interface MandatoryHolidayPreset {
   date: string; // YYYY-MM-DD
   name: string;
+  mandatory?: boolean;
 }
 
 const YEAR_FESTIVAL_PRESETS: Record<number, Array<{ mmdd: string; name: string }>> = {
@@ -139,21 +146,25 @@ const YEAR_FESTIVAL_PRESETS: Record<number, Array<{ mmdd: string; name: string }
 };
 
 export function getCommonMandatoryHolidayPresets(year: number): MandatoryHolidayPreset[] {
-  const fixed: Array<{ mmdd: string; name: string }> = [
+  const fixed: Array<{ mmdd: string; name: string; mandatory?: boolean }> = [
     { mmdd: '01-01', name: "New Year's Day" },
-    { mmdd: '01-26', name: 'Republic Day' },
+    { mmdd: '01-26', name: 'Republic Day', mandatory: true },
     { mmdd: '04-14', name: 'Ambedkar Jayanti / Vishu' },
-    { mmdd: '05-01', name: 'May Day / Labour Day' },
-    { mmdd: '08-15', name: 'Independence Day' },
-    { mmdd: '10-02', name: 'Gandhi Jayanti' },
-    { mmdd: '11-01', name: 'Kannada Rajyotsava' },
+    { mmdd: '05-01', name: 'May Day / Labour Day', mandatory: true },
+    { mmdd: '08-15', name: 'Independence Day', mandatory: true },
+    { mmdd: '10-02', name: 'Gandhi Jayanti', mandatory: true },
+    { mmdd: '11-01', name: 'Kannada Rajyotsava', mandatory: true },
     { mmdd: '12-25', name: 'Christmas Day' },
   ];
-  const combined = [...fixed, ...(YEAR_FESTIVAL_PRESETS[year] ?? [])];
+  const combined: Array<{ mmdd: string; name: string; mandatory?: boolean }> = [
+    ...fixed,
+    ...(YEAR_FESTIVAL_PRESETS[year] ?? []),
+  ];
   combined.sort((a, b) => a.mmdd.localeCompare(b.mmdd));
   return combined.map((item) => ({
     date: `${year}-${item.mmdd}`,
     name: item.name,
+    mandatory: Boolean(item.mandatory),
   }));
 }
 
@@ -277,3 +288,76 @@ export function calculateLeaveDays(params: {
     excludedNote: noteParts.length > 0 ? `Excludes ${noteParts.join(', ')}` : null,
   };
 }
+
+/**
+ * Employee can delete/cancel a pending leave only before that leave's first calendar day begins.
+ */
+export function canEmployeeCancelPendingLeave(params: {
+  fromDate: string;
+  timeZone?: string;
+  nowIso?: string;
+}): boolean {
+  const { fromDate, timeZone = DEFAULT_TIMEZONE, nowIso = new Date().toISOString() } = params;
+  if (!YMD_REGEX.test(fromDate)) return false;
+  const todayLocal = getLocalParts(nowIso, timeZone).dateStr;
+  return todayLocal < fromDate;
+}
+
+/**
+ * Admin can cancel an already-approved leave only before the employee's shift starts on from_date.
+ */
+export function canAdminCancelApprovedLeave(params: {
+  fromDate: string;
+  shiftStartTime?: string | null;
+  timeZone?: string;
+  nowIso?: string;
+}): { canCancel: boolean; shiftStartTime: string; shiftStartIso: string | null } {
+  const {
+    fromDate,
+    shiftStartTime,
+    timeZone = DEFAULT_TIMEZONE,
+    nowIso = new Date().toISOString(),
+  } = params;
+  const effectiveStart =
+    shiftStartTime && /^\d{2}:\d{2}$/.test(shiftStartTime) ? shiftStartTime : '09:30';
+  if (!YMD_REGEX.test(fromDate)) {
+    return { canCancel: false, shiftStartTime: effectiveStart, shiftStartIso: null };
+  }
+  const shiftStartIso = localDateTimeToUtcIso(fromDate, effectiveStart, timeZone);
+  const canCancel = Date.parse(nowIso) < Date.parse(shiftStartIso);
+  return { canCancel, shiftStartTime: effectiveStart, shiftStartIso };
+}
+
+/**
+ * Expands a leave date range into working YYYY-MM-DD dates (excluding weekly off days and mandatory holidays),
+ * optionally bounded to [minDateYmd, maxDateYmd].
+ */
+export function expandApprovedLeaveWorkingDates(params: {
+  fromDate: string;
+  toDate: string;
+  weeklyOffCsv: string | null | undefined;
+  holidayDates: Set<string>;
+  minDateYmd?: string;
+  maxDateYmd?: string;
+}): string[] {
+  const { fromDate, toDate, weeklyOffCsv, holidayDates, minDateYmd, maxDateYmd } = params;
+  if (!YMD_REGEX.test(fromDate) || !YMD_REGEX.test(toDate) || fromDate > toDate) {
+    return [];
+  }
+  const start = minDateYmd && minDateYmd > fromDate ? minDateYmd : fromDate;
+  const end = maxDateYmd && maxDateYmd < toDate ? maxDateYmd : toDate;
+  if (start > end) return [];
+
+  const dates: string[] = [];
+  let cursor = start;
+  let guard = 0;
+  while (cursor <= end && guard < 366) {
+    guard++;
+    if (!holidayDates.has(cursor) && !isWeeklyOffDate(cursor, weeklyOffCsv)) {
+      dates.push(cursor);
+    }
+    cursor = addDaysToDateStr(cursor, 1);
+  }
+  return dates;
+}
+

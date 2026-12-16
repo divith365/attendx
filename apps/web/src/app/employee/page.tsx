@@ -22,9 +22,11 @@ import {
   checkGeofence,
   formatDisplayDateTime,
   formatDisplayTime,
+  formatLeaveDays,
   formatTenantAppName,
   pairAttendanceSessions,
   resolveEmployeePunchRequirements,
+  type ApprovedLeaveAttendanceEntry,
   type Location,
   type Punch,
   type PunchType,
@@ -82,6 +84,8 @@ interface StatusPayload {
   leave_enabled?: boolean;
   mandatory_holiday_today?: string | null;
   on_leave_today?: string | null;
+  on_leave_today_half_day?: boolean;
+  on_leave_today_session?: string | null;
   is_weekly_off_today?: boolean;
   today_punches: Array<Punch & { location_name?: string | null }>;
   shift: Shift | null;
@@ -130,6 +134,7 @@ export default function EmployeePage() {
   const [statusData, setStatusData] = useState<StatusPayload | null>(null);
   const [descriptors, setDescriptors] = useState<number[][]>([]);
   const [history, setHistory] = useState<Array<Punch & { location_name?: string | null }>>([]);
+  const [leaveHistory, setLeaveHistory] = useState<ApprovedLeaveAttendanceEntry[]>([]);
   const [deviceId, setDeviceId] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [selfRegOpen, setSelfRegOpen] = useState(false);
@@ -178,9 +183,10 @@ export default function EmployeePage() {
     try {
       const [st, hist] = await Promise.all([
         apiRequest<StatusPayload>('/api/me/status'),
-        apiRequest<{ punches: Array<Punch & { location_name?: string | null }> }>(
-          '/api/me/history'
-        ),
+        apiRequest<{
+          punches: Array<Punch & { location_name?: string | null }>;
+          leave_entries?: ApprovedLeaveAttendanceEntry[];
+        }>('/api/me/history'),
       ]);
       const photoReq =
         st.effective_requirements?.photo_required ??
@@ -192,6 +198,7 @@ export default function EmployeePage() {
       lastStatusCheckRef.current = Date.now();
       setStatusData(st);
       setHistory(hist.punches);
+      setLeaveHistory(hist.leave_entries ?? []);
       if (fc) {
         setDescriptors(fc.faces.map((f) => f.descriptor));
       } else if (!photoReq) {
@@ -1063,7 +1070,11 @@ export default function EmployeePage() {
                         ? 'Punched In'
                         : statusData.daily_completed
                           ? 'Completed for Today'
-                          : 'Not Punched In'}
+                          : statusData.on_leave_today
+                            ? statusData.on_leave_today_half_day
+                              ? 'On Half-Day Leave'
+                              : 'On Approved Leave'
+                            : 'Not Punched In'}
                     </p>
                     {openPunch && (
                       <p className="text-xs text-slate-500">
@@ -1674,6 +1685,30 @@ export default function EmployeePage() {
           const { sessions, exceptions } = pairAttendanceSessions(history, tz, 'desc');
           return (
             <div className="space-y-2">
+              {leaveHistory.map((le) => (
+                <div
+                  key={`emp-leave-${le.leave_request_id}-${le.date_ymd}`}
+                  className="flex items-center justify-between gap-2 rounded-2xl border border-teal-200 bg-teal-50/60 p-3.5 shadow-sm"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-teal-950">
+                      <span className="text-xs font-medium text-teal-700">{le.date}</span>
+                      <span>&middot;</span>
+                      <span>On Leave ({le.leave_short})</span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-teal-800">
+                      {le.is_half_day
+                        ? `Half Day (${le.half_day_session === 'second_half' ? 'Second Half' : 'First Half'})`
+                        : le.leave_full}
+                      {le.apply_comment ? ` · ${le.apply_comment}` : ''}
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-full bg-teal-100 px-2.5 py-0.5 text-xs font-semibold text-teal-800">
+                    {formatLeaveDays(le.days_value)}{' '}
+                    {le.days_value === 1 || le.days_value === 0.5 ? 'day' : 'days'}
+                  </span>
+                </div>
+              ))}
               {sessions.map((s) => (
                 <div
                   key={s.sessionId}
@@ -1780,7 +1815,7 @@ export default function EmployeePage() {
                   </div>
                 </div>
               ))}
-              {history.length === 0 && (
+              {history.length === 0 && leaveHistory.length === 0 && (
                 <div className="rounded-2xl bg-white p-8 text-center text-sm text-slate-500">
                   No attendance punches recorded yet.
                 </div>

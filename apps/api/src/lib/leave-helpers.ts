@@ -1,20 +1,28 @@
 import {
+  canAdminCancelApprovedLeave,
   DEFAULT_LEAVE_POLICY,
   DEFAULT_TIMEZONE,
+  expandApprovedLeaveWorkingDates,
+  formatIsoDateToDDMMYYYY,
+  getLeaveTypeFullLabel,
   getLeaveTypeShortLabel,
   getLocalParts,
   isBuiltinLeaveType,
+  localDateTimeToUtcIso,
   roundLeaveDays,
+  type ApprovedLeaveAttendanceEntry,
   type BuiltinLeaveType,
   type CustomLeaveType,
   type EmployeeGender,
   type EmployeeLeaveBalanceRow,
   type EmployeeLeaveBalanceSummary,
   type LeavePolicy,
+  type LeaveRequest,
   type LeaveTypeBalanceSummary,
   type MandatoryHoliday,
 } from '@attendance/shared';
 import { writeAuditLog } from './audit.js';
+import { getTenantSettings } from './punch-helpers.js';
 
 interface EmployeeCustomBalanceRow {
   id: string;
@@ -795,3 +803,173 @@ export async function creditMonthlyLeavesForTenant(
 
   return { creditedCount, currentYm, skipped: false };
 }
+
+/**
+ * Resolves each employee's effective shift start time (HH:mm) plus the tenant's default shift start time.
+ */
+export async function getEmployeeShiftStartMap(
+  db: D1Database,
+  tenantId: string
+): Promise<{ defaultStartTime: string; byEmployeeId: Map<string, string> }> {
+  const [shiftsRes, empsRes] = await Promise.all([
+    db
+      .prepare('SELECT id, start_time FROM shifts WHERE tenant_id = ? ORDER BY created_at ASC')
+      .bind(tenantId)
+      .all<{ id: string; start_time: string }>(),
+    db
+      .prepare('SELECT id, shift_id FROM employees WHERE tenant_id = ?')
+      .bind(tenantId)
+      .all<{ id: string; shift_id: string | null }>(),
+  ]);
+
+  const shiftStartById = new Map(shiftsRes.results.map((s) => [s.id, s.start_time]));
+  const defaultStartTime = shiftsRes.results[0]?.start_time || '09:30';
+  const byEmployeeId = new Map<string, string>();
+  for (const emp of empsRes.results) {
+    byEmployeeId.set(
+      emp.id,
+      (emp.shift_id ? shiftStartById.get(emp.shift_id) : undefined) || defaultStartTime
+    );
+  }
+  return { defaultStartTime, byEmployeeId };
+}
+
+/**
+ * Expands approved leave requests overlapping [fromYmd, toYmd] into per-working-day attendance entries
+ * (excluding weekly off days and mandatory holidays).
+ */
+export async function listApprovedLeaveAttendanceEntries(params: {
+  db: D1Database;
+  tenantId: string;
+  timeZone: string;
+  fromYmd: string;
+  toYmd: string;
+  employeeId?: string;
+  order?: 'asc' | 'desc';
+  includeCancelEligibility?: boolean;
+}): Promise<ApprovedLeaveAttendanceEntry[]> {
+  const {
+    db,
+    tenantId,
+    timeZone = DEFAULT_TIMEZONE,
+    fromYmd,
+    toYmd,
+    employeeId,
+    order = 'desc',
+    includeCancelEligibility = false,
+  } = params;
+
+  const settings = await getTenantSettings(db, tenantId);
+  if (settings.sa_leave_control !== 1) return [];
+
+  const reqWhere = [
+    'r.tenant_id = ?',
+    "r.status = 'approved'",
+    'r.from_date <= ?',
+    'r.to_date >= ?',
+  ];
+  const reqParams: unknown[] = [tenantId, toYmd, fromYmd];
+  if (employeeId) {
+    reqWhere.push('r.employee_id = ?');
+    reqParams.push(employeeId);
+  }
+
+  const fromYear = Number(fromYmd.slice(0, 4));
+  const toYear = Number(toYmd.slice(0, 4));
+
+  const [policy, customTypes, holidaysRes, reqsRes, shiftInfo] = await Promise.all([
+    getLeavePolicy(db, tenantId),
+    listCustomLeaveTypes(db, tenantId, false),
+    db
+      .prepare(
+        'SELECT holiday_date FROM mandatory_holidays WHERE tenant_id = ? AND year >= ? AND year <= ?'
+      )
+      .bind(tenantId, fromYear, toYear)
+      .all<{ holiday_date: string }>(),
+    db
+      .prepare(
+        `SELECT r.*,
+                e.name as employee_name,
+                e.emp_code as emp_code,
+                e.phone as employee_phone,
+                COALESCE(adm.name, sa.name) as reviewed_by_name
+         FROM leave_requests r
+         INNER JOIN employees e ON e.id = r.employee_id AND e.tenant_id = r.tenant_id
+         LEFT JOIN admins adm ON adm.id = r.reviewed_by AND adm.tenant_id = r.tenant_id
+         LEFT JOIN superadmins sa ON sa.id = r.reviewed_by
+         WHERE ${reqWhere.join(' AND ')}`
+      )
+      .bind(...reqParams)
+      .all<LeaveRequest & { employee_phone?: string }>(),
+    includeCancelEligibility ? getEmployeeShiftStartMap(db, tenantId) : Promise.resolve(null),
+  ]);
+
+  if (reqsRes.results.length === 0) return [];
+
+  const holidaySet = new Set(holidaysRes.results.map((h) => h.holiday_date));
+  const nowIso = new Date().toISOString();
+  const entries: ApprovedLeaveAttendanceEntry[] = [];
+
+  for (const r of reqsRes.results) {
+    const workingDates = expandApprovedLeaveWorkingDates({
+      fromDate: r.from_date,
+      toDate: r.to_date,
+      weeklyOffCsv: settings.weekly_off_days,
+      holidayDates: holidaySet,
+      minDateYmd: fromYmd,
+      maxDateYmd: toYmd,
+    });
+    if (workingDates.length === 0) continue;
+
+    const leaveShort = getLeaveTypeShortLabel(r.leave_type, policy, customTypes);
+    const leaveFull = getLeaveTypeFullLabel(r.leave_type, policy, customTypes);
+    const isHalf = r.is_half_day === 1;
+    const daysValue = isHalf ? 0.5 : 1;
+    const shiftStart =
+      shiftInfo?.byEmployeeId.get(r.employee_id) ?? shiftInfo?.defaultStartTime ?? '09:30';
+    const canCancel = includeCancelEligibility
+      ? canAdminCancelApprovedLeave({
+          fromDate: r.from_date,
+          shiftStartTime: shiftStart,
+          timeZone,
+          nowIso,
+        }).canCancel
+      : undefined;
+
+    for (const dateYmd of workingDates) {
+      entries.push({
+        leave_request_id: r.id,
+        employee_id: r.employee_id,
+        employee_name: r.employee_name,
+        emp_code: r.emp_code,
+        phone: r.employee_phone,
+        date_ymd: dateYmd,
+        date: formatIsoDateToDDMMYYYY(dateYmd),
+        sort_time_iso: localDateTimeToUtcIso(dateYmd, '09:00', timeZone),
+        leave_type: r.leave_type,
+        leave_short: leaveShort,
+        leave_full: leaveFull,
+        is_half_day: isHalf,
+        half_day_session: r.half_day_session,
+        days_value: daysValue,
+        apply_comment: r.apply_comment,
+        review_comment: r.review_comment,
+        reviewed_at: r.reviewed_at,
+        reviewed_by_name: r.reviewed_by_name ?? null,
+        can_admin_cancel: canCancel,
+      });
+    }
+  }
+
+  entries.sort((a, b) => {
+    const dCmp =
+      order === 'desc'
+        ? b.date_ymd.localeCompare(a.date_ymd)
+        : a.date_ymd.localeCompare(b.date_ymd);
+    if (dCmp !== 0) return dCmp;
+    return (a.employee_name ?? '').localeCompare(b.employee_name ?? '');
+  });
+
+  return entries;
+}
+

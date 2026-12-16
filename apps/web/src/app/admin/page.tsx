@@ -70,6 +70,7 @@ export default function AdminDashboardPage() {
   const [dashboardTodayYmd, setDashboardTodayYmd] = useState<string | null>(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [dashboardRefreshSeq, setDashboardRefreshSeq] = useState(0);
+  const [pendingLeavesCount, setPendingLeavesCount] = useState(0);
   const lastEmployeesFetchRef = useRef(0);
 
   const loadWorkspace = useCallback(async () => {
@@ -84,6 +85,15 @@ export default function AdminDashboardPage() {
     setLocations(lRes.locations);
     setShifts(sRes.shifts);
     setSettings(setRes.settings);
+    if (setRes.settings.sa_leave_control === 1) {
+      apiRequest<{ requests: Array<{ status: string }> }>('/api/admin/leaves/overview')
+        .then((res) =>
+          setPendingLeavesCount(res.requests.filter((r) => r.status === 'pending').length)
+        )
+        .catch(() => {});
+    } else {
+      setPendingLeavesCount(0);
+    }
   }, []);
 
   const reloadEmployees = useCallback(async () => {
@@ -138,11 +148,18 @@ export default function AdminDashboardPage() {
   const leaveEnabled = settings.sa_leave_control === 1;
   const activeTab: AdminTab = tab === 'leaves' && !leaveEnabled ? 'dashboard' : tab;
 
-  const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+  const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: 'punches', label: 'Punches & Review', icon: <ClipboardCheck className="h-4 w-4" /> },
     ...(leaveEnabled
-      ? [{ id: 'leaves' as AdminTab, label: 'Leaves', icon: <CalendarDays className="h-4 w-4" /> }]
+      ? [
+          {
+            id: 'leaves' as AdminTab,
+            label: 'Leaves',
+            icon: <CalendarDays className="h-4 w-4" />,
+            badge: pendingLeavesCount,
+          },
+        ]
       : []),
     { id: 'employees', label: 'Employees', icon: <Users className="h-4 w-4" /> },
     { id: 'locations', label: 'Locations', icon: <MapPin className="h-4 w-4" /> },
@@ -277,6 +294,7 @@ export default function AdminDashboardPage() {
             refreshSignal={dashboardRefreshSeq}
             onLoadingChange={setDashboardLoading}
             onTodayLoaded={setDashboardTodayYmd}
+            onPendingLeavesChange={setPendingLeavesCount}
             onOpenPunches={() => setTab('punches')}
             onOpenLeaves={() => setTab('leaves')}
             onOpenRules={() => setTab('rules')}
@@ -303,6 +321,7 @@ export default function AdminDashboardPage() {
             tenantAddress={user.tenant_address}
             tenantGst={user.tenant_gst}
             tenantLogoUrl={user.tenant_logo_url}
+            onPendingCountChange={setPendingLeavesCount}
           />
         )}
         {activeTab === 'employees' && (

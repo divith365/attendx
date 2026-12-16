@@ -488,7 +488,31 @@ export interface LeaveRequest {
   reviewed_by: string | null;
   reviewed_by_name?: string | null;
   reviewed_at: string | null;
+  can_admin_cancel?: boolean;
+  shift_start_time?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface ApprovedLeaveAttendanceEntry {
+  leave_request_id: string;
+  employee_id: string;
+  employee_name?: string;
+  emp_code?: string;
+  phone?: string;
+  date_ymd: string; // YYYY-MM-DD in tenant timezone
+  date: string; // DD-MM-YYYY
+  sort_time_iso: string;
+  leave_type: LeaveType;
+  leave_short: string;
+  leave_full: string;
+  is_half_day: boolean;
+  half_day_session: LeaveHalfDaySession | null;
+  days_value: number; // 0.5 or 1
+  apply_comment: string;
+  review_comment: string | null;
+  reviewed_at: string | null;
+  reviewed_by_name?: string | null;
+  can_admin_cancel?: boolean;
 }
 

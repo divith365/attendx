@@ -17,10 +17,12 @@ import {
   formatDateDDMMYYYY,
   formatDateTimeDDMMYYYY12Hr,
   formatIsoDateToDDMMYYYY,
+  formatLeaveDays,
   formatTime12Hour,
   getLocalParts,
   localDateTimeToUtcIso,
   pairAttendanceSessions,
+  type ApprovedLeaveAttendanceEntry,
   type Employee,
   type Location,
   type PairedAttendanceSession,
@@ -85,6 +87,7 @@ export function ReviewPunchesTab({
   onClearPreselect?: () => void;
 }) {
   const [punches, setPunches] = useState<AdminPunch[]>([]);
+  const [leaveEntries, setLeaveEntries] = useState<ApprovedLeaveAttendanceEntry[]>([]);
   const [viewMode, setViewMode] = useState<'sessions' | 'raw'>('sessions');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('');
@@ -138,15 +141,39 @@ export function ReviewPunchesTab({
     if (newDeviceOnly) params.set('new_device', '1');
 
     try {
-      const res = await apiRequest<{ punches: AdminPunch[] }>(
-        `/api/admin/punches?${params.toString()}`
-      );
+      const res = await apiRequest<{
+        punches: AdminPunch[];
+        leave_entries?: ApprovedLeaveAttendanceEntry[];
+      }>(`/api/admin/punches?${params.toString()}`);
       setPunches(res.punches);
+      setLeaveEntries(res.leave_entries ?? []);
       setSelectedPunchIds([]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load punches');
     }
   }, [statusFilter, dateFilter, newDeviceOnly]);
+
+  const handleCancelApprovedLeave = async (entry: ApprovedLeaveAttendanceEntry) => {
+    if (
+      !window.confirm(
+        `Do you really want to cancel this approved ${entry.leave_short} leave for ${
+          entry.employee_name || entry.emp_code
+        } (${entry.date})? Leave balance will be credited back to the employee.`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    try {
+      await apiRequest(`/api/admin/leaves/requests/${entry.leave_request_id}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      await loadPunches();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to cancel approved leave');
+    }
+  };
 
   useEffect(() => {
     loadPunches();
@@ -316,6 +343,15 @@ export function ReviewPunchesTab({
       p.employee_id,
     ])
   );
+  const filteredLeaveEntries = leaveEntries.filter((le) =>
+    matchesSearchQuery(searchQuery, [
+      le.employee_name,
+      le.emp_code,
+      le.phone,
+      employeePhoneMap.get(le.employee_id),
+      le.employee_id,
+    ])
+  );
   const { sessions: pairedSessions, exceptions: pairedExceptions } = pairAttendanceSessions(
     filteredPunches,
     timezone,
@@ -329,6 +365,11 @@ export function ReviewPunchesTab({
   );
   const exceptions = sortByEmployeeName(pairedExceptions, employeeSort, (p) => p.employee_name);
   const sortedRawPunches = sortByEmployeeName(filteredPunches, employeeSort, (p) => p.employee_name);
+  const sortedLeaveEntries = sortByEmployeeName(
+    filteredLeaveEntries,
+    employeeSort,
+    (le) => le.employee_name ?? ''
+  );
 
   const todayDateStr = getLocalParts(new Date().toISOString(), timezone).dateStr;
   const yesterdayDateStr = addDaysToDateStr(todayDateStr, -1);
@@ -365,10 +406,23 @@ export function ReviewPunchesTab({
     yesterdayDateStr,
     timezone
   );
+  const {
+    today: todayLeaves,
+    older: olderLeaves,
+    yesterdayCount: yesterdayLeavesCount,
+    olderThanYesterdayCount: olderThanYesterdayLeavesCount,
+  } = splitTodayAndOlder(
+    sortedLeaveEntries,
+    (le) => le.sort_time_iso,
+    todayDateStr,
+    yesterdayDateStr,
+    timezone
+  );
 
   const renderSessionsTable = (
     rows: PairedAttendanceSession<AdminPunch>[],
-    emptyMessage: string
+    emptyMessage: string,
+    leaveRows: ApprovedLeaveAttendanceEntry[] = []
   ) => {
     const rowPunchIds = rows.flatMap((s) =>
       [s.inPunch?.id, s.outPunch?.id].filter((id): id is string => Boolean(id))
@@ -504,7 +558,94 @@ export function ReviewPunchesTab({
                 </tr>
               );
             })}
-            {rows.length === 0 && (
+            {leaveRows.map((le) => {
+              const halfLabel = le.is_half_day
+                ? `Half Day (${le.half_day_session === 'second_half' ? '2nd Half' : '1st Half'})`
+                : 'Full Day';
+              return (
+                <tr
+                  key={`leave-${le.leave_request_id}-${le.date_ymd}`}
+                  className="bg-teal-50/40 hover:bg-teal-50/70"
+                >
+                  <td className="px-2.5 py-2.5">
+                    <span className="inline-block rounded bg-teal-100 px-1 py-0.5 text-[9px] font-bold uppercase text-teal-800">
+                      LV
+                    </span>
+                  </td>
+                  <td className="px-2.5 py-2.5 font-semibold text-slate-900">
+                    {le.employee_name}
+                    <div className="font-mono text-[11px] font-normal text-slate-500">
+                      {le.emp_code}
+                    </div>
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap font-medium text-slate-700">
+                    {le.date}
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap">
+                    <span className="inline-block rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-bold text-teal-800">
+                      On Leave ({le.leave_short})
+                    </span>
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap text-xs font-medium text-teal-800">
+                    {halfLabel}
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap font-bold text-teal-900">
+                    {formatLeaveDays(le.days_value)}{' '}
+                    {le.days_value === 1 || le.days_value === 0.5 ? 'day' : 'days'}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-slate-600">
+                    <div>{le.apply_comment || `Approved ${le.leave_full}`}</div>
+                    {le.review_comment && (
+                      <div className="mt-0.5 text-[11px] text-slate-400">
+                        Note: {le.review_comment}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-slate-400">—</td>
+                  <td className="px-2.5 py-2.5 text-slate-400">—</td>
+                  <td className="px-2.5 py-2.5 text-slate-400">—</td>
+                  <td className="px-2.5 py-2.5 text-slate-400">—</td>
+                  <td className="px-2.5 py-2.5 text-slate-400">—</td>
+                  <td className="px-2.5 py-2.5">
+                    <div className="flex flex-wrap gap-1">
+                      <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-semibold text-teal-800">
+                        leave
+                      </span>
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                        approved
+                      </span>
+                      {le.is_half_day && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                          half_day
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right">
+                    <div className="flex flex-col items-end gap-1">
+                      <span
+                        title={
+                          le.reviewed_by_name ? `Approved by ${le.reviewed_by_name}` : 'Approved'
+                        }
+                        className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700"
+                      >
+                        Approved
+                      </span>
+                      {le.can_admin_cancel && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCancelApprovedLeave(le)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
+                        >
+                          <X className="h-3 w-3" /> Cancel Leave
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {rows.length === 0 && leaveRows.length === 0 && (
               <tr>
                 <td colSpan={14} className="px-4 py-8 text-center text-slate-500">
                   {emptyMessage}
@@ -616,7 +757,11 @@ export function ReviewPunchesTab({
     );
   };
 
-  const renderRawPunchesTable = (rows: AdminPunch[], emptyMessage: string) => {
+  const renderRawPunchesTable = (
+    rows: AdminPunch[],
+    emptyMessage: string,
+    leaveRows: ApprovedLeaveAttendanceEntry[] = []
+  ) => {
     const rowRawIds = rows.map((p) => p.id);
     return (
       <div className="overflow-x-auto">
@@ -730,7 +875,60 @@ export function ReviewPunchesTab({
                 <td className="px-2.5 py-2.5 text-right">{renderPunchActions(p)}</td>
               </tr>
             ))}
-            {rows.length === 0 && (
+            {leaveRows.map((le) => (
+              <tr
+                key={`raw-leave-${le.leave_request_id}-${le.date_ymd}`}
+                className="bg-teal-50/40 hover:bg-teal-50/70"
+              >
+                <td className="px-2.5 py-2.5">
+                  <span className="inline-block rounded bg-teal-100 px-1 py-0.5 text-[9px] font-bold uppercase text-teal-800">
+                    LV
+                  </span>
+                </td>
+                <td className="px-2.5 py-2.5 font-semibold text-slate-900">
+                  {le.employee_name}
+                  <div className="font-mono text-[11px] font-normal text-slate-500">
+                    {le.emp_code}
+                  </div>
+                </td>
+                <td className="px-2.5 py-2.5 font-bold uppercase text-teal-800">LEAVE</td>
+                <td className="px-2.5 py-2.5 whitespace-nowrap">{le.date}</td>
+                <td className="px-2.5 py-2.5 whitespace-nowrap text-teal-800">
+                  {le.is_half_day ? 'Half Day (0.5d)' : 'Full Day (1d)'}
+                </td>
+                <td className="px-2.5 py-2.5">
+                  <span className="inline-block rounded-full bg-teal-100 px-2 py-0.5 font-semibold text-teal-800">
+                    On Leave ({le.leave_short})
+                  </span>
+                  {le.apply_comment && <div className="mt-0.5 text-slate-500">{le.apply_comment}</div>}
+                </td>
+                <td className="px-2.5 py-2.5 text-slate-500">Approved {le.leave_full}</td>
+                <td className="px-2.5 py-2.5 text-slate-400">—</td>
+                <td className="px-2.5 py-2.5 text-slate-400">—</td>
+                <td className="px-2.5 py-2.5 text-slate-400">—</td>
+                <td className="px-2.5 py-2.5">
+                  <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-semibold text-teal-800">
+                    leave
+                  </span>
+                </td>
+                <td className="px-2.5 py-2.5 text-right">
+                  {le.can_admin_cancel ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleCancelApprovedLeave(le)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
+                    >
+                      <X className="h-3 w-3" /> Cancel Leave
+                    </button>
+                  ) : (
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                      Approved
+                    </span>
+                  )}
+                </td>
+              </tr>
+            ))}
+            {rows.length === 0 && leaveRows.length === 0 && (
               <tr>
                 <td colSpan={12} className="px-4 py-8 text-center text-slate-500">
                   {emptyMessage}
@@ -958,14 +1156,17 @@ export function ReviewPunchesTab({
                 Punches for {formatIsoDateToDDMMYYYY(dateFilter)}
               </h3>
               <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                {viewMode === 'sessions' ? sessions.length : sortedRawPunches.length}
+                {viewMode === 'sessions'
+                  ? sessions.length + sortedLeaveEntries.length
+                  : sortedRawPunches.length + sortedLeaveEntries.length}
               </span>
             </div>
             {viewMode === 'sessions' ? (
               <div className="space-y-5">
                 {renderSessionsTable(
                   sessions,
-                  'No paired attendance sessions match the current filters.'
+                  'No paired attendance sessions match the current filters.',
+                  sortedLeaveEntries
                 )}
                 {exceptions.length > 0 &&
                   renderExceptionsTable(
@@ -974,24 +1175,31 @@ export function ReviewPunchesTab({
                   )}
               </div>
             ) : (
-              renderRawPunchesTable(sortedRawPunches, 'No punches match the current filters.')
+              renderRawPunchesTable(
+                sortedRawPunches,
+                'No punches match the current filters.',
+                sortedLeaveEntries
+              )
             )}
           </div>
         ) : (() => {
           const todayCount =
-            viewMode === 'sessions' ? todaySessions.length : todayRawPunches.length;
+            (viewMode === 'sessions' ? todaySessions.length : todayRawPunches.length) +
+            todayLeaves.length;
           const olderPrimaryCount =
-            viewMode === 'sessions' ? olderSessions.length : olderRawPunches.length;
+            (viewMode === 'sessions' ? olderSessions.length : olderRawPunches.length) +
+            olderLeaves.length;
           const olderYesterdayCount =
-            viewMode === 'sessions' ? yesterdaySessionsCount : yesterdayRawCount;
+            (viewMode === 'sessions' ? yesterdaySessionsCount : yesterdayRawCount) +
+            yesterdayLeavesCount;
           const olderEarlierCount =
-            viewMode === 'sessions'
+            (viewMode === 'sessions'
               ? olderThanYesterdaySessionsCount
-              : olderThanYesterdayRawCount;
+              : olderThanYesterdayRawCount) + olderThanYesterdayLeavesCount;
           const olderHasItems =
             viewMode === 'sessions'
-              ? olderSessions.length > 0 || olderExceptions.length > 0
-              : olderRawPunches.length > 0;
+              ? olderSessions.length > 0 || olderExceptions.length > 0 || olderLeaves.length > 0
+              : olderRawPunches.length > 0 || olderLeaves.length > 0;
           const olderParts: string[] = [];
           if (olderYesterdayCount > 0) olderParts.push(`${olderYesterdayCount} yesterday`);
           if (olderEarlierCount > 0) olderParts.push(`${olderEarlierCount} older`);
@@ -1018,7 +1226,8 @@ export function ReviewPunchesTab({
                   <div className="space-y-5">
                     {renderSessionsTable(
                       todaySessions,
-                      'No paired attendance sessions recorded today.'
+                      'No paired attendance sessions recorded today.',
+                      todayLeaves
                     )}
                     {todayExceptions.length > 0 &&
                       renderExceptionsTable(
@@ -1027,7 +1236,11 @@ export function ReviewPunchesTab({
                       )}
                   </div>
                 ) : (
-                  renderRawPunchesTable(todayRawPunches, 'No punches recorded today.')
+                  renderRawPunchesTable(
+                    todayRawPunches,
+                    'No punches recorded today.',
+                    todayLeaves
+                  )
                 )}
               </div>
 
@@ -1073,10 +1286,11 @@ export function ReviewPunchesTab({
                   <div className="space-y-5 rounded-b-xl border-t border-slate-200 bg-white p-3.5">
                     {viewMode === 'sessions' ? (
                       <>
-                        {olderSessions.length > 0 &&
+                        {(olderSessions.length > 0 || olderLeaves.length > 0) &&
                           renderSessionsTable(
                             olderSessions,
-                            'No older paired attendance sessions match the current filters.'
+                            'No older paired attendance sessions match the current filters.',
+                            olderLeaves
                           )}
                         {olderExceptions.length > 0 &&
                           renderExceptionsTable(
@@ -1087,7 +1301,8 @@ export function ReviewPunchesTab({
                     ) : (
                       renderRawPunchesTable(
                         olderRawPunches,
-                        'No older punches match the current filters.'
+                        'No older punches match the current filters.',
+                        olderLeaves
                       )
                     )}
                   </div>

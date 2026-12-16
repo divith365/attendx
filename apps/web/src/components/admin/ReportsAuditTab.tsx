@@ -27,6 +27,7 @@ interface ReportRow {
   emp_code: string;
   name: string;
   present_days: number;
+  leave_days?: number;
   completed_days: number;
   full_days?: number;
   half_days?: number;
@@ -138,14 +139,27 @@ function parseAuditMeta(log: TenantAuditRow): string[] {
 }
 
 function auditBadgeClass(action: string): string {
-  if (action === 'punch_rejected' || action === 'employee_login_failed') {
+  if (
+    action === 'punch_rejected' ||
+    action === 'employee_login_failed' ||
+    action === 'leave_rejected' ||
+    action === 'leave_approved_cancelled'
+  ) {
     return 'bg-red-100 text-red-700';
   }
-  if (action === 'punch_pending') {
+  if (action === 'punch_pending' || action === 'leave_applied' || action === 'leave_cancelled') {
     return 'bg-amber-100 text-amber-800';
   }
-  if (action === 'punch_accepted' || action === 'employee_login_success') {
+  if (
+    action === 'punch_accepted' ||
+    action === 'employee_login_success' ||
+    action === 'leave_approved' ||
+    action === 'leave_monthly_credit'
+  ) {
     return 'bg-emerald-100 text-emerald-700';
+  }
+  if (action.startsWith('leave_') || action.startsWith('mandatory_holiday_') || action.startsWith('custom_leave_')) {
+    return 'bg-teal-100 text-teal-800';
   }
   if (action === 'employee_logout' || action === 'change_pin') {
     return 'bg-blue-50 text-blue-700';
@@ -330,12 +344,14 @@ export function ReportsAuditTab({
     try {
       const XLSX = await import('xlsx');
       const wb = XLSX.utils.book_new();
+      const hasLeaveSummary = filteredSummary.some((r) => (r.leave_days ?? 0) > 0);
 
       const summarySheetData = filteredSummary.map((r) => ({
         'Emp Code': r.emp_code,
         'Employee Name': r.name,
         Period: periodLabel,
         'Present Days': r.present_days,
+        ...(hasLeaveSummary ? { 'Leave Days': r.leave_days ?? 0 } : {}),
         ...(halfDayRules.enabled
           ? {
               'Full Days': r.full_days ?? 0,
@@ -426,6 +442,7 @@ export function ReportsAuditTab({
       const { jsPDF } = await import('jspdf');
       const autoTableModule = await import('jspdf-autotable');
       const autoTable = autoTableModule.default;
+      const hasLeaveSummary = filteredSummary.some((r) => (r.leave_days ?? 0) > 0);
 
       const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
       const [logoDataUrl, tenantLogo] = await Promise.all([
@@ -461,6 +478,7 @@ export function ReportsAuditTab({
           'Code',
           'Employee',
           'Days',
+          ...(hasLeaveSummary ? ['Leave'] : []),
           ...(halfDayRules.enabled ? ['Full', 'Half', 'Short', 'Payable'] : []),
           'Total',
           'Avg / Work',
@@ -476,6 +494,7 @@ export function ReportsAuditTab({
           r.emp_code,
           r.name,
           String(r.present_days),
+          ...(hasLeaveSummary ? [String(r.leave_days ?? 0)] : []),
           ...(halfDayRules.enabled
             ? [
                 String(r.full_days ?? 0),
@@ -799,97 +818,108 @@ export function ReportsAuditTab({
           </div>
         )}
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
-              <tr>
-                <th className="px-3 py-2.5">Employee</th>
-                <th className="px-3 py-2.5">Present Days</th>
-                {halfDayRules.enabled && (
-                  <>
-                    <th className="px-3 py-2.5">Full</th>
-                    <th className="px-3 py-2.5">Half</th>
-                    <th className="px-3 py-2.5">Short</th>
+        {(() => {
+          const hasLeaveSummary = filteredSummary.some((r) => (r.leave_days ?? 0) > 0);
+          return (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-100 bg-slate-50 uppercase text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2.5">Employee</th>
+                    <th className="px-3 py-2.5">Present Days</th>
+                    {hasLeaveSummary && <th className="px-3 py-2.5 text-teal-700">Leave Days</th>}
+                    {halfDayRules.enabled && (
+                      <>
+                        <th className="px-3 py-2.5">Full</th>
+                        <th className="px-3 py-2.5">Half</th>
+                        <th className="px-3 py-2.5">Short</th>
+                        <th
+                          className="px-3 py-2.5"
+                          title="Full Days (1.0) + Half Days (0.5)"
+                        >
+                          Payable Days
+                        </th>
+                      </>
+                    )}
+                    <th className="px-3 py-2.5">Total Duration</th>
+                    <th className="px-3 py-2.5" title="Total duration divided by days worked">
+                      Avg / Worked Day
+                    </th>
                     <th
                       className="px-3 py-2.5"
-                      title="Full Days (1.0) + Half Days (0.5)"
+                      title="Total duration divided by working days elapsed in the selected duration"
                     >
-                      Payable Days
+                      Avg / Working Day
                     </th>
-                  </>
-                )}
-                <th className="px-3 py-2.5">Total Duration</th>
-                <th className="px-3 py-2.5" title="Total duration divided by days worked">
-                  Avg / Worked Day
-                </th>
-                <th
-                  className="px-3 py-2.5"
-                  title="Total duration divided by working days elapsed in the selected duration"
-                >
-                  Avg / Working Day
-                </th>
-                <th className="px-3 py-2.5">In / Out</th>
-                <th className="px-3 py-2.5">Late</th>
-                <th className="px-3 py-2.5">Missed Out</th>
-                <th className="px-3 py-2.5">Pending</th>
-                <th className="px-3 py-2.5">Rejected</th>
-                <th className="px-3 py-2.5">Manual</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filteredSummary.map((r) => (
-                <tr key={r.employee_id}>
-                  <td className="px-3 py-2.5 font-semibold">
-                    {r.name}{' '}
-                    <span className="font-mono text-[11px] font-normal text-slate-500">
-                      ({r.emp_code})
-                    </span>
-                  </td>
-                  <td className="px-3 py-2.5 font-bold">{r.present_days}</td>
-                  {halfDayRules.enabled && (
-                    <>
+                    <th className="px-3 py-2.5">In / Out</th>
+                    <th className="px-3 py-2.5">Late</th>
+                    <th className="px-3 py-2.5">Missed Out</th>
+                    <th className="px-3 py-2.5">Pending</th>
+                    <th className="px-3 py-2.5">Rejected</th>
+                    <th className="px-3 py-2.5">Manual</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredSummary.map((r) => (
+                    <tr key={r.employee_id}>
+                      <td className="px-3 py-2.5 font-semibold">
+                        {r.name}{' '}
+                        <span className="font-mono text-[11px] font-normal text-slate-500">
+                          ({r.emp_code})
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 font-bold">{r.present_days}</td>
+                      {hasLeaveSummary && (
+                        <td className="px-3 py-2.5 font-semibold text-teal-700">
+                          {r.leave_days ?? 0}
+                        </td>
+                      )}
+                      {halfDayRules.enabled && (
+                        <>
+                          <td className="px-3 py-2.5 font-semibold text-emerald-700">
+                            {r.full_days ?? 0}
+                          </td>
+                          <td className="px-3 py-2.5 font-semibold text-amber-700">
+                            {r.half_days ?? 0}
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-600">{r.short_days ?? 0}</td>
+                          <td className="px-3 py-2.5 font-bold text-indigo-700">
+                            {r.payable_days ?? 0}
+                          </td>
+                        </>
+                      )}
+                      <td className="px-3 py-2.5 font-semibold text-slate-800">{r.total_duration}</td>
+                      <td className="px-3 py-2.5 font-semibold text-blue-700">
+                        {r.avg_duration_worked}
+                      </td>
                       <td className="px-3 py-2.5 font-semibold text-emerald-700">
-                        {r.full_days ?? 0}
+                        {r.avg_duration_period}
                       </td>
-                      <td className="px-3 py-2.5 font-semibold text-amber-700">
-                        {r.half_days ?? 0}
+                      <td className="px-3 py-2.5">
+                        {r.in_count} / {r.out_count}
                       </td>
-                      <td className="px-3 py-2.5 text-slate-600">{r.short_days ?? 0}</td>
-                      <td className="px-3 py-2.5 font-bold text-indigo-700">
-                        {r.payable_days ?? 0}
+                      <td className="px-3 py-2.5 text-amber-700">{r.late_count}</td>
+                      <td className="px-3 py-2.5 text-red-700">{r.missed_out_count}</td>
+                      <td className="px-3 py-2.5">{r.pending_count}</td>
+                      <td className="px-3 py-2.5 text-red-600">{r.rejected_count}</td>
+                      <td className="px-3 py-2.5 text-blue-700">{r.manual_count}</td>
+                    </tr>
+                  ))}
+                  {filteredSummary.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={(halfDayRules.enabled ? 15 : 11) + (hasLeaveSummary ? 1 : 0)}
+                        className="px-3 py-6 text-center text-slate-500"
+                      >
+                        No attendance records match for {periodLabel}.
                       </td>
-                    </>
+                    </tr>
                   )}
-                  <td className="px-3 py-2.5 font-semibold text-slate-800">{r.total_duration}</td>
-                  <td className="px-3 py-2.5 font-semibold text-blue-700">
-                    {r.avg_duration_worked}
-                  </td>
-                  <td className="px-3 py-2.5 font-semibold text-emerald-700">
-                    {r.avg_duration_period}
-                  </td>
-                  <td className="px-3 py-2.5">
-                    {r.in_count} / {r.out_count}
-                  </td>
-                  <td className="px-3 py-2.5 text-amber-700">{r.late_count}</td>
-                  <td className="px-3 py-2.5 text-red-700">{r.missed_out_count}</td>
-                  <td className="px-3 py-2.5">{r.pending_count}</td>
-                  <td className="px-3 py-2.5 text-red-600">{r.rejected_count}</td>
-                  <td className="px-3 py-2.5 text-blue-700">{r.manual_count}</td>
-                </tr>
-              ))}
-              {filteredSummary.length === 0 && (
-                <tr>
-                  <td
-                    colSpan={halfDayRules.enabled ? 15 : 11}
-                    className="px-3 py-6 text-center text-slate-500"
-                  >
-                    No attendance records match for {periodLabel}.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
       </section>
 
       <section className="rounded-2xl bg-white p-5 shadow-sm">
@@ -925,7 +955,7 @@ export function ReportsAuditTab({
               Activity &amp; Security Audit Log
             </h3>
             <p className="text-xs text-slate-500">
-              Employee logins, logouts, punch attempts, fence/face alerts, and admin changes
+              Employee logins, logouts, punch attempts, fence/face alerts, leave actions, and admin changes
             </p>
           </div>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
@@ -960,6 +990,7 @@ export function ReportsAuditTab({
               <option value="all">All Events</option>
               <option value="alerts">Alerts &amp; Failed Attempts</option>
               <option value="punches">Punch Activity</option>
+              <option value="leaves">Leave Actions</option>
               <option value="auth">Login / Logout / PIN</option>
               <option value="admin">Admin Changes</option>
             </select>

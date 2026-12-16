@@ -415,15 +415,34 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
       remaining: 9.5,
     });
 
-    // 9. Employee applies ML and cancels while pending
-    const mlApplyRes = await apiFetch('/api/me/leaves', empJar, {
+    // 9. Employee applies ML for past date (cannot cancel after day started -> 400),
+    // then applies for a future working date and cancels while pending (200)
+    const mlPastRes = await apiFetch('/api/me/leaves', empJar, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         leave_type: 'ml',
         from_date: '2026-06-10',
         to_date: '2026-06-10',
-        apply_comment: 'Routine checkup',
+        apply_comment: 'Past routine checkup',
+      }),
+    });
+    expect(mlPastRes.status).toBe(201);
+    const { request: mlPastReq } = (await mlPastRes.json()) as { request: { id: string } };
+    expect(
+      (await apiFetch(`/api/me/leaves/${mlPastReq.id}/cancel`, empJar, { method: 'POST' })).status
+    ).toBe(400);
+
+    const mlFutureYear = new Date().getUTCFullYear() + 1;
+    const mlFutureDate = `${mlFutureYear}-03-10`; // future working date
+    const mlApplyRes = await apiFetch('/api/me/leaves', empJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        leave_type: 'ml',
+        from_date: mlFutureDate,
+        to_date: mlFutureDate,
+        apply_comment: 'Upcoming routine checkup',
       }),
     });
     expect(mlApplyRes.status).toBe(201);
@@ -568,5 +587,117 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
     });
     expect(delUsedRes.status).toBe(200);
     expect(((await delUsedRes.json()) as { archived?: boolean }).archived).toBe(true);
+
+    // 13. Approved leave immediately appears in Punches & Review, Reports, and Dashboard
+    const punchesOnMay4 = (await (
+      await apiFetch('/api/admin/punches?date=2026-05-04', adminJar)
+    ).json()) as {
+      leave_entries: Array<{ leave_request_id: string; days_value: number; can_admin_cancel?: boolean }>;
+    };
+    expect(punchesOnMay4.leave_entries.some((e) => e.leave_request_id === halfReq.id && e.days_value === 0.5)).toBe(true);
+
+    const reportMay = (await (
+      await apiFetch('/api/admin/reports?from=2026-05-01&to=2026-05-05', adminJar)
+    ).json()) as {
+      summary: Array<{ employee_id: string; leave_days: number }>;
+      sessions: Array<{ session_id: string; status: string }>;
+    };
+    expect(reportMay.summary.find((s) => s.employee_id === empId)?.leave_days).toBe(0.5);
+    expect(reportMay.sessions.some((s) => s.status === 'leave' && s.session_id.includes(halfReq.id))).toBe(true);
+
+    const dashMay = (await (
+      await apiFetch('/api/admin/dashboard?month=2026-05', adminJar)
+    ).json()) as {
+      monthly_employees: Array<{ employee_id: string; by_day: Record<string, string> }>;
+    };
+    expect(dashMay.monthly_employees.find((m) => m.employee_id === empId)?.by_day['4']).toBe('on_leave');
+
+    // Admin cannot cancel an already-started past approved leave -> 400
+    expect(
+      (
+        await apiFetch(`/api/admin/leaves/requests/${halfReq.id}/cancel`, adminJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ review_comment: 'Too late' }),
+        })
+      ).status
+    ).toBe(400);
+
+    // Employee applies for a future working day -> Admin approves -> appears in punches ->
+    // Employee cannot cancel approved leave -> Admin cancels before shift start & credits back balance
+    const futureLeaveDate = `${mlFutureYear}-04-06`;
+    const futureApplyRes = await apiFetch('/api/me/leaves', empJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        leave_type: 'cl',
+        from_date: futureLeaveDate,
+        to_date: futureLeaveDate,
+        apply_comment: 'Future personal day',
+      }),
+    });
+    expect(futureApplyRes.status).toBe(201);
+    const { request: futureReq } = (await futureApplyRes.json()) as { request: { id: string } };
+
+    expect(
+      (
+        await apiFetch(`/api/admin/leaves/requests/${futureReq.id}/approve`, adminJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ review_comment: 'Approved ahead of time' }),
+        })
+      ).status
+    ).toBe(200);
+
+    // Verify Employee cannot cancel an already-approved leave
+    expect(
+      (await apiFetch(`/api/me/leaves/${futureReq.id}/cancel`, empJar, { method: 'POST' })).status
+    ).toBe(400);
+
+    // Verify Admin sees it with can_admin_cancel = true in Punches & Overview
+    const futurePunches = (await (
+      await apiFetch(`/api/admin/punches?date=${futureLeaveDate}`, adminJar)
+    ).json()) as {
+      leave_entries: Array<{ leave_request_id: string; can_admin_cancel?: boolean }>;
+    };
+    expect(
+      futurePunches.leave_entries.some(
+        (e) => e.leave_request_id === futureReq.id && e.can_admin_cancel === true
+      )
+    ).toBe(true);
+
+    // Admin cancels the approved future leave before shift start
+    const adminCancelRes = await apiFetch(
+      `/api/admin/leaves/requests/${futureReq.id}/cancel`,
+      adminJar,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ review_comment: 'Project meeting moved' }),
+      }
+    );
+    expect(adminCancelRes.status).toBe(200);
+    const cancelJson = (await adminCancelRes.json()) as {
+      request: { status: string };
+      credited_back_days: number;
+      balance: { cl: { allocated: number; used: number; remaining: number } };
+    };
+    expect(cancelJson.request.status).toBe('cancelled');
+    expect(cancelJson.credited_back_days).toBe(1);
+    expect(cancelJson.balance.cl.used).toBe(0);
+    expect(cancelJson.balance.cl.remaining).toBe(cancelJson.balance.cl.allocated);
+
+    // Verify it is removed from Punches & logged in Audit Log under category=leaves
+    const futurePunchesAfter = (await (
+      await apiFetch(`/api/admin/punches?date=${futureLeaveDate}`, adminJar)
+    ).json()) as { leave_entries: Array<{ leave_request_id: string }> };
+    expect(futurePunchesAfter.leave_entries.some((e) => e.leave_request_id === futureReq.id)).toBe(false);
+
+    const auditLeaves = (await (
+      await apiFetch('/api/admin/audit?category=leaves&limit=50', adminJar)
+    ).json()) as { logs: Array<{ action: string }> };
+    expect(auditLeaves.logs.some((l) => l.action === 'leave_approved_cancelled')).toBe(true);
+    expect(auditLeaves.logs.some((l) => l.action === 'leave_approved')).toBe(true);
+    expect(auditLeaves.logs.some((l) => l.action === 'leave_cancelled')).toBe(true);
   }, 30_000);
 });

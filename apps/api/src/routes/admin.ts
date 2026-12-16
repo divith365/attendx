@@ -1,11 +1,13 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  addDaysToDateStr,
   classifyDailyAttendance,
   computeNextEmpCode,
   DEFAULT_EMP_CODE_START,
   deriveDefaultPinFromPhone,
   deriveTenantShortName,
+  expandApprovedLeaveWorkingDates,
   formatDateDDMMYYYY,
   formatDateTimeDDMMYYYY12Hr,
   formatDurationMs,
@@ -13,6 +15,7 @@ import {
   formatPunchLocationText,
   formatTenantAppName,
   formatTime12Hour,
+  getLeaveTypeFullLabel,
   getLeaveTypeShortLabel,
   getLocalParts,
   isValidEmpCodeStart,
@@ -24,13 +27,18 @@ import {
   parseStaticIpsInput,
   parseWeeklyOffDays,
   PHONE_FORMAT_ERROR,
+  roundLeaveDays,
   toCsv,
   type Punch,
 } from '@attendance/shared';
 import type { AppEnv } from '../types.js';
 import { hashSecret, signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
-import { getLeavePolicy, listCustomLeaveTypes } from '../lib/leave-helpers.js';
+import {
+  getLeavePolicy,
+  listApprovedLeaveAttendanceEntries,
+  listCustomLeaveTypes,
+} from '../lib/leave-helpers.js';
 import {
   appendFlag,
   computeDescriptorSpread,
@@ -2239,7 +2247,25 @@ adminRoutes.get('/punches', async (c) => {
     }))
   );
 
-  return c.json({ punches });
+  const includeLeaves = (!status || status === 'accepted') && !(newDevice === '1' || newDevice === 'true');
+  const todayLocal = getLocalParts(new Date().toISOString(), session.timezone).dateStr;
+  const leaveFromYmd =
+    date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : addDaysToDateStr(todayLocal, -60);
+  const leaveToYmd = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : todayLocal;
+  const leaveEntries = includeLeaves
+    ? await listApprovedLeaveAttendanceEntries({
+        db: c.env.DB,
+        tenantId,
+        timeZone: session.timezone,
+        fromYmd: leaveFromYmd,
+        toYmd: leaveToYmd,
+        employeeId: employeeId || undefined,
+        order: 'desc',
+        includeCancelEligibility: true,
+      })
+    : [];
+
+  return c.json({ punches, leave_entries: leaveEntries });
 });
 
 adminRoutes.post('/punches/:id/approve', async (c) => {
@@ -2620,6 +2646,10 @@ adminRoutes.get('/audit', async (c) => {
     where.push(
       `a.action IN ('employee_login_success', 'employee_login_failed', 'employee_logout', 'change_pin')`
     );
+  } else if (category === 'leaves') {
+    where.push(
+      `a.action IN ('leave_applied', 'leave_cancelled', 'leave_approved', 'leave_rejected', 'leave_approved_cancelled', 'leave_policy_updated', 'mandatory_holiday_added', 'mandatory_holiday_deleted', 'custom_leave_type_created', 'custom_leave_type_updated', 'custom_leave_type_archived', 'custom_leave_type_deleted', 'leave_balance_updated', 'leave_monthly_credit')`
+    );
   } else if (category === 'admin') {
     where.push(`a.actor_type IN ('admin', 'superadmin')`);
   }
@@ -2793,6 +2823,18 @@ adminRoutes.get('/reports', async (c) => {
   ]);
 
   const effectiveEndDateStr = endDateStr > todayStr ? todayStr : endDateStr;
+  const leaveEntries =
+    settings.sa_leave_control === 1
+      ? await listApprovedLeaveAttendanceEntries({
+          db: c.env.DB,
+          tenantId,
+          timeZone: session.timezone,
+          fromYmd: startDateStr,
+          toYmd: effectiveEndDateStr,
+          employeeId: employeeId && employeeId !== 'all' ? employeeId : undefined,
+          order: 'asc',
+        })
+      : [];
   const isPartialPeriod = effectiveEndDateStr < endDateStr;
   const { calendarDays: elapsedCalendarDays, workingDays: elapsedWorkingDays } = countPeriodDays(
     startDateStr,
@@ -2963,6 +3005,15 @@ adminRoutes.get('/reports', async (c) => {
     empDayCounts.set(empId, counts);
   }
 
+  const matchedLeaveEntries = leaveEntries.filter((le) => matchedEmpIds.has(le.employee_id));
+  const leaveDaysByEmp = new Map<string, number>();
+  for (const le of matchedLeaveEntries) {
+    leaveDaysByEmp.set(
+      le.employee_id,
+      roundLeaveDays((leaveDaysByEmp.get(le.employee_id) ?? 0) + le.days_value)
+    );
+  }
+
   const periodWorkingDenom = elapsedWorkingDays > 0 ? elapsedWorkingDays : elapsedCalendarDays;
 
   const summary = Array.from(summaryMap.values()).map((s) => {
@@ -2977,6 +3028,7 @@ adminRoutes.get('/reports', async (c) => {
       emp_code: s.emp_code,
       name: s.name,
       present_days: s.present_days.size,
+      leave_days: leaveDaysByEmp.get(s.employee_id) ?? 0,
       completed_days: s.completed_days.size,
       full_days: counts.fullDays,
       half_days: counts.halfDays,
@@ -3005,7 +3057,7 @@ adminRoutes.get('/reports', async (c) => {
   const formatNewDev = (p: (typeof filteredPunches)[number] | null) =>
     p ? (p.new_device === 1 ? 'Yes' : 'No') : '—';
 
-  const sessions = pairedSessions.map((s) => {
+  const punchSessions = pairedSessions.map((s) => {
     const emp = empMap.get(s.employeeId);
     return {
       session_id: s.sessionId,
@@ -3028,8 +3080,42 @@ adminRoutes.get('/reports', async (c) => {
       out_new_device: formatNewDev(s.outPunch),
       manual_entry: s.isManual ? 'Yes' : 'No',
       flags: s.flags.join(', '),
+      _sortKey: `${s.dateStr.split('-').reverse().join('-')}_${emp?.emp_code ?? ''}_0`,
     };
   });
+
+  const leaveSessions = matchedLeaveEntries.map((le) => {
+    const halfNote = le.is_half_day
+      ? `Half Day (${le.half_day_session === 'second_half' ? '2nd Half' : '1st Half'})`
+      : 'Full Day';
+    return {
+      session_id: `leave-${le.leave_request_id}-${le.date_ymd}`,
+      emp_code: le.emp_code ?? '',
+      employee_name: le.employee_name ?? '',
+      date: le.date,
+      in_time: `On Leave (${le.leave_short})`,
+      out_time: halfNote,
+      duration: `${le.days_value} ${le.days_value === 1 || le.days_value === 0.5 ? 'day' : 'days'}`,
+      duration_minutes: null as number | null,
+      day_type: `Leave (${le.leave_short})`,
+      status: 'leave',
+      in_location: le.apply_comment || `Approved ${le.leave_full}`,
+      out_location: le.review_comment || '—',
+      in_distance_m: null as number | null,
+      out_distance_m: null as number | null,
+      in_match_score: null as number | null,
+      out_match_score: null as number | null,
+      in_new_device: '—',
+      out_new_device: '—',
+      manual_entry: 'No',
+      flags: ['leave', 'approved', ...(le.is_half_day ? ['half_day'] : [])].join(', '),
+      _sortKey: `${le.date_ymd}_${le.emp_code ?? ''}_1`,
+    };
+  });
+
+  const sessions = [...punchSessions, ...leaveSessions]
+    .sort((a, b) => a._sortKey.localeCompare(b._sortKey))
+    .map(({ _sortKey: _, ...rest }) => rest);
 
   const exceptions = rawExceptions.map((p) => {
     const emp = empMap.get(p.employee_id);
@@ -3222,6 +3308,12 @@ adminRoutes.get('/dashboard', async (c) => {
     getTenantSettings(c.env.DB, tenantId),
   ]);
 
+  const fiveDayStart = addDaysToDateStr(today, -4);
+  const targetStart = `${targetMonth}-01`;
+  const targetEnd = `${targetMonth}-31`;
+  const leaveRangeStart = fiveDayStart < targetStart ? fiveDayStart : targetStart;
+  const leaveRangeEnd = today > targetEnd ? today : targetEnd;
+
   const leaveEnabled = settings.sa_leave_control === 1;
   const [holidaysRes, approvedLeavesRes, pendingLeavesRow] = leaveEnabled
     ? await Promise.all([
@@ -3233,12 +3325,20 @@ adminRoutes.get('/dashboard', async (c) => {
           .bind(tenantId, Number(today.slice(0, 4)), Number(targetMonth.slice(0, 4)))
           .all<{ holiday_date: string; name: string }>(),
         c.env.DB.prepare(
-          `SELECT employee_id, leave_type, from_date, to_date
+          `SELECT employee_id, leave_type, from_date, to_date, is_half_day, half_day_session, apply_comment
            FROM leave_requests
            WHERE tenant_id = ? AND status = 'approved' AND from_date <= ? AND to_date >= ?`
         )
-          .bind(tenantId, `${targetMonth}-31`, `${targetMonth}-01`)
-          .all<{ employee_id: string; leave_type: string; from_date: string; to_date: string }>(),
+          .bind(tenantId, leaveRangeEnd, leaveRangeStart)
+          .all<{
+            employee_id: string;
+            leave_type: string;
+            from_date: string;
+            to_date: string;
+            is_half_day: number;
+            half_day_session: string | null;
+            apply_comment: string;
+          }>(),
         c.env.DB.prepare(
           `SELECT COUNT(*) as cnt
            FROM leave_requests
@@ -3250,37 +3350,60 @@ adminRoutes.get('/dashboard', async (c) => {
     : [{ results: [] }, { results: [] }, { cnt: 0 }];
 
   const holidayNameByDate = new Map(holidaysRes.results.map((h) => [h.holiday_date, h.name]));
+  const holidayDateSet = new Set(holidaysRes.results.map((h) => h.holiday_date));
   const mandatoryHolidayTodayName = holidayNameByDate.get(today) ?? null;
   const isMandatoryHolidayToday = Boolean(mandatoryHolidayTodayName);
   const pendingLeavesCount = pendingLeavesRow?.cnt ?? 0;
 
-  // Also load approved leaves covering today if targetMonth differs from today's month
-  const todayApprovedLeaves = leaveEnabled
-    ? targetMonth === today.slice(0, 7)
-      ? approvedLeavesRes.results.filter((l) => l.from_date <= today && l.to_date >= today)
-      : (
-          await c.env.DB.prepare(
-            `SELECT employee_id, leave_type, from_date, to_date
-             FROM leave_requests
-             WHERE tenant_id = ? AND status = 'approved' AND from_date <= ? AND to_date >= ?`
-          )
-            .bind(tenantId, today, today)
-            .all<{ employee_id: string; leave_type: string; from_date: string; to_date: string }>()
-        ).results
-    : [];
   const [dashLeavePolicy, dashCustomLeaveTypes] =
-    leaveEnabled && todayApprovedLeaves.length > 0
+    leaveEnabled && approvedLeavesRes.results.length > 0
       ? await Promise.all([
           getLeavePolicy(c.env.DB, tenantId),
           listCustomLeaveTypes(c.env.DB, tenantId, false),
         ])
       : [null, []];
-  const todayLeaveByEmp = new Map(
-    todayApprovedLeaves.map((l) => [
-      l.employee_id,
-      getLeaveTypeShortLabel(l.leave_type, dashLeavePolicy, dashCustomLeaveTypes),
-    ])
-  );
+
+  const approvedLeaveByDateEmp = new Map<string, Map<string, string>>();
+  const todayLeaveDetailByEmp = new Map<
+    string,
+    {
+      leave_type: string;
+      leave_full: string;
+      is_half_day: boolean;
+      half_day_session: string | null;
+      apply_comment: string;
+    }
+  >();
+  for (const l of approvedLeavesRes.results) {
+    const shortLabel = getLeaveTypeShortLabel(l.leave_type, dashLeavePolicy, dashCustomLeaveTypes);
+    const fullLabel = getLeaveTypeFullLabel(l.leave_type, dashLeavePolicy, dashCustomLeaveTypes);
+    const workingDates = expandApprovedLeaveWorkingDates({
+      fromDate: l.from_date,
+      toDate: l.to_date,
+      weeklyOffCsv: settings.weekly_off_days,
+      holidayDates: holidayDateSet,
+      minDateYmd: leaveRangeStart,
+      maxDateYmd: leaveRangeEnd,
+    });
+    for (const dStr of workingDates) {
+      let dayMap = approvedLeaveByDateEmp.get(dStr);
+      if (!dayMap) {
+        dayMap = new Map<string, string>();
+        approvedLeaveByDateEmp.set(dStr, dayMap);
+      }
+      dayMap.set(l.employee_id, shortLabel);
+      if (dStr === today) {
+        todayLeaveDetailByEmp.set(l.employee_id, {
+          leave_type: shortLabel,
+          leave_full: fullLabel,
+          is_half_day: l.is_half_day === 1,
+          half_day_session: l.half_day_session,
+          apply_comment: l.apply_comment || '',
+        });
+      }
+    }
+  }
+  const todayLeaveByEmp = approvedLeaveByDateEmp.get(today) ?? new Map<string, string>();
 
   const weeklyOffDays = parseWeeklyOffDays(settings.weekly_off_days);
   const isWeeklyOffToday = isWeeklyOffDate(today, settings.weekly_off_days);
@@ -3437,9 +3560,12 @@ adminRoutes.get('/dashboard', async (c) => {
   const summarizeDay = (dateStr: string) => {
     const empMap = byDateEmp.get(dateStr) ?? emptyDayMap;
     const isOff = isWeeklyOffDate(dateStr, settings.weekly_off_days);
+    const isHoliday = holidayDateSet.has(dateStr);
+    const dayLeaves = approvedLeaveByDateEmp.get(dateStr);
     let present = 0;
     let late = 0;
     let pending = 0;
+    let onLeave = 0;
     for (const emp of activeEmployees) {
       const list = empMap.get(emp.id) ?? [];
       const accIn = list.filter((p) => p.type === 'in' && p.status === 'accepted');
@@ -3457,14 +3583,18 @@ adminRoutes.get('/dashboard', async (c) => {
         }
       } else if (list.some((p) => p.type === 'in' && p.status === 'pending')) {
         pending++;
+      } else if (!isOff && !isHoliday && dayLeaves?.has(emp.id)) {
+        onLeave++;
       }
     }
-    const unpunched = Math.max(0, activeEmployees.length - present - pending);
+    const unpunched = Math.max(0, activeEmployees.length - present - pending - onLeave);
     return {
       is_weekly_off: isOff,
+      is_holiday: isHoliday,
       present_count: present,
-      absent_count: isOff ? 0 : unpunched,
-      weekly_off_count: isOff ? unpunched : 0,
+      on_leave_count: onLeave,
+      absent_count: isOff || isHoliday ? 0 : unpunched,
+      weekly_off_count: isOff || isHoliday ? unpunched : 0,
       late_count: late,
       pending_count: pending,
     };
@@ -3476,7 +3606,9 @@ adminRoutes.get('/dashboard', async (c) => {
     date: string;
     label: string;
     is_weekly_off: boolean;
+    is_holiday?: boolean;
     present_count: number;
+    on_leave_count?: number;
     absent_count: number;
     weekly_off_count: number;
     late_count: number;
@@ -3504,7 +3636,9 @@ adminRoutes.get('/dashboard', async (c) => {
     date: string;
     is_future: boolean;
     is_weekly_off: boolean;
+    is_holiday?: boolean;
     present_count: number;
+    on_leave_count?: number;
     absent_count: number;
     weekly_off_count: number;
     late_count: number;
@@ -3515,13 +3649,16 @@ adminRoutes.get('/dashboard', async (c) => {
     const dateStr = `${my}-${String(mm).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     const isFuture = dateStr > today;
     const isOff = isWeeklyOffDate(dateStr, settings.weekly_off_days);
+    const isHoliday = holidayDateSet.has(dateStr);
     if (isFuture) {
       monthlyDaily.push({
         day,
         date: dateStr,
         is_future: true,
         is_weekly_off: isOff,
+        is_holiday: isHoliday,
         present_count: 0,
+        on_leave_count: 0,
         absent_count: 0,
         weekly_off_count: 0,
         late_count: 0,
@@ -3537,7 +3674,9 @@ adminRoutes.get('/dashboard', async (c) => {
     }
   }
 
-  const workingElapsedCount = monthlyDaily.filter((d) => !d.is_future && !d.is_weekly_off).length;
+  const workingElapsedCount = monthlyDaily.filter(
+    (d) => !d.is_future && !d.is_weekly_off && !d.is_holiday
+  ).length;
   const monthlyEmployees = activeEmployees.map((emp) => {
     let presentDays = 0;
     let lateDays = 0;
@@ -3545,7 +3684,14 @@ adminRoutes.get('/dashboard', async (c) => {
     let weeklyOffWorkedDays = 0;
     const byDay: Record<
       string,
-      'present' | 'late' | 'pending' | 'absent' | 'weekly_off' | 'weekly_off_work' | 'future'
+      | 'present'
+      | 'late'
+      | 'pending'
+      | 'absent'
+      | 'weekly_off'
+      | 'weekly_off_work'
+      | 'on_leave'
+      | 'future'
     > = {};
 
     for (const d of monthlyDaily) {
@@ -3563,7 +3709,7 @@ adminRoutes.get('/dashboard', async (c) => {
             .map((s) => s.trim())
             .includes('late')
         );
-        if (d.is_weekly_off) {
+        if (d.is_weekly_off || d.is_holiday) {
           weeklyOffWorkedDays++;
           byDay[String(d.day)] = 'weekly_off_work';
         } else if (isLate) {
@@ -3574,8 +3720,10 @@ adminRoutes.get('/dashboard', async (c) => {
         }
       } else if (list.some((p) => p.type === 'in' && p.status === 'pending')) {
         byDay[String(d.day)] = 'pending';
-      } else if (d.is_weekly_off) {
+      } else if (d.is_weekly_off || d.is_holiday) {
         byDay[String(d.day)] = 'weekly_off';
+      } else if (approvedLeaveByDateEmp.get(d.date)?.has(emp.id)) {
+        byDay[String(d.day)] = 'on_leave';
       } else {
         absentDays++;
         byDay[String(d.day)] = 'absent';
@@ -3602,6 +3750,27 @@ adminRoutes.get('/dashboard', async (c) => {
     };
   });
 
+  const punchedInIdSet = new Set(alreadyInEmployees.map((e) => e.employee_id));
+  const onLeaveEmployees = activeEmployees
+    .filter((emp) => todayLeaveDetailByEmp.has(emp.id))
+    .map((emp) => {
+      const info = todayLeaveDetailByEmp.get(emp.id)!;
+      return {
+        employee_id: emp.id,
+        emp_code: emp.emp_code,
+        name: emp.name,
+        phone: emp.phone,
+        shift_name: emp.shift_name,
+        shift_start: emp.shift_start,
+        leave_type: info.leave_type,
+        leave_full: info.leave_full,
+        is_half_day: info.is_half_day,
+        half_day_session: info.half_day_session,
+        apply_comment: info.apply_comment,
+        punched_in_today: punchedInIdSet.has(emp.id),
+      };
+    });
+
   return c.json({
     today,
     month: targetMonth,
@@ -3621,7 +3790,7 @@ adminRoutes.get('/dashboard', async (c) => {
         (e) => e.status_today === 'absent' || e.status_today === 'rejected_attempt'
       ).length,
       weekly_off_today_count: weeklyOffTodayCount,
-      on_leave_today_count: onLeaveTodayCount,
+      on_leave_today_count: onLeaveEmployees.length,
       pending_leaves_count: pendingLeavesCount,
       pending_today_count: pendingTodayCount,
       pending_review_total: pendingReviewTotal,
@@ -3629,6 +3798,7 @@ adminRoutes.get('/dashboard', async (c) => {
     },
     already_in_employees: alreadyInEmployees,
     not_in_yet_employees: notInYetEmployees,
+    on_leave_employees: onLeaveEmployees,
     last_5_days: last5Days,
     monthly_daily: monthlyDaily,
     monthly_employees: monthlyEmployees,

@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import {
+  addDaysToDateStr,
   checkGeofence,
   euclideanDistance,
   evaluatePunchInShift,
@@ -17,7 +18,11 @@ import {
 import type { AppEnv } from '../types.js';
 import { signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
-import { getLeavePolicy, listCustomLeaveTypes } from '../lib/leave-helpers.js';
+import {
+  getLeavePolicy,
+  listApprovedLeaveAttendanceEntries,
+  listCustomLeaveTypes,
+} from '../lib/leave-helpers.js';
 import {
   appendFlag,
   computeDescriptorSpread,
@@ -424,13 +429,13 @@ employeeRoutes.get('/me/status', async (c) => {
           .bind(tenantId, todayLocal)
           .first<{ name: string }>(),
         c.env.DB.prepare(
-          `SELECT leave_type FROM leave_requests
+          `SELECT leave_type, is_half_day, half_day_session FROM leave_requests
            WHERE tenant_id = ? AND employee_id = ? AND status = 'approved'
              AND from_date <= ? AND to_date >= ?
            LIMIT 1`
         )
           .bind(tenantId, session.sub, todayLocal, todayLocal)
-          .first<{ leave_type: string }>(),
+          .first<{ leave_type: string; is_half_day: number; half_day_session: string | null }>(),
       ])
     : [null, null];
 
@@ -462,6 +467,8 @@ employeeRoutes.get('/me/status', async (c) => {
     leave_enabled: leaveEnabled,
     mandatory_holiday_today: todayHoliday ? todayHoliday.name : null,
     on_leave_today: onLeaveTodayLabel,
+    on_leave_today_half_day: todayLeave ? todayLeave.is_half_day === 1 : false,
+    on_leave_today_session: todayLeave?.half_day_session ?? null,
     is_weekly_off_today: isWeeklyOffDate(todayLocal, settings.weekly_off_days),
     weekly_off_days: parseWeeklyOffDays(settings.weekly_off_days),
     today_punches: todayPunches,
@@ -475,17 +482,30 @@ employeeRoutes.get('/me/history', async (c) => {
   const session = c.get('session');
   const tenantId = session.tenant_id!;
   const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || 50)));
+  const todayLocal = getLocalParts(new Date().toISOString(), session.timezone).dateStr;
+  const fromYmd = addDaysToDateStr(todayLocal, -60);
 
-  const rows = await c.env.DB.prepare(
-    `SELECT p.*, l.name as location_name
-     FROM punches p
-     LEFT JOIN locations l ON l.id = p.location_id
-     WHERE p.tenant_id = ? AND p.employee_id = ?
-     ORDER BY p.effective_time DESC, p.created_at DESC
-     LIMIT ?`
-  )
-    .bind(tenantId, session.sub, limit)
-    .all<Punch & { location_name: string | null }>();
+  const [rows, leaveEntries] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT p.*, l.name as location_name
+       FROM punches p
+       LEFT JOIN locations l ON l.id = p.location_id
+       WHERE p.tenant_id = ? AND p.employee_id = ?
+       ORDER BY p.effective_time DESC, p.created_at DESC
+       LIMIT ?`
+    )
+      .bind(tenantId, session.sub, limit)
+      .all<Punch & { location_name: string | null }>(),
+    listApprovedLeaveAttendanceEntries({
+      db: c.env.DB,
+      tenantId,
+      timeZone: session.timezone,
+      fromYmd,
+      toYmd: todayLocal,
+      employeeId: session.sub,
+      order: 'desc',
+    }),
+  ]);
 
   const punches = await Promise.all(
     rows.results.map(async (p) => ({
@@ -496,7 +516,7 @@ employeeRoutes.get('/me/history', async (c) => {
     }))
   );
 
-  return c.json({ punches });
+  return c.json({ punches, leave_entries: leaveEntries });
 });
 
 employeeRoutes.post('/punch', async (c) => {

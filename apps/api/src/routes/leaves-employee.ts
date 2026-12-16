@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import {
   calculateLeaveDays,
+  canEmployeeCancelPendingLeave,
   datesOverlap,
   getLeaveTypeShortLabel,
   getLocalParts,
@@ -35,7 +36,9 @@ employeeLeaveRoutes.get('/', async (c) => {
   const session = c.get('session');
   const tenantId = session.tenant_id!;
   const employeeId = session.sub;
-  const currentYear = getLocalParts(new Date().toISOString(), session.timezone).year;
+  const nowParts = getLocalParts(new Date().toISOString(), session.timezone);
+  const currentYear = nowParts.year;
+  const todayLocal = nowParts.dateStr;
   const rawYear = Number(c.req.query('year') || currentYear);
   const year =
     Number.isInteger(rawYear) && rawYear >= 2020 && rawYear <= 2100 ? rawYear : currentYear;
@@ -71,6 +74,7 @@ employeeLeaveRoutes.get('/', async (c) => {
   return c.json({
     year,
     current_year: currentYear,
+    today_date: todayLocal,
     policy,
     custom_types: customTypes,
     holidays,
@@ -256,6 +260,21 @@ employeeLeaveRoutes.post('/:id/cancel', async (c) => {
   }
 
   const now = new Date().toISOString();
+  if (
+    !canEmployeeCancelPendingLeave({
+      fromDate: reqRow.from_date,
+      timeZone: session.timezone,
+      nowIso: now,
+    })
+  ) {
+    return c.json(
+      {
+        error: `Pending leave can only be cancelled before ${reqRow.from_date} begins`,
+      },
+      400
+    );
+  }
+
   await c.env.DB.prepare(
     `UPDATE leave_requests
      SET status = 'cancelled', updated_at = ?
@@ -272,7 +291,7 @@ employeeLeaveRoutes.post('/:id/cancel', async (c) => {
     action: 'leave_cancelled',
     oldValue: { status: reqRow.status },
     newValue: { status: 'cancelled' },
-    reason: `Employee cancelled ${reqRow.leave_type.toUpperCase()} request (${reqRow.from_date} to ${reqRow.to_date})`,
+    reason: `Employee cancelled pending ${reqRow.leave_type.toUpperCase()} request (${reqRow.from_date} to ${reqRow.to_date})`,
   });
 
   return c.json({ ok: true });

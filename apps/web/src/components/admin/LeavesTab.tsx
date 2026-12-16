@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   FileText,
   Plus,
+  RefreshCw,
   Settings,
   Sparkles,
   Trash2,
@@ -76,18 +77,21 @@ export function LeavesTab({
   tenantAddress,
   tenantGst,
   tenantLogoUrl,
+  onPendingCountChange,
 }: {
   timezone: string;
   tenantName?: string;
   tenantAddress?: string | null;
   tenantGst?: string | null;
   tenantLogoUrl?: string | null;
+  onPendingCountChange?: (count: number) => void;
 }) {
   const defaultYear = getLocalParts(new Date().toISOString(), timezone).year;
   const [year, setYear] = useState<number>(defaultYear);
   const [subTab, setSubTab] = useState<'requests' | 'balances' | 'policy'>('requests');
   const [overview, setOverview] = useState<LeaveOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
@@ -96,10 +100,10 @@ export function LeavesTab({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Approve / Reject modal
+  // Approve / Reject / Cancel Approved modal
   const [reviewModal, setReviewModal] = useState<{
     request: LeaveRequest;
-    action: 'approve' | 'reject';
+    action: 'approve' | 'reject' | 'cancel_approved';
   } | null>(null);
   const [reviewComment, setReviewComment] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
@@ -216,47 +220,61 @@ export function LeavesTab({
   const [savingBalance, setSavingBalance] = useState(false);
   const [creditingMonthly, setCreditingMonthly] = useState(false);
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiRequest<LeaveOverviewResponse>(
-        `/api/admin/leaves/overview?year=${year}`
-      );
-      setOverview(res);
-      setPolicyForm({
-        el_credit_mode: res.policy.el_credit_mode,
-        el_annual_quota: String(res.policy.el_annual_quota),
-        el_monthly_credit: String(res.policy.el_monthly_credit),
-        el_label: res.policy.el_label || 'Earned Leave',
-        el_short: res.policy.el_short || 'EL',
-        cl_credit_mode: res.policy.cl_credit_mode,
-        cl_annual_quota: String(res.policy.cl_annual_quota),
-        cl_monthly_credit: String(res.policy.cl_monthly_credit),
-        cl_label: res.policy.cl_label || 'Casual Leave',
-        cl_short: res.policy.cl_short || 'CL',
-        ml_credit_mode: res.policy.ml_credit_mode,
-        ml_annual_quota: String(res.policy.ml_annual_quota),
-        ml_monthly_credit: String(res.policy.ml_monthly_credit),
-        ml_label: res.policy.ml_label || 'Medical Leave',
-        ml_short: res.policy.ml_short || 'ML',
-        menstrual_leave_enabled: res.policy.menstrual_leave_enabled === 1,
-        menstrual_monthly_credit: String(res.policy.menstrual_monthly_credit ?? 1),
-        menstrual_label: res.policy.menstrual_label || 'Menstrual Leave (Women)',
-        menstrual_short: res.policy.menstrual_short || 'MENS',
-        mandatory_leave_limit: String(res.policy.mandatory_leave_limit),
-        apply_to_existing: true,
-        credit_current_month: false,
-      });
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load leave overview');
-    } finally {
-      setLoading(false);
-    }
-  }, [year]);
+  const loadOverview = useCallback(
+    async (showLoadingSpinner = true) => {
+      if (showLoadingSpinner) {
+        setLoading(true);
+      } else {
+        setRefreshing(true);
+      }
+      setError(null);
+      try {
+        const res = await apiRequest<LeaveOverviewResponse>(
+          `/api/admin/leaves/overview?year=${year}`
+        );
+        setOverview(res);
+        onPendingCountChange?.(res.requests.filter((r) => r.status === 'pending').length);
+        setPolicyForm({
+          el_credit_mode: res.policy.el_credit_mode,
+          el_annual_quota: String(res.policy.el_annual_quota),
+          el_monthly_credit: String(res.policy.el_monthly_credit),
+          el_label: res.policy.el_label || 'Earned Leave',
+          el_short: res.policy.el_short || 'EL',
+          cl_credit_mode: res.policy.cl_credit_mode,
+          cl_annual_quota: String(res.policy.cl_annual_quota),
+          cl_monthly_credit: String(res.policy.cl_monthly_credit),
+          cl_label: res.policy.cl_label || 'Casual Leave',
+          cl_short: res.policy.cl_short || 'CL',
+          ml_credit_mode: res.policy.ml_credit_mode,
+          ml_annual_quota: String(res.policy.ml_annual_quota),
+          ml_monthly_credit: String(res.policy.ml_monthly_credit),
+          ml_label: res.policy.ml_label || 'Medical Leave',
+          ml_short: res.policy.ml_short || 'ML',
+          menstrual_leave_enabled: res.policy.menstrual_leave_enabled === 1,
+          menstrual_monthly_credit: String(res.policy.menstrual_monthly_credit ?? 1),
+          menstrual_label: res.policy.menstrual_label || 'Menstrual Leave (Women)',
+          menstrual_short: res.policy.menstrual_short || 'MENS',
+          mandatory_leave_limit: String(res.policy.mandatory_leave_limit),
+          apply_to_existing: true,
+          credit_current_month: false,
+        });
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'Failed to load leave overview');
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [year, onPendingCountChange]
+  );
+
+  const handleSwitchSubTab = (next: 'requests' | 'balances' | 'policy') => {
+    setSubTab(next);
+    void loadOverview(false);
+  };
 
   useEffect(() => {
-    void loadOverview();
+    void loadOverview(true);
   }, [loadOverview]);
 
   useEffect(() => {
@@ -574,8 +592,10 @@ export function LeavesTab({
     setNotice(null);
     setSubmittingReview(true);
     try {
-      await apiRequest(
-        `/api/admin/leaves/requests/${reviewModal.request.id}/${reviewModal.action}`,
+      const endpointAction =
+        reviewModal.action === 'cancel_approved' ? 'cancel' : reviewModal.action;
+      const res = await apiRequest<{ credited_back_days?: number }>(
+        `/api/admin/leaves/requests/${reviewModal.request.id}/${endpointAction}`,
         {
           method: 'POST',
           body: JSON.stringify({
@@ -583,11 +603,18 @@ export function LeavesTab({
           }),
         }
       );
-      setNotice(
-        `Leave request ${reviewModal.action === 'approve' ? 'approved' : 'rejected'} for ${
-          reviewModal.request.employee_name
-        }.`
-      );
+      if (reviewModal.action === 'cancel_approved') {
+        const credited = formatLeaveDays(res.credited_back_days ?? reviewModal.request.days_count);
+        setNotice(
+          `Approved leave cancelled for ${reviewModal.request.employee_name} (${credited} day(s) credited back).`
+        );
+      } else {
+        setNotice(
+          `Leave request ${reviewModal.action === 'approve' ? 'approved' : 'rejected'} for ${
+            reviewModal.request.employee_name
+          }.`
+        );
+      }
       setReviewModal(null);
       setReviewComment('');
       await loadOverview();
@@ -660,7 +687,7 @@ export function LeavesTab({
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
-            onClick={() => setSubTab('requests')}
+            onClick={() => handleSwitchSubTab('requests')}
             title="Leave Requests"
             className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold transition sm:px-3.5 ${
               subTab === 'requests'
@@ -673,10 +700,10 @@ export function LeavesTab({
             <span className="hidden sm:inline">Leave Requests</span>
             {pendingCount > 0 && (
               <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
                   subTab === 'requests'
-                    ? 'bg-white/20 text-white'
-                    : 'bg-amber-100 text-amber-800'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'bg-amber-500 text-white'
                 }`}
               >
                 {pendingCount}
@@ -685,7 +712,7 @@ export function LeavesTab({
           </button>
           <button
             type="button"
-            onClick={() => setSubTab('balances')}
+            onClick={() => handleSwitchSubTab('balances')}
             title="Employee Quotas & Credit"
             className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold transition sm:px-3.5 ${
               subTab === 'balances'
@@ -699,7 +726,7 @@ export function LeavesTab({
           </button>
           <button
             type="button"
-            onClick={() => setSubTab('policy')}
+            onClick={() => handleSwitchSubTab('policy')}
             title={`Policy & Mandatory Holidays (${holidays.length}/${policy?.mandatory_leave_limit ?? 10})`}
             aria-label="Policy and Mandatory Holidays"
             className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold transition sm:px-3.5 ${
@@ -717,6 +744,16 @@ export function LeavesTab({
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => void loadOverview(false)}
+            disabled={loading || refreshing}
+            title="Refresh leave requests & balances"
+            aria-label="Refresh leave data"
+            className="inline-flex items-center justify-center rounded-xl border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />
+          </button>
           <label className="hidden text-xs font-medium text-slate-500 sm:inline">Year:</label>
           <select
             value={year}
@@ -934,7 +971,7 @@ export function LeavesTab({
                     </p>
                   </div>
 
-                  {r.status === 'pending' && (
+                  {r.status === 'pending' ? (
                     <div className="flex shrink-0 items-center gap-2">
                       <button
                         type="button"
@@ -957,6 +994,31 @@ export function LeavesTab({
                         <X className="h-3.5 w-3.5" /> Reject
                       </button>
                     </div>
+                  ) : (
+                    r.status === 'approved' && (
+                      <div className="flex shrink-0 items-center gap-2">
+                        {r.can_admin_cancel ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReviewModal({ request: r, action: 'cancel_approved' });
+                              setReviewComment('');
+                            }}
+                            title={`Cancel approved leave before shift start (${r.shift_start_time || '09:30'})`}
+                            className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                          >
+                            <X className="h-3.5 w-3.5" /> Cancel Leave
+                          </button>
+                        ) : (
+                          <span
+                            title={`Approved leave can only be cancelled before shift start (${r.shift_start_time || '09:30'} on ${formatIsoDateToDDMMYYYY(r.from_date)})`}
+                            className="rounded-lg bg-slate-100 px-2.5 py-1 text-[10px] font-medium text-slate-500"
+                          >
+                            Shift started
+                          </span>
+                        )}
+                      </div>
+                    )
                   )}
                 </div>
               </div>
@@ -1690,35 +1752,73 @@ export function LeavesTab({
               <span className="text-slate-400">(edit in Shifts &amp; Rules)</span>
             </div>
 
-            <div className="space-y-1.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-purple-800">
-                Pick Holidays &amp; Festivals ({year})
-              </p>
-              <div className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto pr-1">
-                {holidayPresets.map((preset) => {
-                  const alreadyAdded = holidayDatesSet.has(preset.date);
-                  const limitReached = holidays.length >= (policy?.mandatory_leave_limit ?? 10);
-                  return (
-                    <button
-                      key={preset.date}
-                      type="button"
-                      disabled={alreadyAdded || limitReached || addingHoliday}
-                      onClick={() => void handleAddHoliday(preset.date, preset.name)}
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
-                        alreadyAdded
-                          ? 'bg-purple-100 text-purple-800 ring-1 ring-purple-300'
-                          : 'border border-purple-200 bg-white text-slate-700 hover:bg-purple-100/70 hover:text-purple-900 disabled:opacity-40'
-                      }`}
-                    >
-                      {alreadyAdded ? (
-                        <Check className="h-3 w-3 text-purple-700" />
-                      ) : (
-                        <Plus className="h-3 w-3 text-purple-600" />
-                      )}
-                      {formatIsoDateToDDMMYYYY(preset.date).slice(0, 5)} · {preset.name}
-                    </button>
-                  );
-                })}
+            <div className="space-y-2.5">
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-800">
+                  Statutory / Fixed Holidays ({year})
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {holidayPresets
+                    .filter((p) => p.mandatory)
+                    .map((preset) => {
+                      const alreadyAdded = holidayDatesSet.has(preset.date);
+                      const limitReached = holidays.length >= (policy?.mandatory_leave_limit ?? 10);
+                      return (
+                        <button
+                          key={preset.date}
+                          type="button"
+                          disabled={alreadyAdded || limitReached || addingHoliday}
+                          onClick={() => void handleAddHoliday(preset.date, preset.name)}
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                            alreadyAdded
+                              ? 'bg-purple-100 text-purple-800 ring-1 ring-purple-300'
+                              : 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 disabled:opacity-40'
+                          }`}
+                        >
+                          {alreadyAdded ? (
+                            <Check className="h-3 w-3 text-purple-700" />
+                          ) : (
+                            <Plus className="h-3 w-3 text-amber-700" />
+                          )}
+                          {formatIsoDateToDDMMYYYY(preset.date).slice(0, 5)} · {preset.name}
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-purple-800">
+                  Festivals &amp; Remaining Days ({year})
+                </p>
+                <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                  {holidayPresets
+                    .filter((p) => !p.mandatory)
+                    .map((preset) => {
+                      const alreadyAdded = holidayDatesSet.has(preset.date);
+                      const limitReached = holidays.length >= (policy?.mandatory_leave_limit ?? 10);
+                      return (
+                        <button
+                          key={preset.date}
+                          type="button"
+                          disabled={alreadyAdded || limitReached || addingHoliday}
+                          onClick={() => void handleAddHoliday(preset.date, preset.name)}
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                            alreadyAdded
+                              ? 'bg-purple-100 text-purple-800 ring-1 ring-purple-300'
+                              : 'border border-purple-200 bg-white text-slate-700 hover:bg-purple-100/70 hover:text-purple-900 disabled:opacity-40'
+                          }`}
+                        >
+                          {alreadyAdded ? (
+                            <Check className="h-3 w-3 text-purple-700" />
+                          ) : (
+                            <Plus className="h-3 w-3 text-purple-600" />
+                          )}
+                          {formatIsoDateToDDMMYYYY(preset.date).slice(0, 5)} · {preset.name}
+                        </button>
+                      );
+                    })}
+                </div>
               </div>
             </div>
 
@@ -1763,9 +1863,7 @@ export function LeavesTab({
                   className="flex items-center justify-between gap-2 bg-purple-50/40 px-3 py-2.5 text-xs"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-800">
-                      Mandatory Holiday
-                    </span>
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-purple-600" />
                     <span className="font-semibold text-purple-950">{h.name}</span>
                     <span className="font-mono text-[11px] text-purple-700">
                       {formatIsoDateToDDMMYYYY(h.holiday_date)} (
@@ -1776,7 +1874,7 @@ export function LeavesTab({
                     type="button"
                     onClick={() => void handleDeleteHoliday(h)}
                     className="rounded-lg p-1 text-red-600 hover:bg-red-50"
-                    title="Remove mandatory holiday"
+                    title="Remove holiday"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -1799,7 +1897,11 @@ export function LeavesTab({
             className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-xl"
           >
             <h3 className="text-base font-bold text-slate-900">
-              {reviewModal.action === 'approve' ? 'Approve' : 'Reject'} Leave Request
+              {reviewModal.action === 'approve'
+                ? 'Approve Leave Request'
+                : reviewModal.action === 'reject'
+                  ? 'Reject Leave Request'
+                  : 'Cancel Approved Leave?'}
             </h3>
             <p className="text-xs text-slate-600">
               <strong>{reviewModal.request.employee_name}</strong> ({reviewModal.request.emp_code})
@@ -1809,8 +1911,32 @@ export function LeavesTab({
               {reviewModal.request.to_date !== reviewModal.request.from_date
                 ? ` → ${formatIsoDateToDDMMYYYY(reviewModal.request.to_date)}`
                 : ''}{' '}
-              ({formatLeaveDays(reviewModal.request.days_count)} days)
+              ({formatLeaveDays(reviewModal.request.days_count)}{' '}
+              {reviewModal.request.days_count === 1 || reviewModal.request.days_count === 0.5
+                ? 'day'
+                : 'days'}
+              )
             </p>
+            {reviewModal.action === 'cancel_approved' && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                Do you really want to cancel this approved leave?{' '}
+                <strong>
+                  {formatLeaveDays(reviewModal.request.days_count)}{' '}
+                  {reviewModal.request.days_count === 1 || reviewModal.request.days_count === 0.5
+                    ? 'day'
+                    : 'days'}
+                </strong>{' '}
+                of{' '}
+                <strong>
+                  {getLeaveTypeShortLabel(reviewModal.request.leave_type, policy, customTypes)}
+                </strong>{' '}
+                will be credited back to {reviewModal.request.employee_name}.
+                <span className="mt-1 block text-[11px] text-amber-800">
+                  Allowed before shift start ({reviewModal.request.shift_start_time || '09:30'} on{' '}
+                  {formatIsoDateToDDMMYYYY(reviewModal.request.from_date)}).
+                </span>
+              </div>
+            )}
             {reviewModal.request.apply_comment && (
               <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
                 <span className="font-semibold text-slate-500">Employee comment: </span>
@@ -1820,14 +1946,18 @@ export function LeavesTab({
             <label className="block text-xs font-medium text-slate-700">
               {reviewModal.action === 'reject'
                 ? 'Rejection Comment (required)'
-                : 'Approval Comment (optional)'}
+                : reviewModal.action === 'cancel_approved'
+                  ? 'Cancellation Reason (optional)'
+                  : 'Approval Comment (optional)'}
               <textarea
                 rows={3}
                 required={reviewModal.action === 'reject'}
                 placeholder={
                   reviewModal.action === 'reject'
                     ? 'Explain why this leave request is rejected...'
-                    : 'Optional note for the employee...'
+                    : reviewModal.action === 'cancel_approved'
+                      ? 'Optional note for cancelling this approved leave...'
+                      : 'Optional note for the employee...'
                 }
                 value={reviewComment}
                 onChange={(e) => setReviewComment(e.target.value)}
@@ -1840,7 +1970,7 @@ export function LeavesTab({
                 onClick={() => setReviewModal(null)}
                 className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700"
               >
-                Cancel
+                {reviewModal.action === 'cancel_approved' ? 'Keep Leave' : 'Cancel'}
               </button>
               <button
                 type="submit"
@@ -1855,7 +1985,9 @@ export function LeavesTab({
                   ? 'Submitting...'
                   : reviewModal.action === 'approve'
                     ? 'Confirm Approve'
-                    : 'Confirm Reject'}
+                    : reviewModal.action === 'reject'
+                      ? 'Confirm Reject'
+                      : 'Yes, Cancel Approved Leave'}
               </button>
             </div>
           </form>

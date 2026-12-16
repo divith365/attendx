@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   calculateLeaveDays,
+  canAdminCancelApprovedLeave,
+  canEmployeeCancelPendingLeave,
   checkGeofence,
   classifyDailyAttendance,
   computeFaceQualityScore,
   computeNextEmpCode,
   datesOverlap,
+  expandApprovedLeaveWorkingDates,
   getCommonMandatoryHolidayPresets,
   roundLeaveDays,
   deriveDefaultPinFromPhone,
@@ -584,8 +587,55 @@ describe('leave helpers', () => {
     expect(datesOverlap('2026-05-01', '2026-05-03', '2026-05-03', '2026-05-05')).toBe(true);
     expect(datesOverlap('2026-05-01', '2026-05-02', '2026-05-03', '2026-05-05')).toBe(false);
     expect(roundLeaveDays(1.5 + 1.5 + 0.1 + 0.2)).toBe(3.3);
+    expect(presets.find((p) => p.date === '2026-05-01')?.mandatory).toBe(true);
+  });
+
+  it('enforces before-day-start employee cancel, before-shift-start admin cancel, and expands working dates', () => {
+    // Employee can cancel pending leave strictly before from_date begins in tenant tz (Asia/Kolkata +05:30)
+    expect(
+      canEmployeeCancelPendingLeave({
+        fromDate: '2026-12-20',
+        timeZone: 'Asia/Kolkata',
+        nowIso: '2026-12-19T18:29:00.000Z', // 2026-12-19 23:59 IST
+      })
+    ).toBe(true);
+    expect(
+      canEmployeeCancelPendingLeave({
+        fromDate: '2026-12-20',
+        timeZone: 'Asia/Kolkata',
+        nowIso: '2026-12-19T18:30:00.000Z', // 2026-12-20 00:00 IST
+      })
+    ).toBe(false);
+
+    // Admin can cancel approved leave strictly before employee's shift start time
+    expect(
+      canAdminCancelApprovedLeave({
+        fromDate: '2026-12-20',
+        shiftStartTime: '09:30',
+        timeZone: 'Asia/Kolkata',
+        nowIso: '2026-12-20T03:59:00.000Z', // 09:29 IST
+      }).canCancel
+    ).toBe(true);
+    expect(
+      canAdminCancelApprovedLeave({
+        fromDate: '2026-12-20',
+        shiftStartTime: '09:30',
+        timeZone: 'Asia/Kolkata',
+        nowIso: '2026-12-20T04:00:00.000Z', // 09:30 IST
+      }).canCancel
+    ).toBe(false);
+
+    expect(
+      expandApprovedLeaveWorkingDates({
+        fromDate: '2026-04-30',
+        toDate: '2026-05-04',
+        weeklyOffCsv: '0',
+        holidayDates: new Set(['2026-05-01']),
+      })
+    ).toEqual(['2026-04-30', '2026-05-02', '2026-05-04']);
   });
 });
+
 
 
 

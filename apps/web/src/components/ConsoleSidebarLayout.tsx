@@ -7,6 +7,7 @@ export interface ConsoleNavItem {
   id: string;
   label: string;
   icon: ReactNode;
+  badge?: number;
 }
 
 export function ConsoleSidebarLayout({
@@ -42,6 +43,7 @@ export function ConsoleSidebarLayout({
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const activeItem = navItems.find((n) => n.id === activeId);
+  const hasAnyBadge = navItems.some((n) => (n.badge ?? 0) > 0);
   const isSuper = theme === 'superadmin';
   const sidebarBg = isSuper ? 'bg-slate-950' : 'bg-emerald-950';
   const sidebarBorder = isSuper ? 'border-slate-800' : 'border-emerald-900';
@@ -103,18 +105,39 @@ export function ConsoleSidebarLayout({
       <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
         {navItems.map((item) => {
           const isActive = item.id === activeId;
+          const badgeCount = item.badge ?? 0;
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => handleSelectItem(item.id)}
-              title={collapsed && !isMobile ? item.label : undefined}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-semibold transition ${
+              title={
+                collapsed && !isMobile
+                  ? badgeCount > 0
+                    ? `${item.label} (${badgeCount} pending)`
+                    : item.label
+                  : undefined
+              }
+              className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-semibold transition ${
                 isActive ? activeClass : hoverClass
               } ${collapsed && !isMobile ? 'justify-center px-2' : ''}`}
             >
-              <span className="shrink-0">{item.icon}</span>
-              {(!collapsed || isMobile) && <span className="truncate">{item.label}</span>}
+              <span className="relative shrink-0">
+                {item.icon}
+                {collapsed && !isMobile && badgeCount > 0 && (
+                  <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-amber-400 ring-2 ring-emerald-950" />
+                )}
+              </span>
+              {(!collapsed || isMobile) && (
+                <>
+                  <span className="flex-1 truncate">{item.label}</span>
+                  {badgeCount > 0 && (
+                    <span className="shrink-0 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold leading-none text-slate-950">
+                      {badgeCount}
+                    </span>
+                  )}
+                </>
+              )}
             </button>
           );
         })}
@@ -176,9 +199,12 @@ export function ConsoleSidebarLayout({
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label="Open menu"
-              className="rounded-lg border border-slate-200 p-1.5 text-slate-700 hover:bg-slate-50 md:hidden"
+              className="relative rounded-lg border border-slate-200 p-1.5 text-slate-700 hover:bg-slate-50 md:hidden"
             >
               <Menu className="h-5 w-5" />
+              {hasAnyBadge && (
+                <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-white" />
+              )}
             </button>
             <button
               type="button"

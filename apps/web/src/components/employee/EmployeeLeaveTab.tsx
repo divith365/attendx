@@ -31,6 +31,7 @@ const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 interface EmployeeLeavePayload {
   year: number;
   current_year: number;
+  today_date?: string;
   policy: LeavePolicy;
   custom_types?: CustomLeaveType[];
   holidays: MandatoryHoliday[];
@@ -594,15 +595,19 @@ export function EmployeeLeaveTab({
 
                 <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400">
                   <span>Applied {formatDateTimeDDMMYYYY12Hr(r.created_at, timezone)}</span>
-                  {r.status === 'pending' && (
-                    <button
-                      type="button"
-                      onClick={() => void handleCancel(r)}
-                      className="inline-flex items-center gap-1 font-semibold text-red-600 hover:underline"
-                    >
-                      <Trash2 className="h-3 w-3" /> Cancel
-                    </button>
-                  )}
+                  {r.status === 'pending' &&
+                    ((data?.today_date || getLocalParts(new Date().toISOString(), timezone).dateStr) <
+                    r.from_date ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleCancel(r)}
+                        className="inline-flex items-center gap-1 font-semibold text-red-600 hover:underline"
+                      >
+                        <Trash2 className="h-3 w-3" /> Cancel
+                      </button>
+                    ) : (
+                      <span className="font-medium text-slate-400">Day started</span>
+                    ))}
                 </div>
               </div>
             );
