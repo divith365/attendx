@@ -3,6 +3,7 @@ import {
   DEFAULT_TIMEZONE,
   getLocalParts,
   roundLeaveDays,
+  type EmployeeGender,
   type EmployeeLeaveBalanceRow,
   type EmployeeLeaveBalanceSummary,
   type LeavePolicy,
@@ -55,6 +56,7 @@ function initialAllocatedForPolicy(policy: LeavePolicy) {
     el: policy.el_credit_mode === 'annual' ? policy.el_annual_quota : 0,
     cl: policy.cl_credit_mode === 'annual' ? policy.cl_annual_quota : 0,
     ml: policy.ml_credit_mode === 'annual' ? policy.ml_annual_quota : 0,
+    menstrual: 0,
   };
 }
 
@@ -76,12 +78,17 @@ export async function ensureEmployeeBalanceRow(
 
   const prevYear = await db
     .prepare(
-      `SELECT el_monthly_rate, cl_monthly_rate, ml_monthly_rate
+      `SELECT el_monthly_rate, cl_monthly_rate, ml_monthly_rate, menstrual_monthly_rate
        FROM employee_leave_balances
        WHERE tenant_id = ? AND employee_id = ? AND year = ?`
     )
     .bind(tenantId, employeeId, year - 1)
-    .first<Pick<EmployeeLeaveBalanceRow, 'el_monthly_rate' | 'cl_monthly_rate' | 'ml_monthly_rate'>>();
+    .first<
+      Pick<
+        EmployeeLeaveBalanceRow,
+        'el_monthly_rate' | 'cl_monthly_rate' | 'ml_monthly_rate' | 'menstrual_monthly_rate'
+      >
+    >();
 
   const init = initialAllocatedForPolicy(policy);
   const now = new Date().toISOString();
@@ -90,10 +97,10 @@ export async function ensureEmployeeBalanceRow(
     .prepare(
       `INSERT INTO employee_leave_balances (
          id, tenant_id, employee_id, year,
-         el_allocated, cl_allocated, ml_allocated,
-         el_monthly_rate, cl_monthly_rate, ml_monthly_rate,
+         el_allocated, cl_allocated, ml_allocated, menstrual_allocated,
+         el_monthly_rate, cl_monthly_rate, ml_monthly_rate, menstrual_monthly_rate,
          last_credited_ym, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
        ON CONFLICT(tenant_id, employee_id, year) DO NOTHING`
     )
     .bind(
@@ -104,9 +111,11 @@ export async function ensureEmployeeBalanceRow(
       init.el,
       init.cl,
       init.ml,
+      init.menstrual,
       prevYear?.el_monthly_rate ?? null,
       prevYear?.cl_monthly_rate ?? null,
       prevYear?.ml_monthly_rate ?? null,
+      prevYear?.menstrual_monthly_rate ?? null,
       now
     )
     .run();
@@ -142,6 +151,15 @@ function buildTypeSummary(
   };
 }
 
+function emptyUsageMap() {
+  return {
+    el: { approved: 0, pending: 0 },
+    cl: { approved: 0, pending: 0 },
+    ml: { approved: 0, pending: 0 },
+    menstrual: { approved: 0, pending: 0 },
+  };
+}
+
 export async function getEmployeeLeaveSummary(
   db: D1Database,
   tenantId: string,
@@ -149,7 +167,11 @@ export async function getEmployeeLeaveSummary(
   year: number,
   policy: LeavePolicy
 ): Promise<EmployeeLeaveBalanceSummary> {
-  const [balanceRow, usageRes] = await Promise.all([
+  const [empRow, balanceRow, usageRes] = await Promise.all([
+    db
+      .prepare('SELECT gender FROM employees WHERE id = ? AND tenant_id = ?')
+      .bind(employeeId, tenantId)
+      .first<{ gender: EmployeeGender | null }>(),
     ensureEmployeeBalanceRow(db, tenantId, employeeId, year, policy),
     db
       .prepare(
@@ -162,17 +184,14 @@ export async function getEmployeeLeaveSummary(
       .all<{ leave_type: LeaveType; status: 'approved' | 'pending'; total_days: number }>(),
   ]);
 
-  const totals = {
-    el: { approved: 0, pending: 0 },
-    cl: { approved: 0, pending: 0 },
-    ml: { approved: 0, pending: 0 },
-  };
+  const totals = emptyUsageMap();
   for (const r of usageRes.results) {
     totals[r.leave_type][r.status] = r.total_days ?? 0;
   }
 
   return {
     employee_id: employeeId,
+    gender: empRow?.gender ?? null,
     year,
     el: buildTypeSummary(
       balanceRow.el_allocated,
@@ -192,6 +211,12 @@ export async function getEmployeeLeaveSummary(
       totals.ml.pending,
       balanceRow.ml_monthly_rate
     ),
+    menstrual: buildTypeSummary(
+      balanceRow.menstrual_allocated ?? 0,
+      totals.menstrual.approved,
+      totals.menstrual.pending,
+      balanceRow.menstrual_monthly_rate ?? null
+    ),
     last_credited_ym: balanceRow.last_credited_ym,
   };
 }
@@ -205,22 +230,20 @@ export async function getTenantLeaveSummaries(
   const [employeesRes, balancesRes, prevRatesRes, usageRes] = await Promise.all([
     db
       .prepare(
-        `SELECT id, emp_code, name
+        `SELECT id, emp_code, name, gender
          FROM employees
          WHERE tenant_id = ? AND active = 1
          ORDER BY emp_code ASC`
       )
       .bind(tenantId)
-      .all<{ id: string; emp_code: string; name: string }>(),
+      .all<{ id: string; emp_code: string; name: string; gender: EmployeeGender | null }>(),
     db
-      .prepare(
-        'SELECT * FROM employee_leave_balances WHERE tenant_id = ? AND year = ?'
-      )
+      .prepare('SELECT * FROM employee_leave_balances WHERE tenant_id = ? AND year = ?')
       .bind(tenantId, year)
       .all<EmployeeLeaveBalanceRow>(),
     db
       .prepare(
-        `SELECT employee_id, el_monthly_rate, cl_monthly_rate, ml_monthly_rate
+        `SELECT employee_id, el_monthly_rate, cl_monthly_rate, ml_monthly_rate, menstrual_monthly_rate
          FROM employee_leave_balances
          WHERE tenant_id = ? AND year = ?`
       )
@@ -228,7 +251,11 @@ export async function getTenantLeaveSummaries(
       .all<
         Pick<
           EmployeeLeaveBalanceRow,
-          'employee_id' | 'el_monthly_rate' | 'cl_monthly_rate' | 'ml_monthly_rate'
+          | 'employee_id'
+          | 'el_monthly_rate'
+          | 'cl_monthly_rate'
+          | 'ml_monthly_rate'
+          | 'menstrual_monthly_rate'
         >
       >(),
     db
@@ -265,9 +292,11 @@ export async function getTenantLeaveSummaries(
         el_allocated: init.el,
         cl_allocated: init.cl,
         ml_allocated: init.ml,
+        menstrual_allocated: init.menstrual,
         el_monthly_rate: prev?.el_monthly_rate ?? null,
         cl_monthly_rate: prev?.cl_monthly_rate ?? null,
         ml_monthly_rate: prev?.ml_monthly_rate ?? null,
+        menstrual_monthly_rate: prev?.menstrual_monthly_rate ?? null,
         last_credited_ym: null,
         updated_at: now,
       };
@@ -277,10 +306,10 @@ export async function getTenantLeaveSummaries(
           .prepare(
             `INSERT INTO employee_leave_balances (
                id, tenant_id, employee_id, year,
-               el_allocated, cl_allocated, ml_allocated,
-               el_monthly_rate, cl_monthly_rate, ml_monthly_rate,
+               el_allocated, cl_allocated, ml_allocated, menstrual_allocated,
+               el_monthly_rate, cl_monthly_rate, ml_monthly_rate, menstrual_monthly_rate,
                last_credited_ym, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
              ON CONFLICT(tenant_id, employee_id, year) DO NOTHING`
           )
           .bind(
@@ -291,9 +320,11 @@ export async function getTenantLeaveSummaries(
             newRow.el_allocated,
             newRow.cl_allocated,
             newRow.ml_allocated,
+            newRow.menstrual_allocated,
             newRow.el_monthly_rate,
             newRow.cl_monthly_rate,
             newRow.ml_monthly_rate,
+            newRow.menstrual_monthly_rate,
             now
           )
       );
@@ -301,22 +332,11 @@ export async function getTenantLeaveSummaries(
     await db.batch(stmts);
   }
 
-  const usageMap = new Map<
-    string,
-    {
-      el: { approved: number; pending: number };
-      cl: { approved: number; pending: number };
-      ml: { approved: number; pending: number };
-    }
-  >();
+  const usageMap = new Map<string, ReturnType<typeof emptyUsageMap>>();
   for (const r of usageRes.results) {
     let entry = usageMap.get(r.employee_id);
     if (!entry) {
-      entry = {
-        el: { approved: 0, pending: 0 },
-        cl: { approved: 0, pending: 0 },
-        ml: { approved: 0, pending: 0 },
-      };
+      entry = emptyUsageMap();
       usageMap.set(r.employee_id, entry);
     }
     entry[r.leave_type][r.status] = r.total_days ?? 0;
@@ -324,19 +344,22 @@ export async function getTenantLeaveSummaries(
 
   return employeesRes.results.map((emp) => {
     const b = balanceMap.get(emp.id)!;
-    const u = usageMap.get(emp.id) ?? {
-      el: { approved: 0, pending: 0 },
-      cl: { approved: 0, pending: 0 },
-      ml: { approved: 0, pending: 0 },
-    };
+    const u = usageMap.get(emp.id) ?? emptyUsageMap();
     return {
       employee_id: emp.id,
       emp_code: emp.emp_code,
       name: emp.name,
+      gender: emp.gender ?? null,
       year,
       el: buildTypeSummary(b.el_allocated, u.el.approved, u.el.pending, b.el_monthly_rate),
       cl: buildTypeSummary(b.cl_allocated, u.cl.approved, u.cl.pending, b.cl_monthly_rate),
       ml: buildTypeSummary(b.ml_allocated, u.ml.approved, u.ml.pending, b.ml_monthly_rate),
+      menstrual: buildTypeSummary(
+        b.menstrual_allocated ?? 0,
+        u.menstrual.approved,
+        u.menstrual.pending,
+        b.menstrual_monthly_rate ?? null
+      ),
       last_credited_ym: b.last_credited_ym,
     };
   });
@@ -361,7 +384,8 @@ export async function creditMonthlyLeavesForTenant(
   const hasMonthlyType =
     policy.el_credit_mode === 'monthly' ||
     policy.cl_credit_mode === 'monthly' ||
-    policy.ml_credit_mode === 'monthly';
+    policy.ml_credit_mode === 'monthly' ||
+    policy.menstrual_leave_enabled === 1;
 
   if (!hasMonthlyType) {
     return { creditedCount: 0, currentYm, skipped: true };
@@ -375,18 +399,17 @@ export async function creditMonthlyLeavesForTenant(
     return { creditedCount: 0, currentYm, skipped: true };
   }
 
-  // Ensure every active employee has a balance row for the current year first
   await getTenantLeaveSummaries(db, tenantId, year, policy);
 
   const rowsRes = await db
     .prepare(
-      `SELECT b.*
+      `SELECT b.*, e.gender as employee_gender
        FROM employee_leave_balances b
        INNER JOIN employees e ON e.id = b.employee_id AND e.tenant_id = b.tenant_id
        WHERE b.tenant_id = ? AND b.year = ? AND e.active = 1`
     )
     .bind(tenantId, year)
-    .all<EmployeeLeaveBalanceRow>();
+    .all<EmployeeLeaveBalanceRow & { employee_gender: EmployeeGender | null }>();
 
   const stmts: D1PreparedStatement[] = [];
   let creditedCount = 0;
@@ -401,22 +424,29 @@ export async function creditMonthlyLeavesForTenant(
       policy.cl_credit_mode === 'monthly' ? (row.cl_monthly_rate ?? policy.cl_monthly_credit) : 0;
     const mlAdd =
       policy.ml_credit_mode === 'monthly' ? (row.ml_monthly_rate ?? policy.ml_monthly_credit) : 0;
+    const menstrualAdd =
+      policy.menstrual_leave_enabled === 1 && row.employee_gender === 'female'
+        ? (row.menstrual_monthly_rate ?? policy.menstrual_monthly_credit)
+        : 0;
 
     const nextEl = roundLeaveDays(row.el_allocated + elAdd);
     const nextCl = roundLeaveDays(row.cl_allocated + clAdd);
     const nextMl = roundLeaveDays(row.ml_allocated + mlAdd);
+    const nextMenstrual = roundLeaveDays((row.menstrual_allocated ?? 0) + menstrualAdd);
 
     stmts.push(
       db
         .prepare(
           `UPDATE employee_leave_balances
-           SET el_allocated = ?, cl_allocated = ?, ml_allocated = ?,
+           SET el_allocated = ?, cl_allocated = ?, ml_allocated = ?, menstrual_allocated = ?,
                last_credited_ym = ?, updated_at = ?
            WHERE id = ? AND tenant_id = ?`
         )
-        .bind(nextEl, nextCl, nextMl, currentYm, nowIso, row.id, tenantId)
+        .bind(nextEl, nextCl, nextMl, nextMenstrual, currentYm, nowIso, row.id, tenantId)
     );
-    creditedCount++;
+    if (elAdd > 0 || clAdd > 0 || mlAdd > 0 || menstrualAdd > 0) {
+      creditedCount++;
+    }
   }
 
   stmts.push(
@@ -426,8 +456,9 @@ export async function creditMonthlyLeavesForTenant(
            tenant_id, el_credit_mode, el_annual_quota, el_monthly_credit,
            cl_credit_mode, cl_annual_quota, cl_monthly_credit,
            ml_credit_mode, ml_annual_quota, ml_monthly_credit,
+           menstrual_leave_enabled, menstrual_monthly_credit,
            mandatory_leave_limit, last_monthly_credit_ym, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(tenant_id) DO UPDATE SET
            last_monthly_credit_ym = excluded.last_monthly_credit_ym,
            updated_at = excluded.updated_at`
@@ -443,6 +474,8 @@ export async function creditMonthlyLeavesForTenant(
         policy.ml_credit_mode,
         policy.ml_annual_quota,
         policy.ml_monthly_credit,
+        policy.menstrual_leave_enabled,
+        policy.menstrual_monthly_credit,
         policy.mandatory_leave_limit,
         currentYm,
         nowIso
@@ -456,6 +489,9 @@ export async function creditMonthlyLeavesForTenant(
     if (policy.el_credit_mode === 'monthly') creditedParts.push(`EL +${policy.el_monthly_credit}`);
     if (policy.cl_credit_mode === 'monthly') creditedParts.push(`CL +${policy.cl_monthly_credit}`);
     if (policy.ml_credit_mode === 'monthly') creditedParts.push(`ML +${policy.ml_monthly_credit}`);
+    if (policy.menstrual_leave_enabled === 1) {
+      creditedParts.push(`Menstrual (Women) +${policy.menstrual_monthly_credit}`);
+    }
 
     await writeAuditLog(db, {
       tenantId,

@@ -98,6 +98,8 @@ const updatePolicySchema = z.object({
   ml_credit_mode: z.enum(['annual', 'monthly']),
   ml_annual_quota: z.number().min(0).max(365),
   ml_monthly_credit: z.number().min(0).max(31),
+  menstrual_leave_enabled: z.number().int().min(0).max(1).optional(),
+  menstrual_monthly_credit: z.number().min(0).max(31).optional(),
   mandatory_leave_limit: z.number().int().min(1).max(10).optional(),
   apply_to_existing: z.boolean().optional(),
   credit_current_month: z.boolean().optional(),
@@ -120,10 +122,20 @@ adminLeaveRoutes.put('/policy', async (c) => {
   const currentYear = nowParts.year;
   const currentYm = nowParts.dateStr.slice(0, 7);
 
+  const menstrualEnabled =
+    d.menstrual_leave_enabled !== undefined
+      ? d.menstrual_leave_enabled
+      : oldPolicy.menstrual_leave_enabled;
+  const menstrualMonthlyCredit =
+    d.menstrual_monthly_credit !== undefined
+      ? roundLeaveDays(d.menstrual_monthly_credit)
+      : oldPolicy.menstrual_monthly_credit;
+
   const hasMonthly =
     d.el_credit_mode === 'monthly' ||
     d.cl_credit_mode === 'monthly' ||
-    d.ml_credit_mode === 'monthly';
+    d.ml_credit_mode === 'monthly' ||
+    menstrualEnabled === 1;
 
   // If enabling monthly credit for the first time without explicitly crediting this month,
   // anchor last_monthly_credit_ym to currentYm so automatic cron starts from next month.
@@ -140,8 +152,9 @@ adminLeaveRoutes.put('/policy', async (c) => {
        el_credit_mode, el_annual_quota, el_monthly_credit,
        cl_credit_mode, cl_annual_quota, cl_monthly_credit,
        ml_credit_mode, ml_annual_quota, ml_monthly_credit,
+       menstrual_leave_enabled, menstrual_monthly_credit,
        mandatory_leave_limit, last_monthly_credit_ym, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        el_credit_mode = excluded.el_credit_mode,
        el_annual_quota = excluded.el_annual_quota,
@@ -152,6 +165,8 @@ adminLeaveRoutes.put('/policy', async (c) => {
        ml_credit_mode = excluded.ml_credit_mode,
        ml_annual_quota = excluded.ml_annual_quota,
        ml_monthly_credit = excluded.ml_monthly_credit,
+       menstrual_leave_enabled = excluded.menstrual_leave_enabled,
+       menstrual_monthly_credit = excluded.menstrual_monthly_credit,
        mandatory_leave_limit = excluded.mandatory_leave_limit,
        last_monthly_credit_ym = excluded.last_monthly_credit_ym,
        updated_at = excluded.updated_at`
@@ -167,6 +182,8 @@ adminLeaveRoutes.put('/policy', async (c) => {
       d.ml_credit_mode,
       roundLeaveDays(d.ml_annual_quota),
       roundLeaveDays(d.ml_monthly_credit),
+      menstrualEnabled,
+      menstrualMonthlyCredit,
       mandatoryLimit,
       nextLastMonthlyYm,
       nowIso
@@ -327,9 +344,12 @@ const updateEmployeeBalanceSchema = z.object({
   el_allocated: z.number().min(0).max(365),
   cl_allocated: z.number().min(0).max(365),
   ml_allocated: z.number().min(0).max(365),
+  menstrual_allocated: z.number().min(0).max(365).optional(),
   el_monthly_rate: z.number().min(0).max(31).nullable().optional(),
   cl_monthly_rate: z.number().min(0).max(31).nullable().optional(),
   ml_monthly_rate: z.number().min(0).max(31).nullable().optional(),
+  menstrual_monthly_rate: z.number().min(0).max(31).nullable().optional(),
+  gender: z.enum(['female', 'male', 'other']).nullable().optional(),
 });
 
 adminLeaveRoutes.put('/balances/:employeeId', async (c) => {
@@ -360,25 +380,57 @@ adminLeaveRoutes.put('/balances/:employeeId', async (c) => {
   const now = new Date().toISOString();
   const d = parsed.data;
 
-  await c.env.DB.prepare(
-    `UPDATE employee_leave_balances
-     SET el_allocated = ?, cl_allocated = ?, ml_allocated = ?,
-         el_monthly_rate = ?, cl_monthly_rate = ?, ml_monthly_rate = ?,
-         updated_at = ?
-     WHERE id = ? AND tenant_id = ?`
-  )
-    .bind(
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE employee_leave_balances
+       SET el_allocated = ?, cl_allocated = ?, ml_allocated = ?, menstrual_allocated = ?,
+           el_monthly_rate = ?, cl_monthly_rate = ?, ml_monthly_rate = ?, menstrual_monthly_rate = ?,
+           updated_at = ?
+       WHERE id = ? AND tenant_id = ?`
+    ).bind(
       roundLeaveDays(d.el_allocated),
       roundLeaveDays(d.cl_allocated),
       roundLeaveDays(d.ml_allocated),
-      d.el_monthly_rate === undefined ? oldRow.el_monthly_rate : d.el_monthly_rate === null ? null : roundLeaveDays(d.el_monthly_rate),
-      d.cl_monthly_rate === undefined ? oldRow.cl_monthly_rate : d.cl_monthly_rate === null ? null : roundLeaveDays(d.cl_monthly_rate),
-      d.ml_monthly_rate === undefined ? oldRow.ml_monthly_rate : d.ml_monthly_rate === null ? null : roundLeaveDays(d.ml_monthly_rate),
+      d.menstrual_allocated === undefined
+        ? (oldRow.menstrual_allocated ?? 0)
+        : roundLeaveDays(d.menstrual_allocated),
+      d.el_monthly_rate === undefined
+        ? oldRow.el_monthly_rate
+        : d.el_monthly_rate === null
+          ? null
+          : roundLeaveDays(d.el_monthly_rate),
+      d.cl_monthly_rate === undefined
+        ? oldRow.cl_monthly_rate
+        : d.cl_monthly_rate === null
+          ? null
+          : roundLeaveDays(d.cl_monthly_rate),
+      d.ml_monthly_rate === undefined
+        ? oldRow.ml_monthly_rate
+        : d.ml_monthly_rate === null
+          ? null
+          : roundLeaveDays(d.ml_monthly_rate),
+      d.menstrual_monthly_rate === undefined
+        ? (oldRow.menstrual_monthly_rate ?? null)
+        : d.menstrual_monthly_rate === null
+          ? null
+          : roundLeaveDays(d.menstrual_monthly_rate),
       now,
       oldRow.id,
       tenantId
-    )
-    .run();
+    ),
+  ];
+
+  if (d.gender !== undefined) {
+    stmts.push(
+      c.env.DB.prepare('UPDATE employees SET gender = ? WHERE id = ? AND tenant_id = ?').bind(
+        d.gender,
+        employeeId,
+        tenantId
+      )
+    );
+  }
+
+  await c.env.DB.batch(stmts);
 
   await writeAuditLog(c.env.DB, {
     tenantId,
@@ -403,7 +455,8 @@ adminLeaveRoutes.post('/credit-monthly', async (c) => {
   const hasMonthly =
     policy.el_credit_mode === 'monthly' ||
     policy.cl_credit_mode === 'monthly' ||
-    policy.ml_credit_mode === 'monthly';
+    policy.ml_credit_mode === 'monthly' ||
+    policy.menstrual_leave_enabled === 1;
   if (!hasMonthly) {
     return c.json(
       { error: 'No leave type is currently configured for monthly crediting' },

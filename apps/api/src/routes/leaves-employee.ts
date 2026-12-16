@@ -68,7 +68,7 @@ employeeLeaveRoutes.get('/', async (c) => {
 });
 
 const applyLeaveSchema = z.object({
-  leave_type: z.enum(['el', 'cl', 'ml']),
+  leave_type: z.enum(['el', 'cl', 'ml', 'menstrual']),
   from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   is_half_day: z.boolean().optional(),
@@ -132,6 +132,18 @@ employeeLeaveRoutes.post('/', async (c) => {
   }
 
   const summary = await getEmployeeLeaveSummary(c.env.DB, tenantId, employeeId, year, policy);
+  if (d.leave_type === 'menstrual') {
+    if (policy.menstrual_leave_enabled !== 1) {
+      return c.json({ error: 'Menstrual leave is not enabled for this organization' }, 403);
+    }
+    if (summary.gender !== 'female') {
+      return c.json(
+        { error: 'Menstrual leave is only available for women employees' },
+        403
+      );
+    }
+  }
+
   const available = summary[d.leave_type].available;
   if (calc.daysCount > available) {
     return c.json(

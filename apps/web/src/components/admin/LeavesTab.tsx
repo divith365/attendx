@@ -23,11 +23,11 @@ import {
   getLocalParts,
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT,
+  type EmployeeGender,
   type EmployeeLeaveBalanceSummary,
   type LeaveCreditMode,
   type LeavePolicy,
   type LeaveRequest,
-  type LeaveType,
   type MandatoryHoliday,
 } from '@attendance/shared';
 import { ApiError, apiRequest } from '@/lib/api';
@@ -78,6 +78,8 @@ export function LeavesTab({ timezone }: { timezone: string }) {
     ml_credit_mode: LeaveCreditMode;
     ml_annual_quota: string;
     ml_monthly_credit: string;
+    menstrual_leave_enabled: boolean;
+    menstrual_monthly_credit: string;
     mandatory_leave_limit: string;
     apply_to_existing: boolean;
     credit_current_month: boolean;
@@ -91,6 +93,8 @@ export function LeavesTab({ timezone }: { timezone: string }) {
     ml_credit_mode: DEFAULT_LEAVE_POLICY.ml_credit_mode,
     ml_annual_quota: String(DEFAULT_LEAVE_POLICY.ml_annual_quota),
     ml_monthly_credit: String(DEFAULT_LEAVE_POLICY.ml_monthly_credit),
+    menstrual_leave_enabled: DEFAULT_LEAVE_POLICY.menstrual_leave_enabled === 1,
+    menstrual_monthly_credit: String(DEFAULT_LEAVE_POLICY.menstrual_monthly_credit),
     mandatory_leave_limit: String(DEFAULT_LEAVE_POLICY.mandatory_leave_limit),
     apply_to_existing: true,
     credit_current_month: false,
@@ -108,9 +112,12 @@ export function LeavesTab({ timezone }: { timezone: string }) {
     el_allocated: '0',
     cl_allocated: '0',
     ml_allocated: '0',
+    menstrual_allocated: '0',
     el_monthly_rate: '',
     cl_monthly_rate: '',
     ml_monthly_rate: '',
+    menstrual_monthly_rate: '',
+    gender: '' as '' | EmployeeGender,
   });
   const [savingBalance, setSavingBalance] = useState(false);
   const [creditingMonthly, setCreditingMonthly] = useState(false);
@@ -133,6 +140,8 @@ export function LeavesTab({ timezone }: { timezone: string }) {
         ml_credit_mode: res.policy.ml_credit_mode,
         ml_annual_quota: String(res.policy.ml_annual_quota),
         ml_monthly_credit: String(res.policy.ml_monthly_credit),
+        menstrual_leave_enabled: res.policy.menstrual_leave_enabled === 1,
+        menstrual_monthly_credit: String(res.policy.menstrual_monthly_credit ?? 1),
         mandatory_leave_limit: String(res.policy.mandatory_leave_limit),
         apply_to_existing: true,
         credit_current_month: false,
@@ -173,6 +182,8 @@ export function LeavesTab({ timezone }: { timezone: string }) {
           ml_credit_mode: policyForm.ml_credit_mode,
           ml_annual_quota: Number(policyForm.ml_annual_quota) || 0,
           ml_monthly_credit: Number(policyForm.ml_monthly_credit) || 0,
+          menstrual_leave_enabled: policyForm.menstrual_leave_enabled ? 1 : 0,
+          menstrual_monthly_credit: Number(policyForm.menstrual_monthly_credit) || 0,
           mandatory_leave_limit: Math.min(
             10,
             Math.max(1, Number(policyForm.mandatory_leave_limit) || 10)
@@ -233,10 +244,38 @@ export function LeavesTab({ timezone }: { timezone: string }) {
       el_allocated: String(b.el.allocated),
       cl_allocated: String(b.cl.allocated),
       ml_allocated: String(b.ml.allocated),
+      menstrual_allocated: String(b.menstrual?.allocated ?? 0),
       el_monthly_rate: b.el.monthly_rate !== null ? String(b.el.monthly_rate) : '',
       cl_monthly_rate: b.cl.monthly_rate !== null ? String(b.cl.monthly_rate) : '',
       ml_monthly_rate: b.ml.monthly_rate !== null ? String(b.ml.monthly_rate) : '',
+      menstrual_monthly_rate:
+        b.menstrual?.monthly_rate !== null && b.menstrual?.monthly_rate !== undefined
+          ? String(b.menstrual.monthly_rate)
+          : '',
+      gender: b.gender || '',
     });
+  };
+
+  const handleToggleFemaleEligibility = async (b: EmployeeLeaveBalanceSummary) => {
+    setError(null);
+    setNotice(null);
+    const nextGender: EmployeeGender | null = b.gender === 'female' ? null : 'female';
+    try {
+      await apiRequest(`/api/admin/leaves/balances/${b.employee_id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          year,
+          el_allocated: b.el.allocated,
+          cl_allocated: b.cl.allocated,
+          ml_allocated: b.ml.allocated,
+          menstrual_allocated: b.menstrual?.allocated ?? 0,
+          gender: nextGender,
+        }),
+      });
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to update employee eligibility');
+    }
   };
 
   const handleSaveBalance = async (e: React.FormEvent) => {
@@ -253,6 +292,7 @@ export function LeavesTab({ timezone }: { timezone: string }) {
           el_allocated: Number(balanceForm.el_allocated) || 0,
           cl_allocated: Number(balanceForm.cl_allocated) || 0,
           ml_allocated: Number(balanceForm.ml_allocated) || 0,
+          menstrual_allocated: Number(balanceForm.menstrual_allocated) || 0,
           el_monthly_rate:
             balanceForm.el_monthly_rate.trim() === ''
               ? null
@@ -265,6 +305,11 @@ export function LeavesTab({ timezone }: { timezone: string }) {
             balanceForm.ml_monthly_rate.trim() === ''
               ? null
               : Number(balanceForm.ml_monthly_rate),
+          menstrual_monthly_rate:
+            balanceForm.menstrual_monthly_rate.trim() === ''
+              ? null
+              : Number(balanceForm.menstrual_monthly_rate),
+          gender: balanceForm.gender || null,
         }),
       });
       setNotice(`Updated leave quota for ${editingBalance.name || editingBalance.emp_code}`);
@@ -350,7 +395,8 @@ export function LeavesTab({ timezone }: { timezone: string }) {
     policy &&
       (policy.el_credit_mode === 'monthly' ||
         policy.cl_credit_mode === 'monthly' ||
-        policy.ml_credit_mode === 'monthly')
+        policy.ml_credit_mode === 'monthly' ||
+        policy.menstrual_leave_enabled === 1)
   );
   const currentYm = overview?.current_ym ?? `${defaultYear}-01`;
   const uncreditedCount = (overview?.balances ?? []).filter(
@@ -616,6 +662,15 @@ export function LeavesTab({ timezone }: { timezone: string }) {
                       ? `+${policy.ml_monthly_credit}/mo`
                       : `${policy.ml_annual_quota}/yr`}
                   </strong>
+                  {policy.menstrual_leave_enabled === 1 && (
+                    <>
+                      {' '}
+                      &middot;{' '}
+                      <strong className="text-rose-700">
+                        Menstrual (Women) +{policy.menstrual_monthly_credit}/mo
+                      </strong>
+                    </>
+                  )}
                 </span>
               )}
             </div>
@@ -645,6 +700,9 @@ export function LeavesTab({ timezone }: { timezone: string }) {
                   <th className="px-3 py-2.5">Earned Leave (EL)</th>
                   <th className="px-3 py-2.5">Casual Leave (CL)</th>
                   <th className="px-3 py-2.5">Medical Leave (ML)</th>
+                  {policy?.menstrual_leave_enabled === 1 && (
+                    <th className="px-3 py-2.5 text-rose-700">Menstrual (Women)</th>
+                  )}
                   <th className="px-3 py-2.5">Last Monthly Credit</th>
                   <th className="px-3 py-2.5 text-right">Action</th>
                 </tr>
@@ -653,12 +711,33 @@ export function LeavesTab({ timezone }: { timezone: string }) {
                 {balances.map((b) => (
                   <tr key={b.employee_id} className="hover:bg-slate-50">
                     <td className="px-3 py-2.5 font-semibold text-slate-900">
-                      {b.name}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{b.name}</span>
+                        {b.gender === 'female' ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleFemaleEligibility(b)}
+                            title="Women employee (eligible for Menstrual Leave) — click to clear"
+                            className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
+                          >
+                            Female
+                          </button>
+                        ) : policy?.menstrual_leave_enabled === 1 ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleFemaleEligibility(b)}
+                            title="Click to mark as Women employee for Menstrual Leave"
+                            className="rounded-full border border-slate-200 px-2 py-0.5 text-[10px] font-medium text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                          >
+                            {b.gender === 'male' ? 'Male' : 'Mark Female'}
+                          </button>
+                        ) : null}
+                      </div>
                       <div className="font-mono text-[11px] font-normal text-slate-500">
                         {b.emp_code}
                       </div>
                     </td>
-                    {(['el', 'cl', 'ml'] as LeaveType[]).map((lt) => {
+                    {(['el', 'cl', 'ml'] as const).map((lt) => {
                       const s = b[lt];
                       return (
                         <td key={lt} className="px-3 py-2.5">
@@ -676,6 +755,32 @@ export function LeavesTab({ timezone }: { timezone: string }) {
                         </td>
                       );
                     })}
+                    {policy?.menstrual_leave_enabled === 1 && (
+                      <td className="px-3 py-2.5">
+                        {b.gender === 'female' ? (
+                          <>
+                            <div className="font-semibold text-rose-800">
+                              {formatLeaveDays(b.menstrual?.remaining ?? 0)}{' '}
+                              <span className="font-normal text-slate-400">
+                                / {formatLeaveDays(b.menstrual?.allocated ?? 0)}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              Used: {formatLeaveDays(b.menstrual?.used ?? 0)}
+                              {(b.menstrual?.pending ?? 0) > 0
+                                ? ` · Pending: ${formatLeaveDays(b.menstrual!.pending)}`
+                                : ''}
+                              {b.menstrual?.monthly_rate !== null &&
+                              b.menstrual?.monthly_rate !== undefined
+                                ? ` · +${b.menstrual.monthly_rate}/mo`
+                                : ''}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                    )}
                     <td className="px-3 py-2.5 text-slate-600">
                       {b.last_credited_ym ? formatMonthLabel(b.last_credited_ym) : '—'}
                     </td>
@@ -692,7 +797,10 @@ export function LeavesTab({ timezone }: { timezone: string }) {
                 ))}
                 {balances.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                    <td
+                      colSpan={policy?.menstrual_leave_enabled === 1 ? 7 : 6}
+                      className="px-4 py-8 text-center text-slate-500"
+                    >
                       No active employees match the search.
                     </td>
                   </tr>
@@ -714,7 +822,7 @@ export function LeavesTab({ timezone }: { timezone: string }) {
               </p>
             </div>
 
-            {(['el', 'cl', 'ml'] as LeaveType[]).map((lt) => {
+            {(['el', 'cl', 'ml'] as const).map((lt) => {
               const modeKey = `${lt}_credit_mode` as
                 | 'el_credit_mode'
                 | 'cl_credit_mode'
@@ -800,6 +908,43 @@ export function LeavesTab({ timezone }: { timezone: string }) {
               );
             })}
 
+            <div className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/50 p-3">
+              <label className="flex items-center justify-between gap-2 text-xs font-bold text-rose-900">
+                <span>Menstrual Leave (Extra Monthly Leave for Women)</span>
+                <input
+                  type="checkbox"
+                  checked={policyForm.menstrual_leave_enabled}
+                  onChange={(e) =>
+                    setPolicyForm((f) => ({
+                      ...f,
+                      menstrual_leave_enabled: e.target.checked,
+                    }))
+                  }
+                />
+              </label>
+              <p className="text-[11px] text-rose-800/80">
+                When enabled, employees marked as Female automatically receive extra Menstrual Leave
+                each month on the 1st.
+              </p>
+              {policyForm.menstrual_leave_enabled && (
+                <label className="block text-xs text-slate-700">
+                  Monthly Credit for Women Employees (days/month)
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    max="31"
+                    required
+                    value={policyForm.menstrual_monthly_credit}
+                    onChange={(e) =>
+                      setPolicyForm((f) => ({ ...f, menstrual_monthly_credit: e.target.value }))
+                    }
+                    className="mt-1 w-full rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-900"
+                  />
+                </label>
+              )}
+            </div>
+
             <label className="block text-xs font-medium text-slate-700">
               Mandatory Leave / Public Holidays Limit per Year (max 10)
               <input
@@ -828,7 +973,8 @@ export function LeavesTab({ timezone }: { timezone: string }) {
               </label>
               {(policyForm.el_credit_mode === 'monthly' ||
                 policyForm.cl_credit_mode === 'monthly' ||
-                policyForm.ml_credit_mode === 'monthly') && (
+                policyForm.ml_credit_mode === 'monthly' ||
+                policyForm.menstrual_leave_enabled) && (
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
@@ -861,8 +1007,8 @@ export function LeavesTab({ timezone }: { timezone: string }) {
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
                   Pick up to {policy?.mandatory_leave_limit ?? 10} company-wide mandatory leave
-                  days (e.g. Jan 26, May 1). Weekly off + mandatory holidays are auto-excluded from
-                  EL/CL/ML deductions.
+                  days (e.g. Jan 26, May 1, Ganesh Chaturthi, Ayudha Pooja). Weekly off + mandatory
+                  holidays are auto-excluded from leave deductions.
                 </p>
               </div>
               <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">
@@ -880,9 +1026,9 @@ export function LeavesTab({ timezone }: { timezone: string }) {
 
             <div className="space-y-1.5">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                Quick-Add Common Holidays ({year})
+                Pick Holidays &amp; Festivals ({year})
               </p>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto pr-1">
                 {holidayPresets.map((preset) => {
                   const alreadyAdded = holidayDatesSet.has(preset.date);
                   const limitReached = holidays.length >= (policy?.mandatory_leave_limit ?? 10);
@@ -1057,6 +1203,24 @@ export function LeavesTab({ timezone }: { timezone: string }) {
               Customize total allocated days for {year}. Optionally set custom monthly auto-credit
               rates (leave blank to use company default).
             </p>
+            <label className="block text-xs font-medium text-slate-700">
+              Employee Gender (Women employees receive Menstrual Leave if enabled)
+              <select
+                value={balanceForm.gender}
+                onChange={(e) =>
+                  setBalanceForm((f) => ({
+                    ...f,
+                    gender: e.target.value as '' | EmployeeGender,
+                  }))
+                }
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              >
+                <option value="">Not specified</option>
+                <option value="female">Female (Women employee)</option>
+                <option value="male">Male</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
             <div className="grid grid-cols-2 gap-3">
               <label className="text-xs font-medium text-slate-700">
                 EL Allocated ({year})
@@ -1148,6 +1312,39 @@ export function LeavesTab({ timezone }: { timezone: string }) {
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
                 />
               </label>
+              {(policy?.menstrual_leave_enabled === 1 || balanceForm.gender === 'female') && (
+                <>
+                  <label className="text-xs font-medium text-rose-800">
+                    Menstrual Allocated ({year})
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="365"
+                      value={balanceForm.menstrual_allocated}
+                      onChange={(e) =>
+                        setBalanceForm((f) => ({ ...f, menstrual_allocated: e.target.value }))
+                      }
+                      className="mt-1 w-full rounded-xl border border-rose-200 px-3 py-2 text-sm"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-rose-800">
+                    Menstrual Monthly (opt.)
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="31"
+                      placeholder={`Default (${policy?.menstrual_monthly_credit ?? 1})`}
+                      value={balanceForm.menstrual_monthly_rate}
+                      onChange={(e) =>
+                        setBalanceForm((f) => ({ ...f, menstrual_monthly_rate: e.target.value }))
+                      }
+                      className="mt-1 w-full rounded-xl border border-rose-200 px-3 py-2 text-sm"
+                    />
+                  </label>
+                </>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button

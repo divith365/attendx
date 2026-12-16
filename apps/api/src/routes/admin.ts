@@ -64,6 +64,7 @@ const createEmployeeSchema = z.object({
   emp_code: z.string().trim().max(32).optional(),
   name: z.string().trim().min(2).max(100),
   phone: mobilePhoneSchema,
+  gender: z.enum(['female', 'male', 'other']).nullable().optional().default(null),
   pin: z.string().regex(/^\d{6}$/, 'Temporary PIN must be 6 digits'),
   shift_id: z.string().uuid().nullable().optional(),
   location_ids: z.array(z.string().uuid()).optional().default([]),
@@ -76,6 +77,7 @@ const updateEmployeeSchema = z.object({
   emp_code: z.string().trim().min(1).max(32).optional(),
   name: z.string().trim().min(2).max(100).optional(),
   phone: mobilePhoneSchema.optional(),
+  gender: z.enum(['female', 'male', 'other']).nullable().optional(),
   shift_id: z.string().uuid().nullable().optional(),
   location_ids: z.array(z.string().uuid()).optional(),
   wfh_allowed: z.number().int().min(0).max(1).optional(),
@@ -282,14 +284,15 @@ adminRoutes.post('/employees', async (c) => {
 
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
-      `INSERT INTO employees (id, tenant_id, emp_code, name, phone, pin_hash, pin_salt, must_change_pin, shift_id, wfh_allowed, gps_required, photo_required, active, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?)`
+      `INSERT INTO employees (id, tenant_id, emp_code, name, phone, gender, pin_hash, pin_salt, must_change_pin, shift_id, wfh_allowed, gps_required, photo_required, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?)`
     ).bind(
       id,
       tenantId,
       empCode,
       data.name,
       data.phone,
+      data.gender ?? null,
       hash,
       salt,
       data.shift_id ?? null,
@@ -462,6 +465,7 @@ adminRoutes.patch('/employees/:id', async (c) => {
        SET emp_code = COALESCE(?, emp_code),
            name = COALESCE(?, name),
            phone = COALESCE(?, phone),
+           gender = CASE WHEN ? THEN ? ELSE gender END,
            shift_id = CASE WHEN ? THEN ? ELSE shift_id END,
            wfh_allowed = COALESCE(?, wfh_allowed),
            gps_required = CASE WHEN ? THEN ? ELSE gps_required END,
@@ -472,6 +476,8 @@ adminRoutes.patch('/employees/:id', async (c) => {
       data.emp_code ?? null,
       data.name ?? null,
       data.phone ?? null,
+      data.gender !== undefined ? 1 : 0,
+      data.gender ?? null,
       data.shift_id !== undefined ? 1 : 0,
       data.shift_id ?? null,
       data.wfh_allowed ?? null,

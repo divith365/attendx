@@ -576,6 +576,11 @@ describe('leave helpers', () => {
       true
     );
     expect(presets.some((p) => p.date === '2026-05-01' && p.name.includes('May Day'))).toBe(true);
+    expect(presets.some((p) => p.date === '2026-09-14' && p.name.includes('Ganesh'))).toBe(true);
+    expect(presets.some((p) => p.date === '2026-10-19' && p.name.includes('Ayudha Pooja'))).toBe(
+      true
+    );
+    expect(presets.some((p) => p.date === '2026-11-08' && p.name.includes('Diwali'))).toBe(true);
     expect(datesOverlap('2026-05-01', '2026-05-03', '2026-05-03', '2026-05-05')).toBe(true);
     expect(datesOverlap('2026-05-01', '2026-05-02', '2026-05-03', '2026-05-05')).toBe(false);
     expect(roundLeaveDays(1.5 + 1.5 + 0.1 + 0.2)).toBe(3.3);

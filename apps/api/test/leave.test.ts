@@ -100,18 +100,32 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
       ).status
     ).toBe(200);
 
-    // Create an employee
+    // Create a female employee and a male employee
     const empCreateRes = await apiFetch('/api/admin/employees', adminJar, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: 'Asha Leave',
         phone: '9822222222',
+        gender: 'female',
         pin: '222222',
       }),
     });
     expect(empCreateRes.status).toBe(201);
     const { id: empId } = (await empCreateRes.json()) as { id: string };
+
+    const maleCreateRes = await apiFetch('/api/admin/employees', adminJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Ravi Leave',
+        phone: '9833333333',
+        gender: 'male',
+        pin: '333333',
+      }),
+    });
+    expect(maleCreateRes.status).toBe(201);
+    const { id: maleId } = (await maleCreateRes.json()) as { id: string };
 
     // Employee login & change PIN (default last 6 digits: 222222)
     const empJar = new CookieJar();
@@ -135,6 +149,31 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ current_pin: '222222', new_pin: '345678' }),
+        })
+      ).status
+    ).toBe(200);
+
+    const maleJar = new CookieJar();
+    expect(
+      (
+        await apiFetch('/api/auth/login', maleJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenant_slug: 'leave-co',
+            phone: '9833333333',
+            pin: '333333',
+            role: 'employee',
+          }),
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await apiFetch('/api/auth/change-pin', maleJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ current_pin: '333333', new_pin: '456789' }),
         })
       ).status
     ).toBe(200);
@@ -165,7 +204,7 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
     };
     expect(statusEnabled.leave_enabled).toBe(true);
 
-    // 3. Admin configures EL monthly (+1.5/mo) and CL=12, ML=7 annual, crediting current month
+    // 3. Admin configures EL monthly (+1.5/mo), CL=12, ML=7 annual, and Menstrual Leave (+1/mo for women)
     const policyRes = await apiFetch('/api/admin/leaves/policy', adminJar, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -179,6 +218,8 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
         ml_credit_mode: 'annual',
         ml_annual_quota: 7,
         ml_monthly_credit: 0.5,
+        menstrual_leave_enabled: 1,
+        menstrual_monthly_credit: 1,
         mandatory_leave_limit: 10,
         apply_to_existing: true,
         credit_current_month: true,
@@ -188,7 +229,7 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
     const policyJson = (await policyRes.json()) as {
       monthly_credit: { creditedCount: number; currentYm: string };
     };
-    expect(policyJson.monthly_credit.creditedCount).toBe(1);
+    expect(policyJson.monthly_credit.creditedCount).toBe(2);
 
     // Second manual credit in same month should be idempotent (0 additional credits)
     const secondCreditRes = await apiFetch('/api/admin/leaves/credit-monthly', adminJar, {
@@ -198,7 +239,7 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
     const secondCreditJson = (await secondCreditRes.json()) as { credited_count: number };
     expect(secondCreditJson.credited_count).toBe(0);
 
-    // Check employee got 1.5 EL, 12 CL, 7 ML
+    // Check Asha (female) got 1.5 EL, 12 CL, 7 ML, 1 Menstrual; Ravi (male) got 0 Menstrual
     const overviewAfterCredit = (await (
       await apiFetch('/api/admin/leaves/overview?year=2026', adminJar)
     ).json()) as {
@@ -207,12 +248,16 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
         el: { allocated: number };
         cl: { allocated: number };
         ml: { allocated: number };
+        menstrual: { allocated: number };
       }>;
     };
     const ashaBal = overviewAfterCredit.balances.find((b) => b.employee_id === empId)!;
+    const raviBal = overviewAfterCredit.balances.find((b) => b.employee_id === maleId)!;
     expect(ashaBal.el.allocated).toBe(1.5);
     expect(ashaBal.cl.allocated).toBe(12);
     expect(ashaBal.ml.allocated).toBe(7);
+    expect(ashaBal.menstrual.allocated).toBe(1);
+    expect(raviBal.menstrual.allocated).toBe(0);
 
     // 4. Admin customizes employee's EL to 5 and custom monthly rate to 2.0
     const customBalRes = await apiFetch(`/api/admin/leaves/balances/${empId}`, adminJar, {
@@ -386,5 +431,30 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
     expect((await apiFetch(`/api/me/leaves/${mlReq.id}/cancel`, empJar, { method: 'POST' })).status).toBe(
       200
     );
+
+    // 10. Menstrual Leave: female employee applies (201), male employee rejected (403)
+    const maleMenstrualRes = await apiFetch('/api/me/leaves', maleJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        leave_type: 'menstrual',
+        from_date: '2026-07-07',
+        to_date: '2026-07-07',
+        apply_comment: 'Should fail for male employee',
+      }),
+    });
+    expect(maleMenstrualRes.status).toBe(403);
+
+    const femaleMenstrualRes = await apiFetch('/api/me/leaves', empJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        leave_type: 'menstrual',
+        from_date: '2026-07-07',
+        to_date: '2026-07-07',
+        apply_comment: 'Monthly menstrual leave',
+      }),
+    });
+    expect(femaleMenstrualRes.status).toBe(201);
   });
 });

@@ -47,12 +47,15 @@ export interface TenantAdmin {
   created_at: string;
 }
 
+export type EmployeeGender = 'female' | 'male' | 'other';
+
 export interface Employee {
   id: string;
   tenant_id: string;
   emp_code: string;
   name: string;
   phone: string;
+  gender?: EmployeeGender | null;
   must_change_pin: number;
   failed_pin_count: number;
   locked_until: string | null;
@@ -327,7 +330,7 @@ export const DEFAULT_SETTINGS: Omit<TenantSettings, 'tenant_id' | 'updated_at'> 
   full_day_hours: 8,
 };
 
-export type LeaveType = 'el' | 'cl' | 'ml';
+export type LeaveType = 'el' | 'cl' | 'ml' | 'menstrual';
 
 export type LeaveCreditMode = 'annual' | 'monthly';
 
@@ -346,6 +349,8 @@ export interface LeavePolicy {
   ml_credit_mode: LeaveCreditMode;
   ml_annual_quota: number;
   ml_monthly_credit: number;
+  menstrual_leave_enabled: number;
+  menstrual_monthly_credit: number;
   mandatory_leave_limit: number;
   last_monthly_credit_ym: string | null;
   updated_at: string;
@@ -364,6 +369,8 @@ export const DEFAULT_LEAVE_POLICY: Omit<
   ml_credit_mode: 'annual',
   ml_annual_quota: 7,
   ml_monthly_credit: 0.5,
+  menstrual_leave_enabled: 0,
+  menstrual_monthly_credit: 1,
   mandatory_leave_limit: 10,
 };
 
@@ -384,9 +391,11 @@ export interface EmployeeLeaveBalanceRow {
   el_allocated: number;
   cl_allocated: number;
   ml_allocated: number;
+  menstrual_allocated: number;
   el_monthly_rate: number | null;
   cl_monthly_rate: number | null;
   ml_monthly_rate: number | null;
+  menstrual_monthly_rate: number | null;
   last_credited_ym: string | null;
   updated_at: string;
 }
@@ -404,10 +413,12 @@ export interface EmployeeLeaveBalanceSummary {
   employee_id: string;
   emp_code?: string;
   name?: string;
+  gender?: EmployeeGender | null;
   year: number;
   el: LeaveTypeBalanceSummary;
   cl: LeaveTypeBalanceSummary;
   ml: LeaveTypeBalanceSummary;
+  menstrual: LeaveTypeBalanceSummary;
   last_credited_ym: string | null;
 }
 

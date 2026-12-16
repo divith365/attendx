@@ -141,6 +141,12 @@ export function EmployeeLeaveTab({ timezone }: { timezone: string }) {
   const weeklyOffLabels = (data?.weekly_off_days ?? []).map(
     (d) => WEEKDAY_NAMES[d] ?? String(d)
   );
+  const menstrualEligible = Boolean(
+    data?.policy.menstrual_leave_enabled === 1 && data?.balance.gender === 'female'
+  );
+  const availableLeaveTypes: LeaveType[] = menstrualEligible
+    ? ['el', 'cl', 'ml', 'menstrual']
+    : ['el', 'cl', 'ml'];
 
   return (
     <div className="space-y-4">
@@ -171,22 +177,37 @@ export function EmployeeLeaveTab({ timezone }: { timezone: string }) {
       </div>
 
       {data && (
-        <div className="grid grid-cols-3 gap-2.5">
-          {(['el', 'cl', 'ml'] as LeaveType[]).map((lt) => {
+        <div className={`grid gap-2.5 ${menstrualEligible ? 'grid-cols-2' : 'grid-cols-3'}`}>
+          {availableLeaveTypes.map((lt) => {
             const b = data.balance[lt];
-            const isMonthly = data.policy[`${lt}_credit_mode`] === 'monthly';
-            const rate = b.monthly_rate ?? data.policy[`${lt}_monthly_credit`];
+            const isMenstrual = lt === 'menstrual';
+            const isMonthly = isMenstrual || data.policy[`${lt}_credit_mode`] === 'monthly';
+            const rate = isMenstrual
+              ? (b.monthly_rate ?? data.policy.menstrual_monthly_credit)
+              : (b.monthly_rate ?? data.policy[`${lt}_monthly_credit`]);
             return (
               <div
                 key={lt}
-                className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-100"
+                className={`rounded-2xl bg-white p-3 shadow-sm ring-1 ${
+                  isMenstrual ? 'ring-rose-200' : 'ring-slate-100'
+                }`}
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-[11px] font-bold uppercase text-slate-500">
+                  <span
+                    className={`text-[11px] font-bold uppercase ${
+                      isMenstrual ? 'text-rose-700' : 'text-slate-500'
+                    }`}
+                  >
                     {LEAVE_TYPE_SHORT[lt]}
                   </span>
                   {isMonthly && (
-                    <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[9px] font-semibold text-indigo-700">
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${
+                        isMenstrual
+                          ? 'bg-rose-50 text-rose-700'
+                          : 'bg-indigo-50 text-indigo-700'
+                      }`}
+                    >
                       +{rate}/mo
                     </span>
                   )}
@@ -217,7 +238,7 @@ export function EmployeeLeaveTab({ timezone }: { timezone: string }) {
             onChange={(e) => setLeaveType(e.target.value as LeaveType)}
             className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-medium"
           >
-            {(['el', 'cl', 'ml'] as LeaveType[]).map((lt) => (
+            {availableLeaveTypes.map((lt) => (
               <option key={lt} value={lt}>
                 {LEAVE_TYPE_LABELS[lt]} — Available:{' '}
                 {data ? formatLeaveDays(data.balance[lt].available) : '0'}

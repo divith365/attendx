@@ -5,12 +5,14 @@ export const LEAVE_TYPE_LABELS: Record<LeaveType, string> = {
   el: 'Earned Leave (EL)',
   cl: 'Casual Leave (CL)',
   ml: 'Medical Leave (ML)',
+  menstrual: 'Menstrual Leave (Women)',
 };
 
 export const LEAVE_TYPE_SHORT: Record<LeaveType, string> = {
   el: 'EL',
   cl: 'CL',
   ml: 'ML',
+  menstrual: 'Menstrual',
 };
 
 export interface MandatoryHolidayPreset {
@@ -18,15 +20,55 @@ export interface MandatoryHolidayPreset {
   name: string;
 }
 
+const YEAR_FESTIVAL_PRESETS: Record<number, Array<{ mmdd: string; name: string }>> = {
+  2026: [
+    { mmdd: '01-14', name: 'Makar Sankranti / Pongal' },
+    { mmdd: '02-15', name: 'Maha Shivaratri' },
+    { mmdd: '03-04', name: 'Holi' },
+    { mmdd: '03-19', name: 'Ugadi / Gudi Padwa' },
+    { mmdd: '03-21', name: 'Eid-ul-Fitr (Ramzan)' },
+    { mmdd: '04-03', name: 'Good Friday' },
+    { mmdd: '05-28', name: 'Bakrid (Eid-ul-Adha)' },
+    { mmdd: '08-26', name: 'Onam (Thiruvonam)' },
+    { mmdd: '08-28', name: 'Raksha Bandhan' },
+    { mmdd: '09-04', name: 'Janmashtami' },
+    { mmdd: '09-14', name: 'Ganesh Chaturthi' },
+    { mmdd: '10-19', name: 'Ayudha Pooja / Mahanavami' },
+    { mmdd: '10-20', name: 'Dussehra / Vijayadashami' },
+    { mmdd: '11-08', name: 'Diwali / Deepavali' },
+    { mmdd: '11-24', name: 'Guru Nanak Jayanti' },
+  ],
+  2027: [
+    { mmdd: '01-15', name: 'Makar Sankranti / Pongal' },
+    { mmdd: '03-10', name: 'Eid-ul-Fitr (Ramzan)' },
+    { mmdd: '03-22', name: 'Holi' },
+    { mmdd: '03-26', name: 'Good Friday' },
+    { mmdd: '04-07', name: 'Ugadi / Gudi Padwa' },
+    { mmdd: '05-17', name: 'Bakrid (Eid-ul-Adha)' },
+    { mmdd: '09-04', name: 'Ganesh Chaturthi' },
+    { mmdd: '10-08', name: 'Ayudha Pooja / Mahanavami' },
+    { mmdd: '10-09', name: 'Dussehra / Vijayadashami' },
+    { mmdd: '10-29', name: 'Diwali / Deepavali' },
+  ],
+};
+
 export function getCommonMandatoryHolidayPresets(year: number): MandatoryHolidayPreset[] {
-  return [
-    { date: `${year}-01-01`, name: "New Year's Day" },
-    { date: `${year}-01-26`, name: 'Republic Day' },
-    { date: `${year}-05-01`, name: 'May Day / Labour Day' },
-    { date: `${year}-08-15`, name: 'Independence Day' },
-    { date: `${year}-10-02`, name: 'Gandhi Jayanti' },
-    { date: `${year}-12-25`, name: 'Christmas Day' },
+  const fixed: Array<{ mmdd: string; name: string }> = [
+    { mmdd: '01-01', name: "New Year's Day" },
+    { mmdd: '01-26', name: 'Republic Day' },
+    { mmdd: '04-14', name: 'Ambedkar Jayanti / Vishu' },
+    { mmdd: '05-01', name: 'May Day / Labour Day' },
+    { mmdd: '08-15', name: 'Independence Day' },
+    { mmdd: '10-02', name: 'Gandhi Jayanti' },
+    { mmdd: '11-01', name: 'Kannada Rajyotsava' },
+    { mmdd: '12-25', name: 'Christmas Day' },
   ];
+  const combined = [...fixed, ...(YEAR_FESTIVAL_PRESETS[year] ?? [])];
+  combined.sort((a, b) => a.mmdd.localeCompare(b.mmdd));
+  return combined.map((item) => ({
+    date: `${year}-${item.mmdd}`,
+    name: item.name,
+  }));
 }
 
 export function roundLeaveDays(value: number): number {
