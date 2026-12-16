@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { CalendarDays, Download, Send, Trash2 } from 'lucide-react';
+import { CalendarDays, Download, Send, Trash2, X } from 'lucide-react';
 import {
   calculateLeaveDays,
   formatDateTimeDDMMYYYY12Hr,
@@ -199,6 +199,12 @@ export function EmployeeLeaveTab({
   }, [loadLeaves]);
 
   useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 4500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
     if (fromDate !== toDate && isHalfDay) {
       setIsHalfDay(false);
     }
@@ -326,8 +332,16 @@ export function EmployeeLeaveTab({
         </div>
       )}
       {notice && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
-          {notice}
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Dismiss message"
+            className="shrink-0 rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 

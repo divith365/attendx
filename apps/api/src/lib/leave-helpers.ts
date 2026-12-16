@@ -32,6 +32,7 @@ interface EmployeeCustomBalanceRow {
   year: number;
   allocated: number;
   monthly_rate: number | null;
+  archived_used?: number;
   last_credited_ym: string | null;
   updated_at: string;
 }
@@ -302,7 +303,7 @@ export async function getEmployeeLeaveSummary(
     const usage = totals[ct.code] ?? { approved: 0, pending: 0 };
     custom[ct.code] = buildTypeSummary(
       bal?.allocated ?? 0,
-      usage.approved,
+      usage.approved + (bal?.archived_used ?? 0),
       usage.pending,
       bal?.monthly_rate ?? null
     );
@@ -314,25 +315,25 @@ export async function getEmployeeLeaveSummary(
     year,
     el: buildTypeSummary(
       balanceRow.el_allocated,
-      totals.el.approved,
+      totals.el.approved + (balanceRow.el_archived_used ?? 0),
       totals.el.pending,
       balanceRow.el_monthly_rate
     ),
     cl: buildTypeSummary(
       balanceRow.cl_allocated,
-      totals.cl.approved,
+      totals.cl.approved + (balanceRow.cl_archived_used ?? 0),
       totals.cl.pending,
       balanceRow.cl_monthly_rate
     ),
     ml: buildTypeSummary(
       balanceRow.ml_allocated,
-      totals.ml.approved,
+      totals.ml.approved + (balanceRow.ml_archived_used ?? 0),
       totals.ml.pending,
       balanceRow.ml_monthly_rate
     ),
     menstrual: buildTypeSummary(
       balanceRow.menstrual_allocated ?? 0,
-      totals.menstrual.approved,
+      totals.menstrual.approved + (balanceRow.menstrual_archived_used ?? 0),
       totals.menstrual.pending,
       balanceRow.menstrual_monthly_rate ?? null
     ),
@@ -560,7 +561,7 @@ export async function getTenantLeaveSummaries(
       const cu = u[ct.code] ?? { approved: 0, pending: 0 };
       custom[ct.code] = buildTypeSummary(
         cb?.allocated ?? 0,
-        cu.approved,
+        cu.approved + (cb?.archived_used ?? 0),
         cu.pending,
         cb?.monthly_rate ?? null
       );
@@ -571,12 +572,27 @@ export async function getTenantLeaveSummaries(
       name: emp.name,
       gender: emp.gender ?? null,
       year,
-      el: buildTypeSummary(b.el_allocated, u.el.approved, u.el.pending, b.el_monthly_rate),
-      cl: buildTypeSummary(b.cl_allocated, u.cl.approved, u.cl.pending, b.cl_monthly_rate),
-      ml: buildTypeSummary(b.ml_allocated, u.ml.approved, u.ml.pending, b.ml_monthly_rate),
+      el: buildTypeSummary(
+        b.el_allocated,
+        u.el.approved + (b.el_archived_used ?? 0),
+        u.el.pending,
+        b.el_monthly_rate
+      ),
+      cl: buildTypeSummary(
+        b.cl_allocated,
+        u.cl.approved + (b.cl_archived_used ?? 0),
+        u.cl.pending,
+        b.cl_monthly_rate
+      ),
+      ml: buildTypeSummary(
+        b.ml_allocated,
+        u.ml.approved + (b.ml_archived_used ?? 0),
+        u.ml.pending,
+        b.ml_monthly_rate
+      ),
       menstrual: buildTypeSummary(
         b.menstrual_allocated ?? 0,
-        u.menstrual.approved,
+        u.menstrual.approved + (b.menstrual_archived_used ?? 0),
         u.menstrual.pending,
         b.menstrual_monthly_rate ?? null
       ),

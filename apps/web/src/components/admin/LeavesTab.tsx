@@ -219,6 +219,9 @@ export function LeavesTab({
   });
   const [savingBalance, setSavingBalance] = useState(false);
   const [creditingMonthly, setCreditingMonthly] = useState(false);
+  const [selectedRequestIds, setSelectedRequestIds] = useState<string[]>([]);
+  const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const loadOverview = useCallback(
     async (showLoadingSpinner = true) => {
@@ -233,6 +236,10 @@ export function LeavesTab({
           `/api/admin/leaves/overview?year=${year}`
         );
         setOverview(res);
+        const deletableSet = new Set(
+          res.requests.filter((r) => r.status !== 'pending').map((r) => r.id)
+        );
+        setSelectedRequestIds((prev) => prev.filter((id) => deletableSet.has(id)));
         onPendingCountChange?.(res.requests.filter((r) => r.status === 'pending').length);
         setPolicyForm({
           el_credit_mode: res.policy.el_credit_mode,
@@ -281,6 +288,12 @@ export function LeavesTab({
     setHolidayDate((prev) => `${year}-${prev.slice(5) || '01-26'}`);
   }, [year]);
 
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 4500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
   const handleSavePolicy = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -313,7 +326,7 @@ export function LeavesTab({
           menstrual_label: policyForm.menstrual_label.trim() || 'Menstrual Leave (Women)',
           menstrual_short: policyForm.menstrual_short.trim() || 'MENS',
           mandatory_leave_limit: Math.min(
-            10,
+            365,
             Math.max(1, Number(policyForm.mandatory_leave_limit) || 10)
           ),
           apply_to_existing: policyForm.apply_to_existing,
@@ -631,6 +644,57 @@ export function LeavesTab({
     if (statusFilter !== 'all' && r.status !== statusFilter) return false;
     return matchesSearchQuery(searchQuery, [r.employee_name, r.emp_code, r.apply_comment]);
   });
+  const deletableFilteredIds = filteredRequests
+    .filter((r) => r.status !== 'pending')
+    .map((r) => r.id);
+  const allVisibleDeletableSelected =
+    deletableFilteredIds.length > 0 &&
+    deletableFilteredIds.every((id) => selectedRequestIds.includes(id));
+
+  const toggleSelectRequest = (id: string) => {
+    setSelectedRequestIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllVisible = () => {
+    if (deletableFilteredIds.length === 0) return;
+    setSelectedRequestIds((prev) => {
+      if (allVisibleDeletableSelected) {
+        const removeSet = new Set(deletableFilteredIds);
+        return prev.filter((id) => !removeSet.has(id));
+      }
+      const next = new Set(prev);
+      for (const id of deletableFilteredIds) next.add(id);
+      return Array.from(next);
+    });
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    if (selectedRequestIds.length === 0) return;
+    setError(null);
+    setNotice(null);
+    setBulkDeleting(true);
+    try {
+      const res = await apiRequest<{ deleted_count: number; skipped_pending_count?: number }>(
+        '/api/admin/leaves/requests/bulk-delete',
+        {
+          method: 'POST',
+          body: JSON.stringify({ request_ids: selectedRequestIds }),
+        }
+      );
+      setSelectedRequestIds([]);
+      setBulkDeleteConfirmOpen(false);
+      setNotice(
+        `Deleted ${res.deleted_count} leave request record(s). Leave balances were kept unchanged.`
+      );
+      await loadOverview(false);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to delete selected leave requests');
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
 
   const balances = (overview?.balances ?? []).filter((b) =>
     matchesSearchQuery(searchQuery, [b.name, b.emp_code])
@@ -678,8 +742,16 @@ export function LeavesTab({
         </div>
       )}
       {notice && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          {notice}
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Dismiss message"
+            className="shrink-0 rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -840,10 +912,24 @@ export function LeavesTab({
                 <FileText className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-slate-500 sm:text-xs">
-                Showing {filteredRequests.length} request(s) for {year}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
+                {deletableFilteredIds.length > 0 && (
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleDeletableSelected}
+                      onChange={toggleSelectAllVisible}
+                      aria-label="Select all completed leave requests"
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-red-600 focus:ring-red-500"
+                    />
+                    <span>Select completed ({deletableFilteredIds.length})</span>
+                  </label>
+                )}
+                <span className="text-[11px] text-slate-500 sm:text-xs">
+                  Showing {filteredRequests.length} request(s) for {year}
+                </span>
+              </div>
               <button
                 type="button"
                 disabled={exporting !== null}
@@ -892,18 +978,73 @@ export function LeavesTab({
             </div>
           </div>
 
+          {selectedRequestIds.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs">
+              <span className="font-semibold text-red-900">
+                {selectedRequestIds.length} leave request(s) selected
+                <span className="ml-1.5 hidden font-normal text-red-700 sm:inline">
+                  (balances will stay unchanged)
+                </span>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={() => setBulkDeleteConfirmOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {bulkDeleting ? 'Deleting...' : 'Delete Selected'}
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={() => setSelectedRequestIds([])}
+                  className="rounded-lg border border-red-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-3">
-            {filteredRequests.map((r) => (
+            {filteredRequests.map((r) => {
+              const isPending = r.status === 'pending';
+              const isSelected = !isPending && selectedRequestIds.includes(r.id);
+              return (
               <div
                 key={r.id}
                 className={`rounded-xl border p-4 transition ${
-                  r.status === 'pending'
-                    ? 'border-amber-200 bg-amber-50/40'
-                    : 'border-slate-200 bg-white'
+                  isSelected
+                    ? 'border-red-300 bg-red-50/30'
+                    : isPending
+                      ? 'border-amber-200 bg-amber-50/40'
+                      : 'border-slate-200 bg-white'
                 }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1">
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      disabled={isPending}
+                      onChange={() => {
+                        if (!isPending) toggleSelectRequest(r.id);
+                      }}
+                      title={
+                        isPending
+                          ? 'Pending requests cannot be deleted — approve or reject first'
+                          : 'Select request for deletion'
+                      }
+                      aria-label={
+                        isPending
+                          ? `Pending request for ${r.employee_name} cannot be deleted`
+                          : `Select leave request for ${r.employee_name}`
+                      }
+                      className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 text-red-600 focus:ring-red-500 disabled:cursor-not-allowed disabled:opacity-40"
+                    />
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-slate-900">{r.employee_name}</span>
                       <span className="font-mono text-xs text-slate-500">({r.emp_code})</span>
@@ -970,6 +1111,7 @@ export function LeavesTab({
                         : ''}
                     </p>
                   </div>
+                  </div>
 
                   {r.status === 'pending' ? (
                     <div className="flex shrink-0 items-center gap-2">
@@ -1022,7 +1164,8 @@ export function LeavesTab({
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
             {filteredRequests.length === 0 && (
               <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-xs text-slate-500">
                 No leave requests match the current filters for {year}.
@@ -1568,11 +1711,12 @@ export function LeavesTab({
               </div>
 
               <label className="block text-xs font-medium text-slate-700">
-                Mandatory Leave / Public Holidays Limit per Year (max 10)
+                Mandatory Leave / Public Holidays Limit per Year{' '}
+                <span className="font-normal text-slate-500">(recommended 10)</span>
                 <input
                   type="number"
                   min="1"
-                  max="10"
+                  max="365"
                   required
                   value={policyForm.mandatory_leave_limit}
                   onChange={(e) =>
@@ -2419,6 +2563,43 @@ export function LeavesTab({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {bulkDeleteConfirmOpen && selectedRequestIds.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-xl">
+            <h3 className="text-base font-bold text-slate-900">
+              Delete {selectedRequestIds.length} Leave Request Record(s)?
+            </h3>
+            <p className="text-xs text-slate-600">
+              This removes the selected completed request record(s) to save space and clear old
+              history.
+            </p>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+              Employee leave quotas and used balances will <strong>NOT</strong> be affected (approved
+              leave days remain counted as used). Pending requests are never deleted here.
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setBulkDeleteConfirmOpen(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => void handleConfirmBulkDelete()}
+                className="inline-flex items-center gap-1 rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {bulkDeleting ? 'Deleting...' : 'Delete Records'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

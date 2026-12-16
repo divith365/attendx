@@ -143,7 +143,8 @@ function auditBadgeClass(action: string): string {
     action === 'punch_rejected' ||
     action === 'employee_login_failed' ||
     action === 'leave_rejected' ||
-    action === 'leave_approved_cancelled'
+    action === 'leave_approved_cancelled' ||
+    action === 'leave_requests_bulk_deleted'
   ) {
     return 'bg-red-100 text-red-700';
   }

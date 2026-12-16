@@ -440,6 +440,10 @@ export interface EmployeeLeaveBalanceRow {
   cl_monthly_rate: number | null;
   ml_monthly_rate: number | null;
   menstrual_monthly_rate: number | null;
+  el_archived_used?: number;
+  cl_archived_used?: number;
+  ml_archived_used?: number;
+  menstrual_archived_used?: number;
   last_credited_ym: string | null;
   updated_at: string;
 }

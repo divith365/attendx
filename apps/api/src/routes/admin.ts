@@ -2648,7 +2648,7 @@ adminRoutes.get('/audit', async (c) => {
     );
   } else if (category === 'leaves') {
     where.push(
-      `a.action IN ('leave_applied', 'leave_cancelled', 'leave_approved', 'leave_rejected', 'leave_approved_cancelled', 'leave_policy_updated', 'mandatory_holiday_added', 'mandatory_holiday_deleted', 'custom_leave_type_created', 'custom_leave_type_updated', 'custom_leave_type_archived', 'custom_leave_type_deleted', 'leave_balance_updated', 'leave_monthly_credit')`
+      `a.action IN ('leave_applied', 'leave_cancelled', 'leave_approved', 'leave_rejected', 'leave_approved_cancelled', 'leave_requests_bulk_deleted', 'leave_policy_updated', 'mandatory_holiday_added', 'mandatory_holiday_deleted', 'custom_leave_type_created', 'custom_leave_type_updated', 'custom_leave_type_archived', 'custom_leave_type_deleted', 'leave_balance_updated', 'leave_monthly_credit')`
     );
   } else if (category === 'admin') {
     where.push(`a.actor_type IN ('admin', 'superadmin')`);

@@ -5,8 +5,10 @@ import {
   getLeaveTypeFullLabel,
   getLeaveTypeShortLabel,
   getLocalParts,
+  isBuiltinLeaveType,
   parseWeeklyOffDays,
   roundLeaveDays,
+  type BuiltinLeaveType,
   type CustomLeaveType,
   type LeaveRequest,
 } from '@attendance/shared';
@@ -139,7 +141,7 @@ const updatePolicySchema = z.object({
   menstrual_monthly_credit: z.number().min(0).max(31).optional(),
   menstrual_label: z.string().trim().min(1).max(40).optional(),
   menstrual_short: z.string().trim().min(1).max(12).optional(),
-  mandatory_leave_limit: z.number().int().min(1).max(10).optional(),
+  mandatory_leave_limit: z.number().int().min(1).max(365).optional(),
   apply_to_existing: z.boolean().optional(),
   credit_current_month: z.boolean().optional(),
 });
@@ -342,7 +344,7 @@ adminLeaveRoutes.post('/holidays', async (c) => {
   if (dup) {
     return c.json({ error: `Mandatory holiday already exists on ${holiday_date}` }, 409);
   }
-  const limit = Math.min(10, Math.max(1, policy.mandatory_leave_limit || 10));
+  const limit = Math.max(1, policy.mandatory_leave_limit || 10);
   if (existingForYear.length >= limit) {
     return c.json(
       { error: `Maximum ${limit} mandatory holidays allowed for ${year}` },
@@ -1166,6 +1168,206 @@ adminLeaveRoutes.post('/requests/:id/cancel', async (c) => {
     request: updated,
     credited_back_days: reqRow.days_count,
     balance: updatedBalance,
+  });
+});
+
+const bulkDeleteRequestsSchema = z.object({
+  request_ids: z.array(z.string().min(1)).min(1).max(300),
+});
+
+const ARCHIVED_USED_COL_MAP: Record<BuiltinLeaveType, string> = {
+  el: 'el_archived_used',
+  cl: 'cl_archived_used',
+  ml: 'ml_archived_used',
+  menstrual: 'menstrual_archived_used',
+};
+
+adminLeaveRoutes.post('/requests/bulk-delete', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = bulkDeleteRequestsSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid bulk delete payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const uniqueIds = Array.from(new Set(parsed.data.request_ids));
+  const existingRows: LeaveRequest[] = [];
+  for (let i = 0; i < uniqueIds.length; i += 80) {
+    const chunk = uniqueIds.slice(i, i + 80);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const res = await c.env.DB.prepare(
+      `SELECT * FROM leave_requests WHERE tenant_id = ? AND id IN (${placeholders})`
+    )
+      .bind(tenantId, ...chunk)
+      .all<LeaveRequest>();
+    existingRows.push(...res.results);
+  }
+
+  if (existingRows.length === 0) {
+    return c.json({ error: 'No matching leave requests found' }, 404);
+  }
+
+  const pendingRows = existingRows.filter((r) => r.status === 'pending');
+  const deletableRows = existingRows.filter((r) => r.status !== 'pending');
+  if (deletableRows.length === 0) {
+    return c.json(
+      { error: 'Pending leave requests cannot be deleted. Approve or reject them first.' },
+      400
+    );
+  }
+
+  const now = new Date().toISOString();
+  const approvedRows = deletableRows.filter((r) => r.status === 'approved');
+  const rejectedCount = deletableRows.filter((r) => r.status === 'rejected').length;
+  const cancelledCount = deletableRows.filter((r) => r.status === 'cancelled').length;
+
+  const batchStmts: D1PreparedStatement[] = [];
+  const preservedDaysByType: Record<string, number> = {};
+
+  if (approvedRows.length > 0) {
+    const [policy, customTypes] = await Promise.all([
+      getLeavePolicy(c.env.DB, tenantId),
+      listCustomLeaveTypes(c.env.DB, tenantId, false),
+    ]);
+    const customTypeByCode = new Map(customTypes.map((ct) => [ct.code, ct]));
+
+    const builtinPairs = new Map<string, { employeeId: string; year: number }>();
+    const builtinAgg = new Map<
+      string,
+      { employeeId: string; year: number; type: BuiltinLeaveType; days: number }
+    >();
+    const customNeeded = new Map<
+      string,
+      { employeeId: string; year: number; types: Map<string, CustomLeaveType> }
+    >();
+    const customAgg = new Map<
+      string,
+      { employeeId: string; year: number; customTypeId: string; days: number }
+    >();
+
+    for (const r of approvedRows) {
+      const days = roundLeaveDays(r.days_count);
+      if (days <= 0) continue;
+      preservedDaysByType[r.leave_type] = roundLeaveDays(
+        (preservedDaysByType[r.leave_type] ?? 0) + days
+      );
+
+      if (isBuiltinLeaveType(r.leave_type)) {
+        const pairKey = `${r.employee_id}|${r.year}`;
+        if (!builtinPairs.has(pairKey)) {
+          builtinPairs.set(pairKey, { employeeId: r.employee_id, year: r.year });
+        }
+        const aggKey = `${pairKey}|${r.leave_type}`;
+        const existing = builtinAgg.get(aggKey);
+        if (existing) {
+          existing.days = roundLeaveDays(existing.days + days);
+        } else {
+          builtinAgg.set(aggKey, {
+            employeeId: r.employee_id,
+            year: r.year,
+            type: r.leave_type as BuiltinLeaveType,
+            days,
+          });
+        }
+      } else {
+        const ct = customTypeByCode.get(r.leave_type);
+        if (ct) {
+          const pairKey = `${r.employee_id}|${r.year}`;
+          let needEntry = customNeeded.get(pairKey);
+          if (!needEntry) {
+            needEntry = { employeeId: r.employee_id, year: r.year, types: new Map() };
+            customNeeded.set(pairKey, needEntry);
+          }
+          needEntry.types.set(ct.id, ct);
+
+          const aggKey = `${pairKey}|${ct.id}`;
+          const existing = customAgg.get(aggKey);
+          if (existing) {
+            existing.days = roundLeaveDays(existing.days + days);
+          } else {
+            customAgg.set(aggKey, {
+              employeeId: r.employee_id,
+              year: r.year,
+              customTypeId: ct.id,
+              days,
+            });
+          }
+        }
+      }
+    }
+
+    for (const pair of builtinPairs.values()) {
+      await ensureEmployeeBalanceRow(c.env.DB, tenantId, pair.employeeId, pair.year, policy);
+    }
+    for (const need of customNeeded.values()) {
+      await ensureEmployeeCustomBalances(
+        c.env.DB,
+        tenantId,
+        need.employeeId,
+        need.year,
+        Array.from(need.types.values())
+      );
+    }
+
+    for (const item of builtinAgg.values()) {
+      const col = ARCHIVED_USED_COL_MAP[item.type];
+      batchStmts.push(
+        c.env.DB.prepare(
+          `UPDATE employee_leave_balances
+           SET ${col} = ROUND(COALESCE(${col}, 0) + ?, 2), updated_at = ?
+           WHERE tenant_id = ? AND employee_id = ? AND year = ?`
+        ).bind(item.days, now, tenantId, item.employeeId, item.year)
+      );
+    }
+
+    for (const item of customAgg.values()) {
+      batchStmts.push(
+        c.env.DB.prepare(
+          `UPDATE employee_custom_leave_balances
+           SET archived_used = ROUND(COALESCE(archived_used, 0) + ?, 2), updated_at = ?
+           WHERE tenant_id = ? AND employee_id = ? AND leave_type_id = ? AND year = ?`
+        ).bind(item.days, now, tenantId, item.employeeId, item.customTypeId, item.year)
+      );
+    }
+  }
+
+  const deleteIds = deletableRows.map((r) => r.id);
+  for (let i = 0; i < deleteIds.length; i += 80) {
+    const chunk = deleteIds.slice(i, i + 80);
+    const placeholders = chunk.map(() => '?').join(', ');
+    batchStmts.push(
+      c.env.DB.prepare(
+        `DELETE FROM leave_requests WHERE tenant_id = ? AND id IN (${placeholders})`
+      ).bind(tenantId, ...chunk)
+    );
+  }
+
+  await c.env.DB.batch(batchStmts);
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: session.acting_as_superadmin ? 'superadmin' : 'admin',
+    actorId: session.sub,
+    action: 'leave_requests_bulk_deleted',
+    newValue: {
+      deleted_count: deletableRows.length,
+      skipped_pending_count: pendingRows.length,
+      approved_count: approvedRows.length,
+      rejected_count: rejectedCount,
+      cancelled_count: cancelledCount,
+      preserved_days_by_type: preservedDaysByType,
+    },
+    reason: `Admin deleted ${deletableRows.length} completed leave request record(s) (balances preserved)`,
+  });
+
+  return c.json({
+    ok: true,
+    deleted_count: deletableRows.length,
+    skipped_pending_count: pendingRows.length,
+    approved_count: approvedRows.length,
+    rejected_count: rejectedCount,
+    cancelled_count: cancelledCount,
   });
 });
 

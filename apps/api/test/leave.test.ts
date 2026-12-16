@@ -317,6 +317,43 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
     });
     expect(eleventhHoliday.status).toBe(400);
 
+    // Admin can configure limit > 10 (e.g. 12) and add an 11th holiday
+    const raiseLimitRes = await apiFetch('/api/admin/leaves/policy', adminJar, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        el_credit_mode: 'monthly',
+        el_annual_quota: 18,
+        el_monthly_credit: 1.5,
+        cl_credit_mode: 'annual',
+        cl_annual_quota: 12,
+        cl_monthly_credit: 1,
+        ml_credit_mode: 'annual',
+        ml_annual_quota: 7,
+        ml_monthly_credit: 0.5,
+        menstrual_leave_enabled: 1,
+        menstrual_monthly_credit: 1,
+        mandatory_leave_limit: 12,
+        apply_to_existing: false,
+        credit_current_month: false,
+      }),
+    });
+    expect(raiseLimitRes.status).toBe(200);
+    const eleventhOk = await apiFetch('/api/admin/leaves/holidays', adminJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ holiday_date: '2026-11-01', name: 'Kannada Rajyotsava' }),
+    });
+    expect(eleventhOk.status).toBe(201);
+    const { holiday: eleventhCreated } = (await eleventhOk.json()) as { holiday: { id: string } };
+    expect(
+      (
+        await apiFetch(`/api/admin/leaves/holidays/${eleventhCreated.id}`, adminJar, {
+          method: 'DELETE',
+        })
+      ).status
+    ).toBe(200);
+
     // 6. Employee applies across May 1 (Mandatory Holiday) & Sunday May 3 (Weekly Off)
     // 2026-04-30 to 2026-05-04 => 5 calendar days - May 1 - Sun May 3 = 3 days
     const applyRes = await apiFetch('/api/me/leaves', empJar, {
@@ -699,5 +736,115 @@ describe('Leave Module (Superadmin toggle, Admin config & approval, Employee app
     expect(auditLeaves.logs.some((l) => l.action === 'leave_approved_cancelled')).toBe(true);
     expect(auditLeaves.logs.some((l) => l.action === 'leave_approved')).toBe(true);
     expect(auditLeaves.logs.some((l) => l.action === 'leave_cancelled')).toBe(true);
+
+    // 14. Admin bulk-deletes completed leave requests to save space without changing leave balances,
+    // while pending requests are protected from deletion
+    const pendingKeepRes = await apiFetch('/api/me/leaves', empJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        leave_type: 'el',
+        from_date: '2026-05-11',
+        to_date: '2026-05-11',
+        apply_comment: 'Pending leave should stay safe',
+      }),
+    });
+    expect(pendingKeepRes.status).toBe(201);
+    const { request: pendingKeepReq } = (await pendingKeepRes.json()) as {
+      request: { id: string };
+    };
+
+    const overviewBeforeBulkRes = await apiFetch('/api/admin/leaves/overview?year=2026', adminJar);
+    expect(overviewBeforeBulkRes.status).toBe(200);
+    const overviewBeforeBulk = (await overviewBeforeBulkRes.json()) as {
+      balances: Array<{
+        employee_id: string;
+        el: { used: number; remaining: number };
+        ml: { used: number; remaining: number };
+        custom?: Record<string, { used: number; remaining: number }>;
+      }>;
+    };
+    const empBalBefore = overviewBeforeBulk.balances.find((b) => b.employee_id === empId)!;
+
+    // Only pending selected -> 400
+    const onlyPendingDelRes = await apiFetch('/api/admin/leaves/requests/bulk-delete', adminJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request_ids: [pendingKeepReq.id] }),
+    });
+    expect(onlyPendingDelRes.status).toBe(400);
+
+    // Mix of pending, approved built-in (halfReq), approved custom (customReq), and cancelled (futureReq)
+    const bulkDelRes = await apiFetch('/api/admin/leaves/requests/bulk-delete', adminJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        request_ids: [pendingKeepReq.id, halfReq.id, customReq.id, futureReq.id],
+      }),
+    });
+    expect(bulkDelRes.status).toBe(200);
+    const bulkDelJson = (await bulkDelRes.json()) as {
+      ok: boolean;
+      deleted_count: number;
+      skipped_pending_count: number;
+      approved_count: number;
+      cancelled_count: number;
+    };
+    expect(bulkDelJson.ok).toBe(true);
+    expect(bulkDelJson.deleted_count).toBe(3);
+    expect(bulkDelJson.skipped_pending_count).toBe(1);
+    expect(bulkDelJson.approved_count).toBe(2);
+    expect(bulkDelJson.cancelled_count).toBe(1);
+
+    // Verify deleted rows are gone, pending request remains, and used/remaining balances are unchanged
+    const overviewAfterBulkRes = await apiFetch('/api/admin/leaves/overview?year=2026', adminJar);
+    expect(overviewAfterBulkRes.status).toBe(200);
+    const overviewAfterBulk = (await overviewAfterBulkRes.json()) as {
+      requests: Array<{ id: string; status: string }>;
+      balances: Array<{
+        employee_id: string;
+        el: { used: number; remaining: number };
+        ml: { used: number; remaining: number };
+        custom?: Record<string, { used: number; remaining: number }>;
+      }>;
+    };
+    expect(overviewAfterBulk.requests.some((r) => r.id === halfReq.id)).toBe(false);
+    expect(overviewAfterBulk.requests.some((r) => r.id === customReq.id)).toBe(false);
+    expect(overviewAfterBulk.requests.some((r) => r.id === pendingKeepReq.id && r.status === 'pending')).toBe(
+      true
+    );
+
+    const empBalAfter = overviewAfterBulk.balances.find((b) => b.employee_id === empId)!;
+    expect(empBalAfter.el.used).toBe(empBalBefore.el.used);
+    expect(empBalAfter.el.remaining).toBe(empBalBefore.el.remaining);
+    expect(empBalAfter.ml.used).toBe(empBalBefore.ml.used);
+    expect(empBalAfter.ml.remaining).toBe(empBalBefore.ml.remaining);
+    expect(empBalAfter.custom?.[customType.code]?.used).toBe(
+      empBalBefore.custom?.[customType.code]?.used
+    );
+    expect(empBalAfter.custom?.[customType.code]?.remaining).toBe(
+      empBalBefore.custom?.[customType.code]?.remaining
+    );
+
+    // Employee view also shows identical preserved used/remaining balance
+    const meLeavesAfterRes = await apiFetch('/api/me/leaves?year=2026', empJar);
+    expect(meLeavesAfterRes.status).toBe(200);
+    const meLeavesAfter = (await meLeavesAfterRes.json()) as {
+      balance: {
+        el: { used: number; remaining: number };
+        ml: { used: number; remaining: number };
+        custom?: Record<string, { used: number; remaining: number }>;
+      };
+    };
+    expect(meLeavesAfter.balance.el.used).toBe(empBalBefore.el.used);
+    expect(meLeavesAfter.balance.el.remaining).toBe(empBalBefore.el.remaining);
+    expect(meLeavesAfter.balance.custom?.[customType.code]?.used).toBe(
+      empBalBefore.custom?.[customType.code]?.used
+    );
+
+    const auditAfterBulk = (await (
+      await apiFetch('/api/admin/audit?category=leaves&limit=50', adminJar)
+    ).json()) as { logs: Array<{ action: string }> };
+    expect(auditAfterBulk.logs.some((l) => l.action === 'leave_requests_bulk_deleted')).toBe(true);
   }, 30_000);
 });
