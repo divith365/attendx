@@ -129,6 +129,35 @@ describe('time & shift', () => {
     const lateRes = evaluatePunchInShift(late, dayShift, 'Asia/Kolkata');
     expect(lateRes.allowed).toBe(true);
     expect(lateRes.late).toBe(true);
+
+    // 09:00 shift with 10 min grace: 09:10:00..09:10:59 is on time, 09:11:00 onwards is late
+    const nineAmShift: Shift = {
+      ...dayShift,
+      start_time: '09:00',
+      end_time: '18:00',
+      grace_late_min: 10,
+    };
+    expect(
+      evaluatePunchInShift(
+        localDateTimeToUtcIso('2026-12-06', '09:10:00', 'Asia/Kolkata'),
+        nineAmShift,
+        'Asia/Kolkata'
+      ).late
+    ).toBe(false);
+    expect(
+      evaluatePunchInShift(
+        localDateTimeToUtcIso('2026-12-06', '09:10:59', 'Asia/Kolkata'),
+        nineAmShift,
+        'Asia/Kolkata'
+      ).late
+    ).toBe(false);
+    expect(
+      evaluatePunchInShift(
+        localDateTimeToUtcIso('2026-12-06', '09:11:00', 'Asia/Kolkata'),
+        nineAmShift,
+        'Asia/Kolkata'
+      ).late
+    ).toBe(true);
   });
 
   it('evaluates punch-out window', () => {

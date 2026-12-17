@@ -278,10 +278,11 @@ export function evaluatePunchInShift(
   );
 
   if (active) {
+    // Allow the entire final grace minute (e.g. 09:10:00–09:10:59 for 09:00 + 10m); 09:11:00+ is late.
     return {
       allowed: true,
       reason: null,
-      late: nowMs > active.graceLateUtcMs,
+      late: nowMs >= active.graceLateUtcMs + 60_000,
     };
   }
 
