@@ -1,5 +1,10 @@
 import type { Punch, Shift, TenantSettings } from '@attendance/shared';
-import { DEFAULT_SETTINGS, getLocalParts } from '@attendance/shared';
+import {
+  DEFAULT_SETTINGS,
+  evaluatePunchInShift,
+  getLocalParts,
+  isWeeklyOffDate,
+} from '@attendance/shared';
 
 export async function getTenantSettings(
   db: D1Database,
@@ -60,15 +65,60 @@ export async function getEmployeeShift(
     .first<Shift>();
 }
 
-export function appendFlag(existingFlags: string | null, flag: string): string {
-  const parts = (existingFlags ?? '')
+function parseFlagList(existingFlags: string | null): string[] {
+  return (existingFlags ?? '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+export function appendFlag(existingFlags: string | null, flag: string): string {
+  const parts = parseFlagList(existingFlags);
   if (!parts.includes(flag)) {
     parts.push(flag);
   }
   return parts.join(',');
+}
+
+export function removeFlag(existingFlags: string | null, flag: string): string {
+  return parseFlagList(existingFlags)
+    .filter((f) => f !== flag)
+    .join(',');
+}
+
+/**
+ * Recomputes time-dependent flags (`late`, `weekly_off`) when an admin adjusts
+ * a punch's effective_time, preserving other flags and marking `manual`.
+ */
+export function recomputeAdjustedPunchFlags(params: {
+  existingFlags: string | null;
+  type: Punch['type'];
+  status: Punch['status'];
+  effectiveTimeIso: string;
+  shift: Shift | null;
+  weeklyOffDays: string;
+  timeZone: string;
+}): string {
+  let flags = removeFlag(removeFlag(params.existingFlags, 'late'), 'weekly_off');
+  flags = appendFlag(flags, 'manual');
+
+  if (params.status === 'rejected') {
+    return flags;
+  }
+
+  const punchLocalDate = getLocalParts(params.effectiveTimeIso, params.timeZone).dateStr;
+  if (isWeeklyOffDate(punchLocalDate, params.weeklyOffDays)) {
+    return appendFlag(flags, 'weekly_off');
+  }
+
+  if (params.type === 'in') {
+    const shiftEval = evaluatePunchInShift(params.effectiveTimeIso, params.shift, params.timeZone);
+    if (shiftEval.late) {
+      flags = appendFlag(flags, 'late');
+    }
+  }
+
+  return flags;
 }
 
 /**

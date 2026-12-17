@@ -40,14 +40,15 @@ import {
   listCustomLeaveTypes,
 } from '../lib/leave-helpers.js';
 import {
-  appendFlag,
   computeDescriptorSpread,
   evaluateEmployeeDevice,
   fetchEmployeeAndSharedDevices,
   getClientIp,
+  getEmployeeShift,
   getTenantSettings,
   parseFaceRegistrationFormData,
   prepareUpsertEmployeeDeviceStmt,
+  recomputeAdjustedPunchFlags,
 } from '../lib/punch-helpers.js';
 import { deleteTenantLogo, storeTenantLogo } from '../lib/tenant-logo.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -2486,7 +2487,23 @@ adminRoutes.patch('/punches/:id', async (c) => {
     return c.json({ error: 'Punch not found' }, 404);
   }
 
-  const newFlags = appendFlag(existing.flags, 'manual');
+  const [emp, settings] = await Promise.all([
+    c.env.DB.prepare('SELECT shift_id FROM employees WHERE id = ? AND tenant_id = ?')
+      .bind(existing.employee_id, tenantId)
+      .first<{ shift_id: string | null }>(),
+    getTenantSettings(c.env.DB, tenantId),
+  ]);
+  const shift = await getEmployeeShift(c.env.DB, tenantId, emp?.shift_id ?? null);
+  const newFlags = recomputeAdjustedPunchFlags({
+    existingFlags: existing.flags,
+    type: existing.type,
+    status: existing.status,
+    effectiveTimeIso: parsed.data.effective_time,
+    shift,
+    weeklyOffDays: settings.weekly_off_days,
+    timeZone: session.timezone,
+  });
+
   await c.env.DB.prepare(
     `UPDATE punches
      SET effective_time = ?, flags = ?
@@ -2502,7 +2519,11 @@ adminRoutes.patch('/punches/:id', async (c) => {
     action: 'edit_time',
     punchId,
     employeeId: existing.employee_id,
-    oldValue: { effective_time: existing.effective_time, server_time: existing.server_time },
+    oldValue: {
+      effective_time: existing.effective_time,
+      server_time: existing.server_time,
+      flags: existing.flags,
+    },
     newValue: { effective_time: parsed.data.effective_time, flags: newFlags },
     reason: parsed.data.reason,
   });
