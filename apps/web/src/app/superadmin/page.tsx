@@ -17,6 +17,7 @@ import {
   Users,
   CheckCircle2,
   Ban,
+  DatabaseBackup,
 } from 'lucide-react';
 import {
   formatDateTimeDDMMYYYY12Hr,
@@ -37,6 +38,7 @@ import {
 import { ConsoleSidebarLayout } from '@/components/ConsoleSidebarLayout';
 import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
+import { BackupsTab } from '@/components/superadmin/BackupsTab';
 import { BillingTab } from '@/components/superadmin/BillingTab';
 import { FaceHealthTab } from '@/components/superadmin/FaceHealthTab';
 import { useAuthSession } from '@/components/useAuthSession';
@@ -92,7 +94,7 @@ export default function SuperadminDashboard() {
   const [tenantSearch, setTenantSearch] = useState('');
   const [orgSort, setOrgSort] = useState<EmployeeSortDir>(null);
   const [auditLogs, setAuditLogs] = useState<SuperadminAuditRow[]>([]);
-  const [tab, setTab] = useState<'tenants' | 'billing' | 'audit' | 'face'>('tenants');
+  const [tab, setTab] = useState<'tenants' | 'billing' | 'audit' | 'face' | 'backups'>('tenants');
   const [auditTenantFilter, setAuditTenantFilter] = useState<string>('all');
   const [auditActorFilter, setAuditActorFilter] = useState<string>('all');
   const [auditActionFilter, setAuditActionFilter] = useState<string>('all');
@@ -479,6 +481,7 @@ export default function SuperadminDashboard() {
     { id: 'audit', label: 'Platform Audit Log', icon: <FileSearch className="h-4 w-4" /> },
     { id: 'face', label: 'Face Quality & Tuning', icon: <ScanFace className="h-4 w-4" /> },
     { id: 'billing', label: 'Payment & Billing', icon: <Receipt className="h-4 w-4" /> },
+    { id: 'backups', label: 'Backups & Restore', icon: <DatabaseBackup className="h-4 w-4" /> },
   ];
 
   const filteredTenants = sortByEmployeeName(
@@ -495,7 +498,7 @@ export default function SuperadminDashboard() {
       theme="superadmin"
       navItems={saNavItems}
       activeId={tab}
-      onSelect={(id) => setTab(id as 'tenants' | 'billing' | 'audit' | 'face')}
+      onSelect={(id) => setTab(id as 'tenants' | 'billing' | 'audit' | 'face' | 'backups')}
       onLogout={logout}
       headerRight={<TrustWorkLogoButton align="right" />}
     >
@@ -1055,6 +1058,8 @@ export default function SuperadminDashboard() {
         {tab === 'billing' && <BillingTab tenants={tenants} />}
 
         {tab === 'face' && <FaceHealthTab />}
+
+        {tab === 'backups' && <BackupsTab />}
 
         {selectedTenant && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">

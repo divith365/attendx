@@ -19,6 +19,14 @@ import { writeAuditLog } from '../lib/audit.js';
 import { getTenantSettings } from '../lib/punch-helpers.js';
 import { deleteTenantLogo, deriveLogo192Key, storeTenantLogo } from '../lib/tenant-logo.js';
 import { runTenantFaceRollup } from '../lib/face-rollup.js';
+import {
+  dispatchGithubWorkflow,
+  fetchWorkflowRunJobs,
+  fetchWorkflowRuns,
+  listDbBackupSnapshots,
+  normalizeGithubRepo,
+  type WorkflowRunSummary,
+} from '../lib/github-actions.js';
 import { requireAuth } from '../middleware/auth.js';
 
 const superadminRoutes = new Hono<AppEnv>();
@@ -1209,6 +1217,306 @@ superadminRoutes.post('/tenants/:id/audit-samples/:punchId', async (c) => {
 
   await runTenantFaceRollup(c.env.DB, tenantId);
   return c.json({ ok: true, audit_result: parsed.data.result });
+});
+
+// =========================================================================
+// GitHub Actions Backup & Restore Monitoring + Manual Dispatch
+// =========================================================================
+
+const BACKUP_WORKFLOW_FILE = 'backup.yml';
+const RESTORE_WORKFLOW_FILE = 'restore.yml';
+
+const triggerBackupSchema = z.object({
+  scope: z.enum(['both', 'db_only', 'photos_only']).default('both'),
+  retention_days: z.coerce.number().int().min(1).max(365).default(30),
+  include_daily_selfies: z.boolean().default(false),
+});
+
+function isSafeBackupKey(val: string): boolean {
+  if (val === 'latest') return true;
+  if (!val.startsWith('db/') || !val.endsWith('.sql.gz')) return false;
+  if (val.includes('..') || /\s/.test(val)) return false;
+  return /^[a-zA-Z0-9/_.-]+$/.test(val);
+}
+
+const triggerRestoreSchema = z.object({
+  confirm: z.literal('RESTORE', {
+    errorMap: () => ({ message: 'Confirmation must be exactly "RESTORE"' }),
+  }),
+  scope: z.enum(['db_only', 'photos_only', 'both']).default('db_only'),
+  db_backup_key: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .refine(isSafeBackupKey, 'Backup key must be "latest" or a valid db/*.sql.gz path'),
+  target_db: z
+    .string()
+    .trim()
+    .regex(/^[a-z0-9][a-z0-9-]{1,62}$/, 'Invalid target D1 database name')
+    .default('attendance-db'),
+});
+
+async function enrichActiveRunsWithJobs(
+  token: string,
+  repo: string,
+  runs: WorkflowRunSummary[]
+): Promise<WorkflowRunSummary[]> {
+  return Promise.all(
+    runs.map(async (run) => {
+      if (run.status === 'completed') return run;
+      try {
+        const jobs = await fetchWorkflowRunJobs(token, repo, run.id);
+        return { ...run, jobs };
+      } catch {
+        return run;
+      }
+    })
+  );
+}
+
+superadminRoutes.get('/backups/status', async (c) => {
+  const token = c.env.GITHUB_DISPATCH_TOKEN?.trim();
+  const repo = normalizeGithubRepo(c.env.GITHUB_REPO);
+  const ref = (c.env.GITHUB_REF || 'main').trim();
+
+  const snapshotsPromise = listDbBackupSnapshots(c.env.BACKUP_BUCKET).catch(() => []);
+
+  if (!token) {
+    const snapshots = await snapshotsPromise;
+    return c.json({
+      configured: false,
+      repo,
+      ref,
+      backup_runs: [],
+      restore_runs: [],
+      snapshots,
+      github_error: null,
+    });
+  }
+
+  let backupRuns: WorkflowRunSummary[] = [];
+  let restoreRuns: WorkflowRunSummary[] = [];
+  let githubError: string | null = null;
+
+  try {
+    const [rawBackup, rawRestore] = await Promise.all([
+      fetchWorkflowRuns(token, repo, BACKUP_WORKFLOW_FILE, 10),
+      fetchWorkflowRuns(token, repo, RESTORE_WORKFLOW_FILE, 10),
+    ]);
+    [backupRuns, restoreRuns] = await Promise.all([
+      enrichActiveRunsWithJobs(token, repo, rawBackup),
+      enrichActiveRunsWithJobs(token, repo, rawRestore),
+    ]);
+  } catch (err) {
+    githubError = err instanceof Error ? err.message : 'Failed to query GitHub Actions';
+  }
+
+  const snapshots = await snapshotsPromise;
+
+  return c.json({
+    configured: true,
+    repo,
+    ref,
+    backup_runs: backupRuns,
+    restore_runs: restoreRuns,
+    snapshots,
+    github_error: githubError,
+  });
+});
+
+superadminRoutes.get('/backups/runs/:runId/jobs', async (c) => {
+  const token = c.env.GITHUB_DISPATCH_TOKEN?.trim();
+  if (!token) {
+    return c.json({ error: 'GITHUB_DISPATCH_TOKEN is not configured on API Worker' }, 503);
+  }
+  const runId = Number(c.req.param('runId'));
+  if (!Number.isInteger(runId) || runId <= 0) {
+    return c.json({ error: 'Invalid run ID' }, 400);
+  }
+
+  const repo = normalizeGithubRepo(c.env.GITHUB_REPO);
+  try {
+    const jobs = await fetchWorkflowRunJobs(token, repo, runId);
+    return c.json({ jobs });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : 'Failed to fetch run jobs' },
+      502
+    );
+  }
+});
+
+superadminRoutes.post('/backups/trigger', async (c) => {
+  const token = c.env.GITHUB_DISPATCH_TOKEN?.trim();
+  if (!token) {
+    return c.json(
+      {
+        error:
+          'GITHUB_DISPATCH_TOKEN secret is not configured. Run "npx wrangler secret put GITHUB_DISPATCH_TOKEN" on apps/api.',
+      },
+      503
+    );
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = triggerBackupSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Invalid backup inputs' }, 400);
+  }
+
+  const session = c.get('session');
+  const repo = normalizeGithubRepo(c.env.GITHUB_REPO);
+  const ref = (c.env.GITHUB_REF || 'main').trim();
+  const inputs = {
+    scope: parsed.data.scope,
+    retention_days: String(parsed.data.retention_days),
+    include_daily_selfies: parsed.data.include_daily_selfies ? 'true' : 'false',
+  };
+
+  try {
+    await dispatchGithubWorkflow(token, repo, BACKUP_WORKFLOW_FILE, ref, inputs);
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : 'Failed to trigger backup workflow' },
+      502
+    );
+  }
+
+  await writeAuditLog(c.env.DB, {
+    tenantId: null,
+    actorType: 'superadmin',
+    actorId: session.sub,
+    action: 'superadmin_trigger_backup',
+    newValue: { workflow: BACKUP_WORKFLOW_FILE, ref, ...inputs },
+    reason: `Manual backup dispatched (${inputs.scope})`,
+  });
+
+  return c.json({ ok: true, workflow: BACKUP_WORKFLOW_FILE, ref, inputs }, 202);
+});
+
+superadminRoutes.post('/backups/restore', async (c) => {
+  const token = c.env.GITHUB_DISPATCH_TOKEN?.trim();
+  if (!token) {
+    return c.json(
+      {
+        error:
+          'GITHUB_DISPATCH_TOKEN secret is not configured. Run "npx wrangler secret put GITHUB_DISPATCH_TOKEN" on apps/api.',
+      },
+      503
+    );
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = triggerRestoreSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Invalid restore inputs' }, 400);
+  }
+
+  const session = c.get('session');
+  const repo = normalizeGithubRepo(c.env.GITHUB_REPO);
+  const ref = (c.env.GITHUB_REF || 'main').trim();
+  const inputs = {
+    confirm: parsed.data.confirm,
+    scope: parsed.data.scope,
+    db_backup_key: parsed.data.db_backup_key,
+    target_db: parsed.data.target_db,
+  };
+
+  try {
+    await dispatchGithubWorkflow(token, repo, RESTORE_WORKFLOW_FILE, ref, inputs);
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : 'Failed to trigger restore workflow' },
+      502
+    );
+  }
+
+  await writeAuditLog(c.env.DB, {
+    tenantId: null,
+    actorType: 'superadmin',
+    actorId: session.sub,
+    action: 'superadmin_trigger_restore',
+    newValue: {
+      workflow: RESTORE_WORKFLOW_FILE,
+      ref,
+      scope: inputs.scope,
+      db_backup_key: inputs.db_backup_key,
+      target_db: inputs.target_db,
+    },
+    reason: `Manual restore dispatched (${inputs.scope}, key=${inputs.db_backup_key})`,
+  });
+
+  return c.json({ ok: true, workflow: RESTORE_WORKFLOW_FILE, ref, inputs }, 202);
+});
+
+superadminRoutes.get('/backups/snapshots/download', async (c) => {
+  if (!c.env.BACKUP_BUCKET) {
+    return c.json({ error: 'BACKUP_BUCKET binding is not configured' }, 503);
+  }
+  const key = (c.req.query('key') || '').trim();
+  if (!key || key === 'latest' || !isSafeBackupKey(key)) {
+    return c.json({ error: 'Invalid backup snapshot key' }, 400);
+  }
+
+  const obj = await c.env.BACKUP_BUCKET.get(key);
+  if (!obj) {
+    return c.json({ error: 'Backup snapshot not found' }, 404);
+  }
+
+  const session = c.get('session');
+  await writeAuditLog(c.env.DB, {
+    tenantId: null,
+    actorType: 'superadmin',
+    actorId: session.sub,
+    action: 'superadmin_download_backup',
+    newValue: { key, size: obj.size },
+    reason: `Downloaded backup snapshot ${key}`,
+  });
+
+  const filename = key.split('/').pop() || 'backup.sql.gz';
+  const headers = new Headers();
+  headers.set('Content-Type', 'application/gzip');
+  headers.set('Content-Disposition', `attachment; filename="${filename}"`);
+  headers.set('Cache-Control', 'no-store');
+  return new Response(obj.body, { status: 200, headers });
+});
+
+superadminRoutes.delete('/backups/snapshots', async (c) => {
+  if (!c.env.BACKUP_BUCKET) {
+    return c.json({ error: 'BACKUP_BUCKET binding is not configured' }, 503);
+  }
+
+  let rawKey = (c.req.query('key') || '').trim();
+  if (!rawKey) {
+    const body = (await c.req.json().catch(() => null)) as { key?: unknown } | null;
+    if (body && typeof body.key === 'string') {
+      rawKey = body.key.trim();
+    }
+  }
+
+  if (!rawKey || rawKey === 'latest' || !isSafeBackupKey(rawKey)) {
+    return c.json({ error: 'Invalid backup snapshot key' }, 400);
+  }
+
+  const head = await c.env.BACKUP_BUCKET.head(rawKey);
+  if (!head) {
+    return c.json({ error: 'Backup snapshot not found' }, 404);
+  }
+
+  await c.env.BACKUP_BUCKET.delete(rawKey);
+
+  const session = c.get('session');
+  await writeAuditLog(c.env.DB, {
+    tenantId: null,
+    actorType: 'superadmin',
+    actorId: session.sub,
+    action: 'superadmin_delete_backup',
+    newValue: { key: rawKey, size: head.size },
+    reason: `Deleted backup snapshot ${rawKey}`,
+  });
+
+  return c.json({ ok: true, deleted: rawKey });
 });
 
 export default superadminRoutes;

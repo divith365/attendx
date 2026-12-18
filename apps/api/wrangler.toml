@@ -16,9 +16,15 @@ migrations_dir = "migrations"
 binding = "SELFIE_BUCKET"
 bucket_name = "attendance-selfies"
 
+[[r2_buckets]]
+binding = "BACKUP_BUCKET"
+bucket_name = "attendance-backups"
+
 [vars]
 ENVIRONMENT = "production"
 COOKIE_NAME = "att_session"
 CORS_ORIGIN = "https://attendx.trustwork.co.in,https://attendx-5en.pages.dev,http://localhost:3000"
 BOOTSTRAP_SUPERADMIN_EMAIL = "support@trustwork.co.in"
 BOOTSTRAP_SUPERADMIN_NAME = "Platform Superadmin"
+GITHUB_REPO = "divith365/attendx"
+GITHUB_REF = "main"
