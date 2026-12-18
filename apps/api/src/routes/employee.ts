@@ -3,8 +3,6 @@ import {
   addDaysToDateStr,
   checkGeofence,
   euclideanDistance,
-  evaluatePunchInShift,
-  evaluatePunchOutShift,
   findMatchingWifiLocation,
   getLeaveTypeFullLabel,
   getLocalParts,
@@ -25,6 +23,7 @@ import {
 } from '../lib/leave-helpers.js';
 import {
   appendFlag,
+  applyShiftTimingFlags,
   computeDescriptorSpread,
   evaluateEmployeeDevice,
   fetchEmployeeAndSharedDevices,
@@ -788,30 +787,20 @@ employeeRoutes.post('/punch', async (c) => {
       isWfhPunch = true;
       flags = appendFlag(flags, 'wfh');
     }
-    // Shift rules (weekly off days allow flexible OT timing and are tagged 'weekly_off')
-    const punchLocalDate = getLocalParts(serverTime, session.timezone).dateStr;
-    const isWeeklyOff = isWeeklyOffDate(punchLocalDate, settings.weekly_off_days);
-    if (isWeeklyOff) {
-      flags = appendFlag(flags, 'weekly_off');
-    } else if (type === 'in') {
-      const shiftEval = evaluatePunchInShift(serverTime, shift, session.timezone);
-      if (!shiftEval.allowed) {
-        status = 'rejected';
-        reason = shiftEval.reason;
-      } else if (shiftEval.late) {
-        flags = appendFlag(flags, 'late');
-      }
-    } else if (type === 'out' && openPunch) {
-      const shiftEval = evaluatePunchOutShift(
-        serverTime,
-        openPunch.effective_time,
-        shift,
-        session.timezone
-      );
-      if (!shiftEval.allowed) {
-        status = 'rejected';
-        reason = shiftEval.reason;
-      }
+    // Shift rules (weekly off days allow flexible OT; working days tag early_in/late/early_out/late_out)
+    const shiftTiming = applyShiftTimingFlags({
+      flags,
+      type,
+      effectiveTimeIso: serverTime,
+      shift,
+      weeklyOffDays: settings.weekly_off_days,
+      timeZone: session.timezone,
+      openInEffectiveTime: openPunch?.effective_time ?? null,
+    });
+    flags = shiftTiming.flags;
+    if (!shiftTiming.allowed) {
+      status = 'rejected';
+      reason = shiftTiming.reason;
     }
 
     if (status === 'accepted') {

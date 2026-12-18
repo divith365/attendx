@@ -113,22 +113,34 @@ describe('time & shift', () => {
     expect(local.timeStr).toBe('09:30');
   });
 
-  it('evaluates punch-in earliest, on-time, and late', () => {
-    // 08:20 IST -> too early
-    const tooEarly = localDateTimeToUtcIso('2026-12-06', '08:20', 'Asia/Kolkata');
-    expect(evaluatePunchInShift(tooEarly, dayShift, 'Asia/Kolkata').allowed).toBe(false);
+  it('evaluates punch-in early_in, on-time, and late (including overnight)', () => {
+    // 08:20 IST -> before 08:30 earliest-in -> allowed with earlyIn flag
+    const earlyIn = localDateTimeToUtcIso('2026-12-06', '08:20', 'Asia/Kolkata');
+    const earlyInRes = evaluatePunchInShift(earlyIn, dayShift, 'Asia/Kolkata');
+    expect(earlyInRes.allowed).toBe(true);
+    expect(earlyInRes.earlyIn).toBe(true);
+    expect(earlyInRes.late).toBe(false);
 
     // 09:40 IST -> on time (grace 15m -> 09:45)
     const onTime = localDateTimeToUtcIso('2026-12-06', '09:40', 'Asia/Kolkata');
     const onTimeRes = evaluatePunchInShift(onTime, dayShift, 'Asia/Kolkata');
     expect(onTimeRes.allowed).toBe(true);
+    expect(onTimeRes.earlyIn).toBe(false);
     expect(onTimeRes.late).toBe(false);
 
     // 09:50 IST -> late
     const late = localDateTimeToUtcIso('2026-12-06', '09:50', 'Asia/Kolkata');
     const lateRes = evaluatePunchInShift(late, dayShift, 'Asia/Kolkata');
     expect(lateRes.allowed).toBe(true);
+    expect(lateRes.earlyIn).toBe(false);
     expect(lateRes.late).toBe(true);
+
+    // 19:00 IST -> after 18:30 shift end -> still allowed and marked late
+    const veryLate = localDateTimeToUtcIso('2026-12-06', '19:00', 'Asia/Kolkata');
+    const veryLateRes = evaluatePunchInShift(veryLate, dayShift, 'Asia/Kolkata');
+    expect(veryLateRes.allowed).toBe(true);
+    expect(veryLateRes.earlyIn).toBe(false);
+    expect(veryLateRes.late).toBe(true);
 
     // 09:00 shift with 10 min grace: 09:10:00..09:10:59 is on time, 09:11:00 onwards is late
     const nineAmShift: Shift = {
@@ -158,17 +170,72 @@ describe('time & shift', () => {
         'Asia/Kolkata'
       ).late
     ).toBe(true);
+
+    // Overnight shift (22:00 - 06:00): 20:00 is early_in, 01:00 next day is late
+    const nightShift: Shift = {
+      ...dayShift,
+      start_time: '22:00',
+      end_time: '06:00',
+    };
+    const nightEarly = evaluatePunchInShift(
+      localDateTimeToUtcIso('2026-12-06', '20:00', 'Asia/Kolkata'),
+      nightShift,
+      'Asia/Kolkata'
+    );
+    expect(nightEarly.allowed).toBe(true);
+    expect(nightEarly.earlyIn).toBe(true);
+    expect(nightEarly.late).toBe(false);
+
+    const nightLate = evaluatePunchInShift(
+      localDateTimeToUtcIso('2026-12-07', '01:00', 'Asia/Kolkata'),
+      nightShift,
+      'Asia/Kolkata'
+    );
+    expect(nightLate.allowed).toBe(true);
+    expect(nightLate.earlyIn).toBe(false);
+    expect(nightLate.late).toBe(true);
   });
 
-  it('evaluates punch-out window', () => {
+  it('evaluates punch-out window with early_out, late_out, and timeout_hours cap', () => {
     const openIn = localDateTimeToUtcIso('2026-12-06', '09:30', 'Asia/Kolkata');
-    // 14:00 IST -> before 16:30 punch out start
+    // 14:00 IST -> before 16:30 punch out start -> allowed with earlyOut flag
     const earlyOut = localDateTimeToUtcIso('2026-12-06', '14:00', 'Asia/Kolkata');
-    expect(evaluatePunchOutShift(earlyOut, openIn, dayShift, 'Asia/Kolkata').allowed).toBe(false);
+    const earlyOutRes = evaluatePunchOutShift(earlyOut, openIn, dayShift, 'Asia/Kolkata');
+    expect(earlyOutRes.allowed).toBe(true);
+    expect(earlyOutRes.earlyOut).toBe(true);
+    expect(earlyOutRes.lateOut).toBe(false);
 
-    // 18:35 IST -> inside window
+    // 18:35 IST -> inside normal window
     const validOut = localDateTimeToUtcIso('2026-12-06', '18:35', 'Asia/Kolkata');
-    expect(evaluatePunchOutShift(validOut, openIn, dayShift, 'Asia/Kolkata').allowed).toBe(true);
+    const validOutRes = evaluatePunchOutShift(validOut, openIn, dayShift, 'Asia/Kolkata');
+    expect(validOutRes.allowed).toBe(true);
+    expect(validOutRes.earlyOut).toBe(false);
+    expect(validOutRes.lateOut).toBe(false);
+
+    // 21:00 IST -> past 20:30 punch out end, within 12h timeout (21:30) -> allowed with lateOut flag
+    const lateOut = localDateTimeToUtcIso('2026-12-06', '21:00', 'Asia/Kolkata');
+    const lateOutRes = evaluatePunchOutShift(lateOut, openIn, dayShift, 'Asia/Kolkata');
+    expect(lateOutRes.allowed).toBe(true);
+    expect(lateOutRes.earlyOut).toBe(false);
+    expect(lateOutRes.lateOut).toBe(true);
+
+    // 22:00 IST -> past 12h timeout (21:30) -> rejected
+    const pastTimeoutOut = localDateTimeToUtcIso('2026-12-06', '22:00', 'Asia/Kolkata');
+    const pastTimeoutRes = evaluatePunchOutShift(pastTimeoutOut, openIn, dayShift, 'Asia/Kolkata');
+    expect(pastTimeoutRes.allowed).toBe(false);
+    expect(pastTimeoutRes.reason).toBe('outside_punch_out_window');
+
+    // Early-in at 07:30 IST anchors to same day's 09:30-18:30 shift (18:00 IST is normal out)
+    const earlyIn = localDateTimeToUtcIso('2026-12-06', '07:30', 'Asia/Kolkata');
+    const earlyInNormalOut = evaluatePunchOutShift(
+      localDateTimeToUtcIso('2026-12-06', '18:00', 'Asia/Kolkata'),
+      earlyIn,
+      dayShift,
+      'Asia/Kolkata'
+    );
+    expect(earlyInNormalOut.allowed).toBe(true);
+    expect(earlyInNormalOut.earlyOut).toBe(false);
+    expect(earlyInNormalOut.lateOut).toBe(false);
   });
 
   it('formats YYYY-MM as MMM-YYYY', () => {

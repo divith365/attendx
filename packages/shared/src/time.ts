@@ -248,10 +248,45 @@ export function getShiftBoundsForDate(
   };
 }
 
+function resolveShiftBoundsForPunchIn(
+  utcIso: string,
+  shift: Shift,
+  timeZone: string
+): ShiftBounds {
+  const ms = Date.parse(utcIso);
+  const local = getLocalParts(utcIso, timeZone);
+  const todayBounds = getShiftBoundsForDate(shift, local.dateStr, timeZone);
+  const yesterdayBounds = getShiftBoundsForDate(
+    shift,
+    addDaysToDateStr(local.dateStr, -1),
+    timeZone
+  );
+  const tomorrowBounds = getShiftBoundsForDate(
+    shift,
+    addDaysToDateStr(local.dateStr, 1),
+    timeZone
+  );
+
+  const active = [todayBounds, yesterdayBounds, tomorrowBounds].find(
+    (b) => ms >= b.earliestInUtcMs && ms <= b.shiftEndUtcMs
+  );
+  if (active) {
+    return active;
+  }
+
+  const isOvernight = shift.end_time <= shift.start_time;
+  if (isOvernight && ms <= yesterdayBounds.shiftEndUtcMs + 6 * 3_600_000) {
+    return yesterdayBounds;
+  }
+
+  return todayBounds;
+}
+
 export interface ShiftInEvaluation {
   allowed: boolean;
   reason: string | null;
   late: boolean;
+  earlyIn: boolean;
 }
 
 export function evaluatePunchInShift(
@@ -260,42 +295,25 @@ export function evaluatePunchInShift(
   timeZone = DEFAULT_TIMEZONE
 ): ShiftInEvaluation {
   if (!shift) {
-    return { allowed: true, reason: null, late: false };
+    return { allowed: true, reason: null, late: false, earlyIn: false };
   }
   const nowMs = Date.parse(nowUtcIso);
-  const local = getLocalParts(nowUtcIso, timeZone);
+  const target = resolveShiftBoundsForPunchIn(nowUtcIso, shift, timeZone);
 
-  // Check both today's shift and (for overnight shifts near midnight) yesterday's shift
-  const candidates = [
-    getShiftBoundsForDate(shift, local.dateStr, timeZone),
-    getShiftBoundsForDate(shift, addDaysToDateStr(local.dateStr, -1), timeZone),
-    getShiftBoundsForDate(shift, addDaysToDateStr(local.dateStr, 1), timeZone),
-  ];
-
-  // Pick the shift instance whose [earliestIn, shiftEnd] contains nowMs, or nearest upcoming
-  const active = candidates.find(
-    (b) => nowMs >= b.earliestInUtcMs && nowMs <= b.shiftEndUtcMs
-  );
-
-  if (active) {
-    // Allow the entire final grace minute (e.g. 09:10:00–09:10:59 for 09:00 + 10m); 09:11:00+ is late.
-    return {
-      allowed: true,
-      reason: null,
-      late: nowMs >= active.graceLateUtcMs + 60_000,
-    };
-  }
-
+  // Allow the entire final grace minute (e.g. 09:10:00–09:10:59 for 09:00 + 10m); 09:11:00+ is late.
   return {
-    allowed: false,
-    reason: 'outside_shift_window',
-    late: false,
+    allowed: true,
+    reason: null,
+    earlyIn: nowMs < target.earliestInUtcMs,
+    late: nowMs >= target.graceLateUtcMs + 60_000,
   };
 }
 
 export interface ShiftOutEvaluation {
   allowed: boolean;
   reason: string | null;
+  earlyOut: boolean;
+  lateOut: boolean;
 }
 
 export function evaluatePunchOutShift(
@@ -305,27 +323,25 @@ export function evaluatePunchOutShift(
   timeZone = DEFAULT_TIMEZONE
 ): ShiftOutEvaluation {
   if (!shift) {
-    return { allowed: true, reason: null };
+    return { allowed: true, reason: null, earlyOut: false, lateOut: false };
   }
 
   const nowMs = Date.parse(nowUtcIso);
-  const openLocal = getLocalParts(openInUtcIso, timeZone);
-  const bounds = getShiftBoundsForDate(shift, openLocal.dateStr, timeZone);
-
-  // Also check if openIn was just before midnight for an overnight or early-in shift starting next day
   const openMs = Date.parse(openInUtcIso);
-  let targetBounds = bounds;
-  if (openMs < bounds.earliestInUtcMs) {
-    targetBounds = getShiftBoundsForDate(shift, addDaysToDateStr(openLocal.dateStr, -1), timeZone);
-  } else if (openMs > bounds.shiftEndUtcMs) {
-    targetBounds = getShiftBoundsForDate(shift, addDaysToDateStr(openLocal.dateStr, 1), timeZone);
+  const targetBounds = resolveShiftBoundsForPunchIn(openInUtcIso, shift, timeZone);
+  const timeoutHours = shift.timeout_hours > 0 ? shift.timeout_hours : 12;
+  const maxOutMs = Math.max(targetBounds.punchOutEndUtcMs, openMs + timeoutHours * 3_600_000);
+
+  if (nowMs >= openMs && nowMs <= maxOutMs) {
+    return {
+      allowed: true,
+      reason: null,
+      earlyOut: nowMs < targetBounds.punchOutStartUtcMs,
+      lateOut: nowMs >= targetBounds.punchOutEndUtcMs + 60_000,
+    };
   }
 
-  if (nowMs >= targetBounds.punchOutStartUtcMs && nowMs <= targetBounds.punchOutEndUtcMs) {
-    return { allowed: true, reason: null };
-  }
-
-  return { allowed: false, reason: 'outside_punch_out_window' };
+  return { allowed: false, reason: 'outside_punch_out_window', earlyOut: false, lateOut: false };
 }
 
 /**
@@ -339,16 +355,7 @@ export function getShiftEndIsoForPunchIn(
   if (!shift) {
     return punchInUtcIso;
   }
-  const openLocal = getLocalParts(punchInUtcIso, timeZone);
-  const openMs = Date.parse(punchInUtcIso);
-  const candidates = [
-    getShiftBoundsForDate(shift, addDaysToDateStr(openLocal.dateStr, -1), timeZone),
-    getShiftBoundsForDate(shift, openLocal.dateStr, timeZone),
-    getShiftBoundsForDate(shift, addDaysToDateStr(openLocal.dateStr, 1), timeZone),
-  ];
-  const match =
-    candidates.find((b) => openMs >= b.earliestInUtcMs && openMs <= b.shiftEndUtcMs) ??
-    candidates[1];
+  const match = resolveShiftBoundsForPunchIn(punchInUtcIso, shift, timeZone);
   return new Date(match.shiftEndUtcMs).toISOString();
 }
 

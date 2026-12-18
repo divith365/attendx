@@ -2487,11 +2487,22 @@ adminRoutes.patch('/punches/:id', async (c) => {
     return c.json({ error: 'Punch not found' }, 404);
   }
 
-  const [emp, settings] = await Promise.all([
+  const [emp, settings, pairedIn] = await Promise.all([
     c.env.DB.prepare('SELECT shift_id FROM employees WHERE id = ? AND tenant_id = ?')
       .bind(existing.employee_id, tenantId)
       .first<{ shift_id: string | null }>(),
     getTenantSettings(c.env.DB, tenantId),
+    existing.type === 'out'
+      ? c.env.DB.prepare(
+          `SELECT effective_time
+           FROM punches
+           WHERE tenant_id = ? AND employee_id = ? AND type = 'in' AND status != 'rejected' AND effective_time <= ?
+           ORDER BY effective_time DESC, created_at DESC
+           LIMIT 1`
+        )
+          .bind(tenantId, existing.employee_id, parsed.data.effective_time)
+          .first<{ effective_time: string }>()
+      : Promise.resolve(null),
   ]);
   const shift = await getEmployeeShift(c.env.DB, tenantId, emp?.shift_id ?? null);
   const newFlags = recomputeAdjustedPunchFlags({
@@ -2502,6 +2513,7 @@ adminRoutes.patch('/punches/:id', async (c) => {
     shift,
     weeklyOffDays: settings.weekly_off_days,
     timeZone: session.timezone,
+    openInEffectiveTime: pairedIn?.effective_time ?? null,
   });
 
   await c.env.DB.prepare(

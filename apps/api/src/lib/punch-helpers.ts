@@ -2,6 +2,7 @@ import type { Punch, Shift, TenantSettings } from '@attendance/shared';
 import {
   DEFAULT_SETTINGS,
   evaluatePunchInShift,
+  evaluatePunchOutShift,
   getLocalParts,
   isWeeklyOffDate,
 } from '@attendance/shared';
@@ -86,9 +87,62 @@ export function removeFlag(existingFlags: string | null, flag: string): string {
     .join(',');
 }
 
+const SHIFT_TIME_FLAGS = new Set(['late', 'early_in', 'early_out', 'late_out', 'weekly_off']);
+
 /**
- * Recomputes time-dependent flags (`late`, `weekly_off`) when an admin adjusts
- * a punch's effective_time, preserving other flags and marking `manual`.
+ * Evaluates weekly-off and shift timing flags (`early_in`, `late`, `early_out`, `late_out`)
+ * for a punch timestamp.
+ */
+export function applyShiftTimingFlags(params: {
+  flags: string | null;
+  type: Punch['type'];
+  effectiveTimeIso: string;
+  shift: Shift | null;
+  weeklyOffDays: string;
+  timeZone: string;
+  openInEffectiveTime?: string | null;
+}): { allowed: boolean; reason: string | null; flags: string | null } {
+  let flags = params.flags;
+  // For OUT punches, evaluate weekly-off against the shift session's IN date so overnight/OT punch-outs don't flip status at midnight.
+  const weeklyOffAnchorIso =
+    params.type === 'out' && params.openInEffectiveTime
+      ? params.openInEffectiveTime
+      : params.effectiveTimeIso;
+  const punchLocalDate = getLocalParts(weeklyOffAnchorIso, params.timeZone).dateStr;
+  if (isWeeklyOffDate(punchLocalDate, params.weeklyOffDays)) {
+    return { allowed: true, reason: null, flags: appendFlag(flags, 'weekly_off') };
+  }
+
+  if (params.type === 'in') {
+    const shiftEval = evaluatePunchInShift(params.effectiveTimeIso, params.shift, params.timeZone);
+    if (!shiftEval.allowed) {
+      return { allowed: false, reason: shiftEval.reason, flags };
+    }
+    if (shiftEval.earlyIn) flags = appendFlag(flags, 'early_in');
+    if (shiftEval.late) flags = appendFlag(flags, 'late');
+    return { allowed: true, reason: null, flags };
+  }
+
+  if (params.type === 'out' && params.openInEffectiveTime) {
+    const shiftEval = evaluatePunchOutShift(
+      params.effectiveTimeIso,
+      params.openInEffectiveTime,
+      params.shift,
+      params.timeZone
+    );
+    if (!shiftEval.allowed) {
+      return { allowed: false, reason: shiftEval.reason, flags };
+    }
+    if (shiftEval.earlyOut) flags = appendFlag(flags, 'early_out');
+    if (shiftEval.lateOut) flags = appendFlag(flags, 'late_out');
+  }
+
+  return { allowed: true, reason: null, flags };
+}
+
+/**
+ * Recomputes time-dependent flags (`early_in`, `late`, `early_out`, `late_out`, `weekly_off`)
+ * when an admin adjusts a punch's effective_time, preserving other flags and marking `manual`.
  */
 export function recomputeAdjustedPunchFlags(params: {
   existingFlags: string | null;
@@ -98,27 +152,26 @@ export function recomputeAdjustedPunchFlags(params: {
   shift: Shift | null;
   weeklyOffDays: string;
   timeZone: string;
+  openInEffectiveTime?: string | null;
 }): string {
-  let flags = removeFlag(removeFlag(params.existingFlags, 'late'), 'weekly_off');
-  flags = appendFlag(flags, 'manual');
+  const preserved = parseFlagList(params.existingFlags).filter((f) => !SHIFT_TIME_FLAGS.has(f));
+  const baseFlags = appendFlag(preserved.join(','), 'manual');
 
   if (params.status === 'rejected') {
-    return flags;
+    return baseFlags;
   }
 
-  const punchLocalDate = getLocalParts(params.effectiveTimeIso, params.timeZone).dateStr;
-  if (isWeeklyOffDate(punchLocalDate, params.weeklyOffDays)) {
-    return appendFlag(flags, 'weekly_off');
-  }
-
-  if (params.type === 'in') {
-    const shiftEval = evaluatePunchInShift(params.effectiveTimeIso, params.shift, params.timeZone);
-    if (shiftEval.late) {
-      flags = appendFlag(flags, 'late');
-    }
-  }
-
-  return flags;
+  return (
+    applyShiftTimingFlags({
+      flags: baseFlags,
+      type: params.type,
+      effectiveTimeIso: params.effectiveTimeIso,
+      shift: params.shift,
+      weeklyOffDays: params.weeklyOffDays,
+      timeZone: params.timeZone,
+      openInEffectiveTime: params.openInEffectiveTime,
+    }).flags ?? baseFlags
+  );
 }
 
 /**

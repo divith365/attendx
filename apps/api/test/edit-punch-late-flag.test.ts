@@ -110,7 +110,7 @@ describe('recomputeAdjustedPunchFlags', () => {
     ).toEqual(['no_gps', 'manual', 'late']);
   });
 
-  it('clears late flag when adjusted before earliest-in or with no shift', () => {
+  it('replaces late with early_in when adjusted before earliest-in, and clears all with no shift', () => {
     const earlyIso = localDateTimeToUtcIso('2026-12-07', '07:30', tz);
     expect(
       recomputeAdjustedPunchFlags({
@@ -121,8 +121,8 @@ describe('recomputeAdjustedPunchFlags', () => {
         shift: dayShift,
         weeklyOffDays: '0',
         timeZone: tz,
-      })
-    ).toBe('manual');
+      }).split(',')
+    ).toEqual(['manual', 'early_in']);
 
     const lateTimeIso = localDateTimeToUtcIso('2026-12-07', '10:30', tz);
     expect(
@@ -191,6 +191,52 @@ describe('recomputeAdjustedPunchFlags', () => {
         timeZone: tz,
       }).split(',')
     ).toEqual(['outside_fence', 'manual']);
+  });
+
+  it('recomputes early_out and late_out on out punches when openInEffectiveTime is provided', () => {
+    const inIso = localDateTimeToUtcIso('2026-12-07', '09:00', tz);
+    const earlyOutIso = localDateTimeToUtcIso('2026-12-07', '15:00', tz);
+    const normalOutIso = localDateTimeToUtcIso('2026-12-07', '17:30', tz);
+    const lateOutIso = localDateTimeToUtcIso('2026-12-07', '20:30', tz);
+
+    expect(
+      recomputeAdjustedPunchFlags({
+        existingFlags: null,
+        type: 'out',
+        status: 'accepted',
+        effectiveTimeIso: earlyOutIso,
+        shift: dayShift,
+        weeklyOffDays: '0',
+        timeZone: tz,
+        openInEffectiveTime: inIso,
+      }).split(',')
+    ).toEqual(['manual', 'early_out']);
+
+    expect(
+      recomputeAdjustedPunchFlags({
+        existingFlags: 'early_out',
+        type: 'out',
+        status: 'accepted',
+        effectiveTimeIso: normalOutIso,
+        shift: dayShift,
+        weeklyOffDays: '0',
+        timeZone: tz,
+        openInEffectiveTime: inIso,
+      })
+    ).toBe('manual');
+
+    expect(
+      recomputeAdjustedPunchFlags({
+        existingFlags: 'early_out',
+        type: 'out',
+        status: 'accepted',
+        effectiveTimeIso: lateOutIso,
+        shift: dayShift,
+        weeklyOffDays: '0',
+        timeZone: tz,
+        openInEffectiveTime: inIso,
+      }).split(',')
+    ).toEqual(['manual', 'late_out']);
   });
 });
 
@@ -455,5 +501,232 @@ describe('PATCH /api/admin/punches/:id late flag re-evaluation', () => {
     expect(weeklyOffFlags).not.toContain('late');
     expect(weeklyOffFlags).toContain('weekly_off');
     expect(weeklyOffFlags).toContain('manual');
+  });
+
+  it('accepts early_out via POST /api/punch and recomputes out flags on admin time edit', async () => {
+    const saJar = new CookieJar();
+    const saLogin = await apiFetch('/api/auth/superadmin/login', saJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'superadmin@attendance.local',
+        password: 'ChangeMe123!',
+      }),
+    });
+    expect(saLogin.status).toBe(200);
+
+    const createTenantRes = await apiFetch('/api/superadmin/tenants', saJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        slug: 'out-timing-co',
+        name: 'Out Timing Co',
+        admin_name: 'Out Admin',
+        admin_phone: '9822220001',
+        admin_pin: '123456',
+      }),
+    });
+    expect(createTenantRes.status).toBe(201);
+    const { tenant } = (await createTenantRes.json()) as { tenant: { id: string } };
+
+    expect(
+      (
+        await apiFetch(`/api/superadmin/tenants/${tenant.id}/punch-controls`, saJar, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sa_gps_control: 1,
+            sa_photo_control: 1,
+            sa_wifi_ip_control: 0,
+            sa_leave_control: 0,
+          }),
+        })
+      ).status
+    ).toBe(200);
+
+    const adminJar = new CookieJar();
+    expect(
+      (
+        await apiFetch('/api/auth/login', adminJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenant_slug: 'out-timing-co',
+            phone: '9822220001',
+            pin: '123456',
+            role: 'admin',
+          }),
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await apiFetch('/api/auth/change-pin', adminJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ current_pin: '123456', new_pin: '234567' }),
+        })
+      ).status
+    ).toBe(200);
+
+    const tz = 'Asia/Kolkata';
+    const nowMs = Date.now();
+    const todayLocal = getLocalParts(new Date(nowMs), tz);
+    const nonTodayDow = String((getLocalDayOfWeek(todayLocal.dateStr) + 1) % 7);
+
+    expect(
+      (
+        await apiFetch('/api/admin/settings', adminJar, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            weekly_off_days: nonTodayDow,
+            gps_required: 0,
+            photo_required: 0,
+            require_device_approval: 0,
+          }),
+        })
+      ).status
+    ).toBe(200);
+
+    const shiftStartMs = nowMs - 1 * 3_600_000;
+    const shiftEndMs = nowMs + 8 * 3_600_000;
+    const shiftStartParts = getLocalParts(new Date(shiftStartMs), tz);
+    const shiftEndParts = getLocalParts(new Date(shiftEndMs), tz);
+
+    const createShiftRes = await apiFetch('/api/admin/shifts', adminJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Flexible Out Shift',
+        start_time: shiftStartParts.timeStr,
+        end_time: shiftEndParts.timeStr,
+        earliest_in_min: 60,
+        grace_late_min: 10,
+        punch_out_window_min: 120,
+        timeout_hours: 12,
+      }),
+    });
+    expect(createShiftRes.status).toBe(201);
+    const { id: shiftId } = (await createShiftRes.json()) as { id: string };
+
+    const empCreateRes = await apiFetch('/api/admin/employees', adminJar, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emp_code: 'OT001',
+        name: 'Out Employee',
+        phone: '9822220002',
+        pin: '112233',
+        shift_id: shiftId,
+      }),
+    });
+    expect(empCreateRes.status).toBe(201);
+    const { id: empId } = (await empCreateRes.json()) as { id: string };
+
+    const empJar = new CookieJar();
+    expect(
+      (
+        await apiFetch('/api/auth/login', empJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenant_slug: 'out-timing-co',
+            phone: '9822220002',
+            pin: '112233',
+            role: 'employee',
+          }),
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await apiFetch('/api/auth/change-pin', empJar, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ current_pin: '112233', new_pin: '445566' }),
+        })
+      ).status
+    ).toBe(200);
+
+    // Punch IN (late, accepted)
+    const inForm = new FormData();
+    inForm.append('type', 'in');
+    const inRes = await apiFetch('/api/punch', empJar, {
+      method: 'POST',
+      headers: { 'X-Device-Id': 'dev-out-1' },
+      body: inForm,
+    });
+    expect(inRes.status).toBe(201);
+    const inJson = (await inRes.json()) as { punch: { status: string; effective_time: string } };
+    expect(inJson.punch.status).toBe('accepted');
+
+    // Immediately punch OUT (~8h before shift end, outside ±120m window) -> accepted with early_out
+    const outForm = new FormData();
+    outForm.append('type', 'out');
+    const outRes = await apiFetch('/api/punch', empJar, {
+      method: 'POST',
+      headers: { 'X-Device-Id': 'dev-out-1' },
+      body: outForm,
+    });
+    expect(outRes.status).toBe(201);
+    const outJson = (await outRes.json()) as {
+      punch: { id: string; status: string; flags: string | null };
+    };
+    expect(outJson.punch.status).toBe('accepted');
+    expect((outJson.punch.flags ?? '').split(',')).toContain('early_out');
+
+    // Admin adjusts OUT into normal out window (at shift end) -> early_out cleared, manual added
+    const anchorShiftEndIso = new Date(
+      Date.parse(localDateTimeToUtcIso(shiftStartParts.dateStr, shiftStartParts.timeStr, tz)) +
+        9 * 3_600_000
+    ).toISOString();
+    expect(
+      (
+        await apiFetch(`/api/admin/punches/${outJson.punch.id}`, adminJar, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            effective_time: anchorShiftEndIso,
+            reason: 'Corrected out time to shift end',
+          }),
+        })
+      ).status
+    ).toBe(200);
+
+    const listAfterNormal = (await (
+      await apiFetch(`/api/admin/punches?employee_id=${empId}`, adminJar)
+    ).json()) as { punches: Array<{ id: string; flags: string | null }> };
+    const normalOutFlags = (
+      listAfterNormal.punches.find((p) => p.id === outJson.punch.id)?.flags ?? ''
+    ).split(',');
+    expect(normalOutFlags).not.toContain('early_out');
+    expect(normalOutFlags).not.toContain('late_out');
+    expect(normalOutFlags).toContain('manual');
+
+    // Admin adjusts OUT to 3h after shift end (> 120m window, within 12h timeout) -> late_out applied
+    const lateOutIso = new Date(Date.parse(anchorShiftEndIso) + 3 * 3_600_000).toISOString();
+    expect(
+      (
+        await apiFetch(`/api/admin/punches/${outJson.punch.id}`, adminJar, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            effective_time: lateOutIso,
+            reason: 'Overtime departure 3h past shift end',
+          }),
+        })
+      ).status
+    ).toBe(200);
+
+    const listAfterLateOut = (await (
+      await apiFetch(`/api/admin/punches?employee_id=${empId}`, adminJar)
+    ).json()) as { punches: Array<{ id: string; flags: string | null }> };
+    const lateOutFlags = (
+      listAfterLateOut.punches.find((p) => p.id === outJson.punch.id)?.flags ?? ''
+    ).split(',');
+    expect(lateOutFlags).not.toContain('early_out');
+    expect(lateOutFlags).toContain('late_out');
+    expect(lateOutFlags).toContain('manual');
   });
 });

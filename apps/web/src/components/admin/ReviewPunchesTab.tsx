@@ -72,6 +72,16 @@ const SESSION_NUMERIC_ACCESSORS: Record<
   out_score: (s) => s.outPunch?.match_score ?? null,
 };
 
+const PUNCH_FLAG_BADGE_CLASSES: Record<string, string> = {
+  admin: 'bg-blue-100 text-blue-700',
+  late: 'bg-amber-100 text-amber-800',
+  early_in: 'bg-sky-100 text-sky-800',
+  early_out: 'bg-orange-100 text-orange-800',
+  late_out: 'bg-purple-100 text-purple-700',
+  missed_out: 'bg-red-100 text-red-700',
+  wfh: 'bg-indigo-100 text-indigo-700',
+};
+
 function splitTodayAndOlder<T>(
   items: T[],
   getIso: (item: T) => string,
@@ -630,15 +640,7 @@ export function ReviewPunchesTab({
                         <span
                           key={f}
                           className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            f === 'admin'
-                              ? 'bg-blue-100 text-blue-700'
-                              : f === 'late'
-                                ? 'bg-amber-100 text-amber-800'
-                                : f === 'missed_out'
-                                  ? 'bg-red-100 text-red-700'
-                                  : f === 'wfh'
-                                    ? 'bg-indigo-100 text-indigo-700'
-                                    : 'bg-slate-100 text-slate-700'
+                            PUNCH_FLAG_BADGE_CLASSES[f] ?? 'bg-slate-100 text-slate-700'
                           }`}
                         >
                           {f}
@@ -956,18 +958,19 @@ export function ReviewPunchesTab({
                       </span>
                     )}
                     {p.flags &&
-                      p.flags.split(',').map((f) => (
-                        <span
-                          key={f}
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            f.trim() === 'wfh'
-                              ? 'bg-indigo-100 text-indigo-700'
-                              : 'bg-slate-100 text-slate-700'
-                          }`}
-                        >
-                          {f}
-                        </span>
-                      ))}
+                      p.flags.split(',').map((f) => {
+                        const clean = f.trim();
+                        return (
+                          <span
+                            key={f}
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              PUNCH_FLAG_BADGE_CLASSES[clean] ?? 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {clean}
+                          </span>
+                        );
+                      })}
                   </div>
                 </td>
                 <td className="px-2.5 py-2.5 text-right">{renderPunchActions(p)}</td>
