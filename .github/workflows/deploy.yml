@@ -43,7 +43,8 @@ jobs:
         run: npx wrangler d1 migrations apply attendance-db --remote -y
 
       - name: Ensure R2 backup bucket exists
-        run: node -e "import('./scripts/backup-lib.mjs').then(m => m.createR2Client({ accountId: process.env.CLOUDFLARE_ACCOUNT_ID, apiToken: process.env.CLOUDFLARE_API_TOKEN }).ensureBucketExists('attendance-backups'))"
+        run: |
+          node -e "import('./scripts/backup-lib.mjs').then(m => m.createR2Client({ accountId: process.env.CLOUDFLARE_ACCOUNT_ID, apiToken: process.env.CLOUDFLARE_API_TOKEN }).ensureBucketExists('attendance-backups'))"
 
       - name: Deploy API Worker (attendance-api)
         working-directory: apps/api
