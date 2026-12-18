@@ -296,6 +296,7 @@ export default function AdminDashboardPage() {
             onTodayLoaded={setDashboardTodayYmd}
             onPendingLeavesChange={setPendingLeavesCount}
             onOpenPunches={() => setTab('punches')}
+            onOpenEmployees={() => setTab('employees')}
             onOpenLeaves={() => setTab('leaves')}
             onOpenRules={() => setTab('rules')}
             onOpenLocations={() => setTab('locations')}

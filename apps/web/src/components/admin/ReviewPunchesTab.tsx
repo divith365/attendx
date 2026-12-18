@@ -37,6 +37,10 @@ import {
   type EmployeeSortDir,
 } from '@/components/SortableEmployeeHeader';
 import { PunchLocationBadge } from '@/components/PunchLocationBadge';
+import {
+  DashboardKpiDetailModal,
+  type DashboardPayload,
+} from '@/components/admin/DashboardKpiDetailModal';
 
 interface AdminPunch extends Punch {
   employee_name: string;
@@ -88,6 +92,8 @@ export function ReviewPunchesTab({
 }) {
   const [punches, setPunches] = useState<AdminPunch[]>([]);
   const [leaveEntries, setLeaveEntries] = useState<ApprovedLeaveAttendanceEntry[]>([]);
+  const [dashboardToday, setDashboardToday] = useState<DashboardPayload | null>(null);
+  const [showNotPunchedModal, setShowNotPunchedModal] = useState(false);
   const [viewMode, setViewMode] = useState<'sessions' | 'raw'>('sessions');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('');
@@ -153,6 +159,19 @@ export function ReviewPunchesTab({
     }
   }, [statusFilter, dateFilter, newDeviceOnly]);
 
+  const loadNotPunchedSummary = useCallback(async () => {
+    try {
+      const res = await apiRequest<DashboardPayload>('/api/admin/dashboard');
+      setDashboardToday(res);
+    } catch {
+      // Non-fatal: keep punch list usable even if summary fetch fails
+    }
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([loadPunches(), loadNotPunchedSummary()]);
+  }, [loadPunches, loadNotPunchedSummary]);
+
   const handleCancelApprovedLeave = async (entry: ApprovedLeaveAttendanceEntry) => {
     if (
       !window.confirm(
@@ -169,7 +188,7 @@ export function ReviewPunchesTab({
         method: 'POST',
         body: JSON.stringify({}),
       });
-      await loadPunches();
+      await refreshAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to cancel approved leave');
     }
@@ -178,6 +197,10 @@ export function ReviewPunchesTab({
   useEffect(() => {
     loadPunches();
   }, [loadPunches]);
+
+  useEffect(() => {
+    loadNotPunchedSummary();
+  }, [loadNotPunchedSummary]);
 
   const handleReview = async (id: string, action: 'approve' | 'reject') => {
     const note = window.prompt(
@@ -188,7 +211,7 @@ export function ReviewPunchesTab({
       method: 'POST',
       body: JSON.stringify({ note: note || undefined }),
     });
-    await loadPunches();
+    await refreshAll();
   };
 
   const handleManualSubmit = async (e: React.FormEvent) => {
@@ -208,7 +231,7 @@ export function ReviewPunchesTab({
       });
       setShowManual(false);
       setManualForm({ ...manualForm, reason: '' });
-      await loadPunches();
+      await refreshAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to add manual punch');
     }
@@ -229,7 +252,7 @@ export function ReviewPunchesTab({
       });
       setEditingPunch(null);
       setEditReason('');
-      await loadPunches();
+      await refreshAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to edit punch time');
     }
@@ -250,7 +273,7 @@ export function ReviewPunchesTab({
         method: 'DELETE',
         body: JSON.stringify({ reason: reason.trim() || 'Admin deleted punch' }),
       });
-      await loadPunches();
+      await refreshAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to delete punch');
     }
@@ -289,7 +312,7 @@ export function ReviewPunchesTab({
           reason: reason.trim() || `Admin bulk-deleted ${selectedPunchIds.length} punch(es)`,
         }),
       });
-      await loadPunches();
+      await refreshAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to delete selected punches');
     } finally {
@@ -1209,7 +1232,7 @@ export function ReviewPunchesTab({
             <div className="space-y-5">
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                     <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
                       Today&apos;s Punches
                     </h3>
@@ -1219,6 +1242,22 @@ export function ReviewPunchesTab({
                     <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
                       {todayCount}
                     </span>
+                    {dashboardToday && (
+                      <button
+                        type="button"
+                        onClick={() => setShowNotPunchedModal(true)}
+                        title="Click to view employees who have not punched today"
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                          dashboardToday.not_in_yet_employees.length === 0
+                            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                            : dashboardToday.is_weekly_off_today
+                              ? 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                              : 'bg-rose-50 text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100'
+                        }`}
+                      >
+                        Not Punched: {dashboardToday.not_in_yet_employees.length}
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1518,6 +1557,28 @@ export function ReviewPunchesTab({
             </div>
           </div>
         </div>
+      )}
+      {dashboardToday && (
+        <DashboardKpiDetailModal
+          kpi={showNotPunchedModal ? 'not_yet' : null}
+          data={dashboardToday}
+          timezone={timezone}
+          onClose={() => setShowNotPunchedModal(false)}
+          onOpenPunches={() => setShowNotPunchedModal(false)}
+          onManualPunch={(empId) => {
+            setShowNotPunchedModal(false);
+            const localNow = getLocalParts(new Date().toISOString(), timezone);
+            setManualForm((f) => ({
+              ...f,
+              employee_id: empId,
+              type: 'in',
+              date: localNow.dateStr,
+              time: localNow.timeStr,
+            }));
+            setShowManual(true);
+          }}
+          onRefreshDashboard={loadNotPunchedSummary}
+        />
       )}
     </div>
   );

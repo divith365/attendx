@@ -26,119 +26,11 @@ import {
   type TenantSettings,
 } from '@attendance/shared';
 import { apiRequest } from '@/lib/api';
-
-type DailyCellStatus =
-  | 'present'
-  | 'late'
-  | 'pending'
-  | 'absent'
-  | 'weekly_off'
-  | 'weekly_off_work'
-  | 'on_leave'
-  | 'future';
-
-interface DashboardPayload {
-  today: string;
-  month: string;
-  timezone: string;
-  leave_enabled?: boolean;
-  is_weekly_off_today: boolean;
-  is_mandatory_holiday_today?: boolean;
-  mandatory_holiday_name_today?: string | null;
-  weekly_off_days: number[];
-  summary: {
-    total_employees: number;
-    punched_in_today: number;
-    currently_in: number;
-    punched_out_today: number;
-    not_punched_in_today: number;
-    absent_today_count: number;
-    weekly_off_today_count: number;
-    on_leave_today_count?: number;
-    pending_leaves_count?: number;
-    pending_today_count: number;
-    pending_review_total: number;
-    late_today: number;
-  };
-  already_in_employees: Array<{
-    employee_id: string;
-    emp_code: string;
-    name: string;
-    shift_name: string | null;
-    in_time: string;
-    out_time: string | null;
-    currently_in: boolean;
-    late: boolean;
-    weekly_off: boolean;
-  }>;
-  not_in_yet_employees: Array<{
-    employee_id: string;
-    emp_code: string;
-    name: string;
-    phone: string;
-    shift_name: string | null;
-    shift_start: string | null;
-    status_today:
-      | 'absent'
-      | 'weekly_off'
-      | 'pending_review'
-      | 'rejected_attempt'
-      | 'on_leave'
-      | 'mandatory_holiday';
-    leave_type?: string | null;
-    last_attempt_reason: string | null;
-  }>;
-  on_leave_employees?: Array<{
-    employee_id: string;
-    emp_code: string;
-    name: string;
-    phone: string;
-    shift_name: string | null;
-    shift_start: string | null;
-    leave_type: string;
-    leave_full: string;
-    is_half_day: boolean;
-    half_day_session: string | null;
-    apply_comment: string;
-    punched_in_today: boolean;
-  }>;
-  last_5_days: Array<{
-    date: string;
-    label: string;
-    is_weekly_off: boolean;
-    is_holiday?: boolean;
-    present_count: number;
-    on_leave_count?: number;
-    absent_count: number;
-    weekly_off_count: number;
-    late_count: number;
-    pending_count: number;
-  }>;
-  monthly_daily: Array<{
-    day: number;
-    date: string;
-    is_future: boolean;
-    is_weekly_off: boolean;
-    is_holiday?: boolean;
-    present_count: number;
-    on_leave_count?: number;
-    absent_count: number;
-    weekly_off_count: number;
-    late_count: number;
-    pending_count: number;
-  }>;
-  monthly_employees: Array<{
-    employee_id: string;
-    emp_code: string;
-    name: string;
-    present_days: number;
-    absent_days: number;
-    late_days: number;
-    weekly_off_worked_days: number;
-    attendance_pct: number;
-    by_day: Record<string, DailyCellStatus>;
-  }>;
-}
+import {
+  DashboardKpiDetailModal,
+  type DashboardKpiKind,
+  type DashboardPayload,
+} from '@/components/admin/DashboardKpiDetailModal';
 
 const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -147,6 +39,7 @@ export function DashboardTab({
   locations,
   settings,
   onOpenPunches,
+  onOpenEmployees,
   onOpenLeaves,
   onOpenRules,
   onOpenLocations,
@@ -160,6 +53,7 @@ export function DashboardTab({
   locations: Location[];
   settings: TenantSettings;
   onOpenPunches: () => void;
+  onOpenEmployees?: () => void;
   onOpenLeaves?: () => void;
   onOpenRules: () => void;
   onOpenLocations: () => void;
@@ -179,6 +73,7 @@ export function DashboardTab({
   const [notPunchedOpen, setNotPunchedOpen] = useState(false);
   const [alreadyPunchedOpen, setAlreadyPunchedOpen] = useState(false);
   const [onLeaveOpen, setOnLeaveOpen] = useState(false);
+  const [activeKpiModal, setActiveKpiModal] = useState<DashboardKpiKind | null>(null);
 
   const [yearStr, monthNumStr] = month.split('-');
   const currentYear = Number(yearStr) || new Date().getFullYear();
@@ -259,7 +154,11 @@ export function DashboardTab({
 
       {/* KPI Tiles */}
       <div className="grid grid-cols-2 gap-2 md:gap-4 lg:grid-cols-4">
-        <div className="flex items-center justify-between gap-2 rounded-2xl bg-white px-3 py-2.5 shadow-sm md:block md:p-4">
+        <button
+          type="button"
+          onClick={() => setActiveKpiModal('total')}
+          className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl bg-white px-3 py-2.5 text-left shadow-sm transition hover:ring-2 hover:ring-slate-300 md:block md:p-4"
+        >
           <div className="flex min-w-0 items-center gap-1.5 md:justify-between">
             <Users className="h-3.5 w-3.5 shrink-0 text-slate-400 md:order-2 md:h-4 md:w-4" />
             <p className="truncate text-xs font-semibold text-slate-600 md:order-1 md:text-slate-500">
@@ -272,11 +171,16 @@ export function DashboardTab({
             <span className="hidden md:inline">{summary.total_employees}</span>
           </p>
           <p className="mt-1 hidden text-[11px] text-slate-500 md:block">
-            Workforce registered active
+            Workforce registered active &middot;{' '}
+            <span className="font-medium text-blue-600">View details &rarr;</span>
           </p>
-        </div>
+        </button>
 
-        <div className="flex items-center justify-between gap-2 rounded-2xl bg-white px-3 py-2.5 shadow-sm md:block md:p-4">
+        <button
+          type="button"
+          onClick={() => setActiveKpiModal('punched_in')}
+          className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl bg-white px-3 py-2.5 text-left shadow-sm transition hover:ring-2 hover:ring-emerald-300 md:block md:p-4"
+        >
           <div className="flex min-w-0 items-center gap-1.5 md:justify-between">
             <UserCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 md:order-2 md:h-4 md:w-4" />
             <p className="truncate text-xs font-semibold text-slate-600 md:order-1 md:text-slate-500">
@@ -294,11 +198,20 @@ export function DashboardTab({
               ? ' · Weekly Off / OT'
               : summary.late_today > 0
                 ? ` · ${summary.late_today} late`
-                : ''}
+                : ''}{' '}
+            &middot; <span className="font-medium text-blue-600">Details &rarr;</span>
           </p>
-        </div>
+        </button>
 
-        <div className="flex items-center justify-between gap-2 rounded-2xl bg-white px-3 py-2.5 shadow-sm md:block md:p-4">
+        <button
+          type="button"
+          onClick={() => setActiveKpiModal('not_yet')}
+          className={`flex cursor-pointer items-center justify-between gap-2 rounded-2xl bg-white px-3 py-2.5 text-left shadow-sm transition md:block md:p-4 ${
+            data.is_weekly_off_today
+              ? 'hover:ring-2 hover:ring-indigo-300'
+              : 'hover:ring-2 hover:ring-rose-300'
+          }`}
+        >
           <div className="flex min-w-0 items-center gap-1.5 md:justify-between">
             <UserX
               className={`h-3.5 w-3.5 shrink-0 md:order-2 md:h-4 md:w-4 ${
@@ -336,14 +249,15 @@ export function DashboardTab({
             {data.is_weekly_off_today
               ? `${summary.absent_today_count} absent (non-working day)`
               : `${summary.absent_today_count} not punched`}
-            {summary.pending_today_count > 0 ? ` · ${summary.pending_today_count} pending` : ''}
+            {summary.pending_today_count > 0 ? ` · ${summary.pending_today_count} pending` : ''} &middot;{' '}
+            <span className="font-medium text-blue-600">Details &rarr;</span>
           </p>
-        </div>
+        </button>
 
         <button
           type="button"
-          onClick={onOpenPunches}
-          className="flex items-center justify-between gap-2 rounded-2xl bg-white px-3 py-2.5 text-left shadow-sm transition hover:ring-2 hover:ring-amber-300 md:block md:p-4"
+          onClick={() => setActiveKpiModal('pending_review')}
+          className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl bg-white px-3 py-2.5 text-left shadow-sm transition hover:ring-2 hover:ring-amber-300 md:block md:p-4"
         >
           <div className="flex min-w-0 items-center gap-1.5 md:justify-between">
             <ClipboardCheck className="h-3.5 w-3.5 shrink-0 text-amber-600 md:order-2 md:h-4 md:w-4" />
@@ -359,7 +273,7 @@ export function DashboardTab({
             <span className="hidden md:inline">{summary.pending_review_total}</span>
           </p>
           <p className="mt-1 hidden text-[11px] font-medium text-blue-600 md:block">
-            Open Review Queue &rarr;
+            View Details &rarr;
           </p>
         </button>
       </div>
@@ -1215,6 +1129,17 @@ export function DashboardTab({
           </span>
         </div>
       </div>
+
+      <DashboardKpiDetailModal
+        kpi={activeKpiModal}
+        data={data}
+        timezone={timezone}
+        onClose={() => setActiveKpiModal(null)}
+        onOpenEmployees={onOpenEmployees}
+        onOpenPunches={onOpenPunches}
+        onManualPunch={onManualPunch}
+        onRefreshDashboard={loadDashboard}
+      />
     </div>
   );
 }

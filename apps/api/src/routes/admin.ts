@@ -3456,7 +3456,9 @@ adminRoutes.get('/dashboard', async (c) => {
     employee_id: string;
     emp_code: string;
     name: string;
+    phone: string;
     shift_name: string | null;
+    shift_start: string | null;
     in_time: string;
     out_time: string | null;
     currently_in: boolean;
@@ -3528,7 +3530,9 @@ adminRoutes.get('/dashboard', async (c) => {
         employee_id: emp.id,
         emp_code: emp.emp_code,
         name: emp.name,
+        phone: emp.phone,
         shift_name: emp.shift_name,
+        shift_start: emp.shift_start,
         in_time: formatTime12Hour(acceptedIns[0].effective_time, tz),
         out_time:
           acceptedOuts.length > 0
