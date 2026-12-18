@@ -1,0 +1,59 @@
+name: Restore AttendX (D1 + R2 Photos)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type RESTORE to confirm overwriting target database/files
+        required: true
+        type: string
+      scope:
+        description: What to restore
+        required: true
+        default: db_only
+        type: choice
+        options:
+          - db_only
+          - photos_only
+          - both
+      db_backup_key:
+        description: R2 backup key (use "latest" or e.g. db/daily/attendance-db-2026-12-18_203000.sql.gz)
+        required: true
+        default: latest
+        type: string
+      target_db:
+        description: Target D1 database name
+        required: true
+        default: attendance-db
+        type: string
+
+concurrency:
+  group: restore-r2
+  cancel-in-progress: false
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      RESTORE_CONFIRM: ${{ inputs.confirm }}
+      RESTORE_SCOPE: ${{ inputs.scope }}
+      DB_BACKUP_KEY: ${{ inputs.db_backup_key }}
+      TARGET_DB: ${{ inputs.target_db }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Restore D1 and/or R2 photos from attendance-backups
+        run: node scripts/restore-from-r2.mjs

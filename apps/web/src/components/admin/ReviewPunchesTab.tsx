@@ -32,8 +32,10 @@ import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
 import { CompactSearchInput, matchesSearchQuery } from '@/components/CompactSearchInput';
 import {
   nextEmployeeSortDir,
+  SortableColumnHeader,
   SortableEmployeeHeader,
   sortByEmployeeName,
+  sortByNullableNumber,
   type EmployeeSortDir,
 } from '@/components/SortableEmployeeHeader';
 import { PunchLocationBadge } from '@/components/PunchLocationBadge';
@@ -47,6 +49,28 @@ interface AdminPunch extends Punch {
   emp_code: string;
   reference_photo_url?: string | null;
 }
+
+type SessionNumericSortKey =
+  | 'in_time'
+  | 'out_time'
+  | 'duration'
+  | 'in_dist'
+  | 'out_dist'
+  | 'in_score'
+  | 'out_score';
+
+const SESSION_NUMERIC_ACCESSORS: Record<
+  SessionNumericSortKey,
+  (s: PairedAttendanceSession<AdminPunch>) => number | null | undefined
+> = {
+  in_time: (s) => (s.inPunch ? Date.parse(s.inPunch.effective_time) : null),
+  out_time: (s) => (s.outPunch ? Date.parse(s.outPunch.effective_time) : null),
+  duration: (s) => s.durationMs,
+  in_dist: (s) => s.inPunch?.distance_m ?? null,
+  out_dist: (s) => s.outPunch?.distance_m ?? null,
+  in_score: (s) => s.inPunch?.match_score ?? null,
+  out_score: (s) => s.outPunch?.match_score ?? null,
+};
 
 function splitTodayAndOlder<T>(
   items: T[],
@@ -100,6 +124,10 @@ export function ReviewPunchesTab({
   const [newDeviceOnly, setNewDeviceOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [employeeSort, setEmployeeSort] = useState<EmployeeSortDir>(null);
+  const [sessionSort, setSessionSort] = useState<{
+    key: SessionNumericSortKey;
+    dir: Exclude<EmployeeSortDir, null>;
+  } | null>(null);
   const [showOlderPunches, setShowOlderPunches] = useState(false);
   const [selectedPunchIds, setSelectedPunchIds] = useState<string[]>([]);
   const [bulkDeleting, setBulkDeleting] = useState(false);
@@ -380,12 +408,31 @@ export function ReviewPunchesTab({
     timezone,
     'desc'
   );
-  const toggleEmployeeSort = () => setEmployeeSort((prev) => nextEmployeeSortDir(prev));
-  const sessions = sortByEmployeeName(
-    pairedSessions,
-    employeeSort,
-    (s) => (s.inPunch ?? s.outPunch!).employee_name
-  );
+  const toggleEmployeeSort = () => {
+    setSessionSort(null);
+    setEmployeeSort((prev) => nextEmployeeSortDir(prev));
+  };
+  const toggleSessionSort = (key: SessionNumericSortKey) => {
+    setEmployeeSort(null);
+    setSessionSort((prev) => {
+      const nextDir = nextEmployeeSortDir(prev?.key === key ? prev.dir : null);
+      return nextDir ? { key, dir: nextDir } : null;
+    });
+  };
+  const getSessionSortDir = (key: SessionNumericSortKey): EmployeeSortDir =>
+    sessionSort?.key === key ? sessionSort.dir : null;
+
+  const sessions = sessionSort
+    ? sortByNullableNumber(
+        pairedSessions,
+        sessionSort.dir,
+        SESSION_NUMERIC_ACCESSORS[sessionSort.key]
+      )
+    : sortByEmployeeName(
+        pairedSessions,
+        employeeSort,
+        (s) => (s.inPunch ?? s.outPunch!).employee_name
+      );
   const exceptions = sortByEmployeeName(pairedExceptions, employeeSort, (p) => p.employee_name);
   const sortedRawPunches = sortByEmployeeName(filteredPunches, employeeSort, (p) => p.employee_name);
   const sortedLeaveEntries = sortByEmployeeName(
@@ -465,14 +512,42 @@ export function ReviewPunchesTab({
               </th>
               <SortableEmployeeHeader sortDir={employeeSort} onToggle={toggleEmployeeSort} />
               <th className="px-2.5 py-2.5">Date</th>
-              <th className="px-2.5 py-2.5">In Time</th>
-              <th className="px-2.5 py-2.5">Out Time</th>
-              <th className="px-2.5 py-2.5">Duration</th>
+              <SortableColumnHeader
+                label="In Time"
+                sortDir={getSessionSortDir('in_time')}
+                onToggle={() => toggleSessionSort('in_time')}
+              />
+              <SortableColumnHeader
+                label="Out Time"
+                sortDir={getSessionSortDir('out_time')}
+                onToggle={() => toggleSessionSort('out_time')}
+              />
+              <SortableColumnHeader
+                label="Duration"
+                sortDir={getSessionSortDir('duration')}
+                onToggle={() => toggleSessionSort('duration')}
+              />
               <th className="px-2.5 py-2.5">In / Out Location</th>
-              <th className="px-2.5 py-2.5">In Dist</th>
-              <th className="px-2.5 py-2.5">Out Dist</th>
-              <th className="px-2.5 py-2.5">In Score</th>
-              <th className="px-2.5 py-2.5">Out Score</th>
+              <SortableColumnHeader
+                label="In Dist"
+                sortDir={getSessionSortDir('in_dist')}
+                onToggle={() => toggleSessionSort('in_dist')}
+              />
+              <SortableColumnHeader
+                label="Out Dist"
+                sortDir={getSessionSortDir('out_dist')}
+                onToggle={() => toggleSessionSort('out_dist')}
+              />
+              <SortableColumnHeader
+                label="In Score"
+                sortDir={getSessionSortDir('in_score')}
+                onToggle={() => toggleSessionSort('in_score')}
+              />
+              <SortableColumnHeader
+                label="Out Score"
+                sortDir={getSessionSortDir('out_score')}
+                onToggle={() => toggleSessionSort('out_score')}
+              />
               <th className="px-2.5 py-2.5">New Device</th>
               <th className="px-2.5 py-2.5">Flags</th>
               <th className="px-2.5 py-2.5 text-right">Actions</th>

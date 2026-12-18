@@ -1,0 +1,57 @@
+name: Backup AttendX (D1 + R2 Photos)
+
+on:
+  schedule:
+    # Daily at 20:30 UTC (02:00 AM IST)
+    - cron: '30 20 * * *'
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: What to back up
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - db_only
+          - photos_only
+      retention_days:
+        description: Daily D1 backup retention in days (monthly archives & registered faces are kept)
+        required: true
+        default: '30'
+        type: string
+      include_daily_selfies:
+        description: Also back up daily punch selfies (default false; registered face photos & logos are always backed up)
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: backup-r2
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      BACKUP_SCOPE: ${{ inputs.scope || 'both' }}
+      RETENTION_DAYS: ${{ inputs.retention_days || '30' }}
+      BACKUP_INCLUDE_DAILY_SELFIES: ${{ inputs.include_daily_selfies || 'false' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run D1 and R2 backup to attendance-backups
+        run: node scripts/backup-to-r2.mjs
