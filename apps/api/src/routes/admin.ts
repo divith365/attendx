@@ -35,6 +35,7 @@ import {
 import type { AppEnv } from '../types.js';
 import { hashSecret, signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { greetingCreateSchema, greetingUpdateSchema } from '../lib/greetings.js';
 import {
   getLeavePolicy,
   listApprovedLeaveAttendanceEntries,
@@ -3858,6 +3859,117 @@ adminRoutes.get('/dashboard', async (c) => {
     monthly_daily: monthlyDaily,
     monthly_employees: monthlyEmployees,
   });
+});
+
+// ==================== FESTIVAL / CUSTOM GREETINGS ====================
+
+adminRoutes.get('/greetings', async (c) => {
+  const tenantId = c.get('session').tenant_id!;
+  const rows = await c.env.DB.prepare(
+    `SELECT id, tenant_id, title, message, show_date, effect, active, created_by_role, created_at
+     FROM tenant_greetings
+     WHERE tenant_id = ?
+     ORDER BY show_date DESC, created_at DESC`
+  )
+    .bind(tenantId)
+    .all<Record<string, unknown>>();
+  return c.json({ greetings: rows.results });
+});
+
+adminRoutes.post('/greetings', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = greetingCreateSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Invalid greeting' }, 400);
+  }
+  const d = parsed.data;
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO tenant_greetings (id, tenant_id, title, message, show_date, effect, active, created_by_role, created_by_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      id,
+      tenantId,
+      d.title,
+      d.message || null,
+      d.show_date,
+      d.effect,
+      d.active,
+      session.acting_as_superadmin ? 'superadmin' : 'admin',
+      session.sub,
+      now
+    )
+    .run();
+
+  return c.json(
+    {
+      greeting: {
+        id,
+        tenant_id: tenantId,
+        title: d.title,
+        message: d.message || null,
+        show_date: d.show_date,
+        effect: d.effect,
+        active: d.active,
+        created_by_role: session.acting_as_superadmin ? 'superadmin' : 'admin',
+        created_at: now,
+      },
+    },
+    201
+  );
+});
+
+adminRoutes.patch('/greetings/:id', async (c) => {
+  const tenantId = c.get('session').tenant_id!;
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = greetingUpdateSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Invalid greeting update' }, 400);
+  }
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM tenant_greetings WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(id, tenantId)
+    .first();
+  if (!existing) {
+    return c.json({ error: 'Greeting not found' }, 404);
+  }
+  const d = parsed.data;
+  await c.env.DB.prepare(
+    `UPDATE tenant_greetings
+     SET title = COALESCE(?, title),
+         message = CASE WHEN ? THEN ? ELSE message END,
+         show_date = COALESCE(?, show_date),
+         effect = COALESCE(?, effect),
+         active = COALESCE(?, active)
+     WHERE id = ? AND tenant_id = ?`
+  )
+    .bind(
+      d.title ?? null,
+      d.message !== undefined ? 1 : 0,
+      d.message ?? null,
+      d.show_date ?? null,
+      d.effect ?? null,
+      d.active ?? null,
+      id,
+      tenantId
+    )
+    .run();
+  return c.json({ ok: true });
+});
+
+adminRoutes.delete('/greetings/:id', async (c) => {
+  const tenantId = c.get('session').tenant_id!;
+  const id = c.req.param('id');
+  await c.env.DB.prepare('DELETE FROM tenant_greetings WHERE id = ? AND tenant_id = ?')
+    .bind(id, tenantId)
+    .run();
+  return c.json({ ok: true });
 });
 
 export default adminRoutes;

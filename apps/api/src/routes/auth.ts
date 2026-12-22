@@ -29,6 +29,7 @@ import {
 import { checkRateLimit } from '../lib/rate-limit.js';
 import { ensureBootstrapSuperadmin } from '../lib/bootstrap.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { listActiveGreetingsForDate } from '../lib/greetings.js';
 import {
   evaluateEmployeeDevice,
   fetchEmployeeAndSharedDevices,
@@ -822,6 +823,10 @@ authRoutes.get(
   const tz = tenant?.timezone || DEFAULT_TIMEZONE;
   const todayLocal = getLocalParts(new Date().toISOString(), tz).dateStr;
   const isBirthdayToday = isBirthdayOnDate(dateOfBirth, todayLocal);
+  const activeGreetings =
+    session.role === 'employee'
+      ? await listActiveGreetingsForDate(c.env.DB, session.tenant_id, todayLocal)
+      : [];
 
   const enriched: SessionUser = tenant
     ? {
@@ -837,7 +842,11 @@ authRoutes.get(
           : null,
         can_switch_role: canSwitch,
         ...(session.role === 'employee'
-          ? { date_of_birth: dateOfBirth, is_birthday_today: isBirthdayToday }
+          ? {
+              date_of_birth: dateOfBirth,
+              is_birthday_today: isBirthdayToday,
+              active_greetings: activeGreetings,
+            }
           : {}),
       }
     : { ...session, can_switch_role: canSwitch };

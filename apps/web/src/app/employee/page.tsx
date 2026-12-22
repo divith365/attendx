@@ -58,7 +58,7 @@ import {
   type LivenessChallengeType,
 } from '@/lib/liveness-client';
 import { EmployeeFaceSelfRegModal } from '@/components/EmployeeFaceSelfRegModal';
-import { BirthdayCelebration } from '@/components/employee/BirthdayCelebration';
+import { BirthdayCelebration, GreetingCelebrationBanner } from '@/components/employee/BirthdayCelebration';
 import { EmployeeLeaveTab } from '@/components/employee/EmployeeLeaveTab';
 import { FaceGuideAvatar } from '@/components/FaceGuideAvatar';
 import { InstallAppBanner } from '@/components/InstallAppBanner';
@@ -1103,6 +1103,17 @@ export default function EmployeePage() {
             localDateStr={getLocalParts(new Date().toISOString(), tz).dateStr}
           />
         )}
+
+        {user.active_greetings?.map((g) => (
+          <GreetingCelebrationBanner
+            key={g.id}
+            storageKey={`att_greet_pop_${g.id}_${user.sub}_${g.show_date}`}
+            title={g.title}
+            message={g.message}
+            effect={g.effect}
+            variant="festival"
+          />
+        ))}
 
         {error && (
           <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">

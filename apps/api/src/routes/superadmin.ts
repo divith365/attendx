@@ -16,6 +16,7 @@ import {
 import type { AppEnv } from '../types.js';
 import { hashSecret, signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { greetingCreateSchema, greetingUpdateSchema } from '../lib/greetings.js';
 import { getTenantSettings } from '../lib/punch-helpers.js';
 import { deleteTenantLogo, deriveLogo192Key, storeTenantLogo } from '../lib/tenant-logo.js';
 import { runTenantFaceRollup } from '../lib/face-rollup.js';
@@ -1517,6 +1518,93 @@ superadminRoutes.delete('/backups/snapshots', async (c) => {
   });
 
   return c.json({ ok: true, deleted: rawKey });
+});
+
+const superadminGreetingCreateSchema = greetingCreateSchema.extend({
+  tenant_id: z.string().uuid().nullable().optional().default(null),
+});
+
+const superadminGreetingUpdateSchema = greetingUpdateSchema.extend({
+  tenant_id: z.string().uuid().nullable().optional(),
+});
+
+superadminRoutes.get('/greetings', async (c) => {
+  const rows = await c.env.DB.prepare(
+    `SELECT g.id, g.tenant_id, t.name as tenant_name, g.title, g.message, g.show_date,
+            g.effect, g.active, g.created_by_role, g.created_at
+     FROM tenant_greetings g
+     LEFT JOIN tenants t ON t.id = g.tenant_id
+     ORDER BY g.show_date DESC, g.created_at DESC`
+  ).all<Record<string, unknown>>();
+  return c.json({ greetings: rows.results });
+});
+
+superadminRoutes.post('/greetings', async (c) => {
+  const session = c.get('session');
+  const body = await c.req.json().catch(() => null);
+  const parsed = superadminGreetingCreateSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Invalid greeting' }, 400);
+  }
+  const d = parsed.data;
+  if (d.tenant_id) {
+    const t = await c.env.DB.prepare('SELECT id FROM tenants WHERE id = ?')
+      .bind(d.tenant_id)
+      .first();
+    if (!t) return c.json({ error: 'Target organization not found' }, 404);
+  }
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO tenant_greetings (id, tenant_id, title, message, show_date, effect, active, created_by_role, created_by_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'superadmin', ?, ?)`
+  )
+    .bind(id, d.tenant_id ?? null, d.title, d.message || null, d.show_date, d.effect, d.active, session.sub, now)
+    .run();
+  return c.json({ ok: true, id }, 201);
+});
+
+superadminRoutes.patch('/greetings/:id', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = superadminGreetingUpdateSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Invalid greeting update' }, 400);
+  }
+  const existing = await c.env.DB.prepare('SELECT id FROM tenant_greetings WHERE id = ?')
+    .bind(id)
+    .first();
+  if (!existing) return c.json({ error: 'Greeting not found' }, 404);
+  const d = parsed.data;
+  await c.env.DB.prepare(
+    `UPDATE tenant_greetings
+     SET tenant_id = CASE WHEN ? THEN ? ELSE tenant_id END,
+         title = COALESCE(?, title),
+         message = CASE WHEN ? THEN ? ELSE message END,
+         show_date = COALESCE(?, show_date),
+         effect = COALESCE(?, effect),
+         active = COALESCE(?, active)
+     WHERE id = ?`
+  )
+    .bind(
+      d.tenant_id !== undefined ? 1 : 0,
+      d.tenant_id ?? null,
+      d.title ?? null,
+      d.message !== undefined ? 1 : 0,
+      d.message ?? null,
+      d.show_date ?? null,
+      d.effect ?? null,
+      d.active ?? null,
+      id
+    )
+    .run();
+  return c.json({ ok: true });
+});
+
+superadminRoutes.delete('/greetings/:id', async (c) => {
+  const id = c.req.param('id');
+  await c.env.DB.prepare('DELETE FROM tenant_greetings WHERE id = ?').bind(id).run();
+  return c.json({ ok: true });
 });
 
 export default superadminRoutes;

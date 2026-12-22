@@ -40,6 +40,7 @@ import { PinInput } from '@/components/PinInput';
 import { TrustWorkLogoButton } from '@/components/TrustWorkBrandBar';
 import { BackupsTab } from '@/components/superadmin/BackupsTab';
 import { BillingTab } from '@/components/superadmin/BillingTab';
+import { GreetingsManagerCard } from '@/components/GreetingsManagerCard';
 import { FaceHealthTab } from '@/components/superadmin/FaceHealthTab';
 import { useAuthSession } from '@/components/useAuthSession';
 
@@ -1055,6 +1056,7 @@ export default function SuperadminDashboard() {
             </section>
           </div>
         )}
+        {tab === 'tenants' && <GreetingsManagerCard mode="superadmin" tenants={tenants} />}
         {tab === 'billing' && <BillingTab tenants={tenants} />}
 
         {tab === 'face' && <FaceHealthTab />}

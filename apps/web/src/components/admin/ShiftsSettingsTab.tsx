@@ -15,6 +15,7 @@ import {
 } from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
 import { normalizeLogoPair } from '@/lib/logo-upload-client';
+import { GreetingsManagerCard } from '@/components/GreetingsManagerCard';
 
 const WEEKDAY_OPTIONS = [
   { value: 0, label: 'Sun' },
@@ -526,6 +527,8 @@ export function ShiftsSettingsTab({
           </button>
         </div>
       </form>
+
+      <GreetingsManagerCard mode="admin" />
 
       <form onSubmit={handleSaveRules} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
         <div>

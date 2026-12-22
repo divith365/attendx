@@ -1,7 +1,17 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Cake, Sparkles } from 'lucide-react';
+import { Cake, PartyPopper, Sparkles } from 'lucide-react';
+import type { GreetingEffect } from '@attendance/shared';
+
+interface GreetingCelebrationBannerProps {
+  storageKey?: string;
+  title: string;
+  message?: string | null;
+  effect?: GreetingEffect;
+  variant?: 'birthday' | 'festival';
+  previewTrigger?: number;
+}
 
 interface BirthdayCelebrationProps {
   userId: string;
@@ -40,17 +50,23 @@ const BALLOONS = [
   { left: '90%', delay: '2.9s', duration: '12.5s', color: '#8b5cf6', size: 28 },
 ];
 
-export function BirthdayCelebration({
-  userId,
-  userName,
-  localDateStr,
-}: BirthdayCelebrationProps) {
+export function GreetingCelebrationBanner({
+  storageKey,
+  title,
+  message,
+  effect = 'both',
+  variant = 'festival',
+  previewTrigger = 0,
+}: GreetingCelebrationBannerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [burstKey, setBurstKey] = useState(0);
   const [showCanvas, setShowCanvas] = useState(false);
 
+  const hasConfetti = effect === 'both' || effect === 'confetti';
+  const hasBalloons = effect === 'both' || effect === 'balloons';
+
   useEffect(() => {
-    const storageKey = `att_bday_pop_${userId}_${localDateStr}`;
+    if (!hasConfetti || !storageKey) return;
     try {
       if (!window.localStorage.getItem(storageKey)) {
         window.localStorage.setItem(storageKey, '1');
@@ -61,7 +77,14 @@ export function BirthdayCelebration({
       setShowCanvas(true);
       setBurstKey((k) => k + 1);
     }
-  }, [userId, localDateStr]);
+  }, [hasConfetti, storageKey]);
+
+  useEffect(() => {
+    if (previewTrigger > 0 && hasConfetti) {
+      setShowCanvas(true);
+      setBurstKey((k) => k + 1);
+    }
+  }, [previewTrigger, hasConfetti]);
 
   useEffect(() => {
     if (!showCanvas || burstKey === 0) return;
@@ -77,7 +100,6 @@ export function BirthdayCelebration({
     canvas.height = height * dpr;
     ctx.scale(dpr, dpr);
 
-    // Two cracker bursts from bottom-left and bottom-right
     const particles: Particle[] = [];
     const origins = [
       { x: width * 0.2, y: height * 0.85, baseAngle: -Math.PI / 3 },
@@ -111,7 +133,7 @@ export function BirthdayCelebration({
       for (const p of particles) {
         p.x += p.vx;
         p.y += p.vy;
-        p.vy += 0.24; // gravity
+        p.vy += 0.24;
         p.vx *= 0.99;
         p.rotation += p.vr;
         if (frame > maxFrames - 40) {
@@ -136,62 +158,67 @@ export function BirthdayCelebration({
     return () => cancelAnimationFrame(rafId);
   }, [showCanvas, burstKey]);
 
-  const firstName = userName.trim().split(/\s+/)[0] || userName;
+  const gradientClass =
+    variant === 'birthday'
+      ? 'from-rose-500 via-pink-500 to-amber-500'
+      : 'from-indigo-600 via-purple-600 to-amber-500';
+  const IconComp = variant === 'birthday' ? Cake : PartyPopper;
 
   return (
     <>
-      <style>{`
-        @keyframes att-balloon-float {
-          0% {
-            transform: translateY(105vh) translateX(0px) rotate(-4deg);
-            opacity: 0;
-          }
-          10% {
-            opacity: 0.72;
-          }
-          50% {
-            transform: translateY(45vh) translateX(14px) rotate(4deg);
-            opacity: 0.72;
-          }
-          90% {
-            opacity: 0.65;
-          }
-          100% {
-            transform: translateY(-18vh) translateX(-10px) rotate(-3deg);
-            opacity: 0;
-          }
-        }
-      `}</style>
-
-      {/* Ambient floating balloons throughout the birthday */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-40 overflow-hidden"
-      >
-        {BALLOONS.map((b, idx) => (
+      {hasBalloons && (
+        <>
+          <style>{`
+            @keyframes att-balloon-float {
+              0% {
+                transform: translateY(105vh) translateX(0px) rotate(-4deg);
+                opacity: 0;
+              }
+              10% {
+                opacity: 0.72;
+              }
+              50% {
+                transform: translateY(45vh) translateX(14px) rotate(4deg);
+                opacity: 0.72;
+              }
+              90% {
+                opacity: 0.65;
+              }
+              100% {
+                transform: translateY(-18vh) translateX(-10px) rotate(-3deg);
+                opacity: 0;
+              }
+            }
+          `}</style>
           <div
-            key={idx}
-            style={{
-              left: b.left,
-              bottom: '-60px',
-              animation: `att-balloon-float ${b.duration} linear ${b.delay} infinite`,
-            }}
-            className="absolute flex flex-col items-center"
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 z-40 overflow-hidden"
           >
-            <div
-              style={{
-                width: `${b.size}px`,
-                height: `${Math.round(b.size * 1.2)}px`,
-                backgroundColor: b.color,
-              }}
-              className="rounded-full shadow-md"
-            />
-            <div className="h-6 w-px bg-slate-400/50" />
+            {BALLOONS.map((b, idx) => (
+              <div
+                key={idx}
+                style={{
+                  left: b.left,
+                  bottom: '-60px',
+                  animation: `att-balloon-float ${b.duration} linear ${b.delay} infinite`,
+                }}
+                className="absolute flex flex-col items-center"
+              >
+                <div
+                  style={{
+                    width: `${b.size}px`,
+                    height: `${Math.round(b.size * 1.2)}px`,
+                    backgroundColor: b.color,
+                  }}
+                  className="rounded-full shadow-md"
+                />
+                <div className="h-6 w-px bg-slate-400/50" />
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        </>
+      )}
 
-      {/* Cracker confetti burst canvas (first open or manual replay) */}
       {showCanvas && (
         <canvas
           ref={canvasRef}
@@ -200,36 +227,52 @@ export function BirthdayCelebration({
         />
       )}
 
-      {/* Non-blocking Birthday Welcome Card */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-rose-500 via-pink-500 to-amber-500 p-4 text-white shadow-md">
+      <div
+        className={`relative overflow-hidden rounded-2xl bg-gradient-to-r ${gradientClass} p-4 text-white shadow-md`}
+      >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/20 backdrop-blur-sm">
-              <Cake className="h-6 w-6 text-white" />
+              <IconComp className="h-6 w-6 text-white" />
             </div>
             <div>
-              <p className="text-base font-extrabold leading-snug">
-                Happy Birthday, {firstName}! 🎉
-              </p>
-              <p className="text-xs text-white/90">
-                Wishing you a wonderful day and a great year ahead!
-              </p>
+              <p className="text-base font-extrabold leading-snug">{title}</p>
+              {message && <p className="text-xs text-white/90">{message}</p>}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setShowCanvas(true);
-              setBurstKey((k) => k + 1);
-            }}
-            title="Celebrate again"
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/20 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-white/30"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            Pop
-          </button>
+          {hasConfetti && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowCanvas(true);
+                setBurstKey((k) => k + 1);
+              }}
+              title="Celebrate again"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/20 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-white/30"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Pop
+            </button>
+          )}
         </div>
       </div>
     </>
+  );
+}
+
+export function BirthdayCelebration({
+  userId,
+  userName,
+  localDateStr,
+}: BirthdayCelebrationProps) {
+  const firstName = userName.trim().split(/\s+/)[0] || userName;
+  return (
+    <GreetingCelebrationBanner
+      storageKey={`att_bday_pop_${userId}_${localDateStr}`}
+      title={`Happy Birthday, ${firstName}! 🎉`}
+      message="Wishing you a wonderful day and a great year ahead!"
+      effect="both"
+      variant="birthday"
+    />
   );
 }

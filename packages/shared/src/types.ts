@@ -278,6 +278,21 @@ export interface AuditLog {
   created_at: string;
 }
 
+export type GreetingEffect = 'both' | 'confetti' | 'balloons' | 'none';
+
+export interface TenantGreeting {
+  id: string;
+  tenant_id: string | null;
+  tenant_name?: string | null;
+  title: string;
+  message: string | null;
+  show_date: string;
+  effect: GreetingEffect;
+  active: number;
+  created_by_role: 'admin' | 'superadmin';
+  created_at: string;
+}
+
 export interface SessionUser {
   sub: string;
   role: UserRole;
@@ -295,6 +310,13 @@ export interface SessionUser {
   can_switch_role?: boolean;
   date_of_birth?: string | null;
   is_birthday_today?: boolean;
+  active_greetings?: Array<{
+    id: string;
+    title: string;
+    message: string | null;
+    effect: GreetingEffect;
+    show_date: string;
+  }>;
 }
 
 export const DEFAULT_TIMEZONE = 'Asia/Kolkata';
