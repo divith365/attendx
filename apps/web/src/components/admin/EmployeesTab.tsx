@@ -32,6 +32,9 @@ import {
   DEFAULT_SETTINGS,
   formatDateTimeDDMMYYYY12Hr,
   formatDisplayDateTime,
+  formatDobDisplay,
+  isValidDateOfBirth,
+  isValidEmail,
   isValidEmpCodeStart,
   MIN_REGISTRATION_QUALITY_SCORE,
   normalizeTenDigitPhone,
@@ -220,6 +223,9 @@ export function EmployeesTab({
     phone: '',
     gender: '' as '' | 'female' | 'male' | 'other',
     date_of_birth: '',
+    date_of_joining: '',
+    email: '',
+    emergency_contact: '',
     shift_id: '',
     location_ids: [] as string[],
     wfh_allowed: 0 as 0 | 1,
@@ -409,7 +415,10 @@ export function EmployeesTab({
       name: emp.name,
       phone: sanitizeTenDigitPhoneInput(emp.phone) || emp.phone,
       gender: emp.gender || '',
-      date_of_birth: emp.date_of_birth || '',
+      date_of_birth: formatDobDisplay(emp.date_of_birth),
+      date_of_joining: emp.date_of_joining || '',
+      email: emp.email || '',
+      emergency_contact: emp.emergency_contact || '',
       shift_id: emp.shift_id || '',
       location_ids: emp.location_ids || [],
       wfh_allowed: emp.wfh_allowed === 1 ? 1 : 0,
@@ -435,6 +444,21 @@ export function EmployeesTab({
       setError(PHONE_FORMAT_ERROR);
       return;
     }
+    const trimmedDob = editForm.date_of_birth.trim();
+    if (trimmedDob && !isValidDateOfBirth(trimmedDob)) {
+      setError('Date of birth must be a valid DD-MM or DD-MM-YYYY date');
+      return;
+    }
+    const trimmedEmail = editForm.email.trim();
+    if (trimmedEmail && !isValidEmail(trimmedEmail)) {
+      setError('Please enter a valid email address (e.g. name@company.com)');
+      return;
+    }
+    const trimmedEmergency = editForm.emergency_contact.trim();
+    if (trimmedEmergency && !normalizeTenDigitPhone(trimmedEmergency)) {
+      setError(PHONE_FORMAT_ERROR);
+      return;
+    }
     const conflict = findPhoneConflict(validPhone, editEmp.id);
     if (conflict) {
       setError(`Phone number already registered to ${conflict.name} (${conflict.emp_code}).`);
@@ -449,7 +473,10 @@ export function EmployeesTab({
           name: editForm.name,
           phone: validPhone,
           gender: editForm.gender || null,
-          date_of_birth: editForm.date_of_birth || null,
+          date_of_birth: trimmedDob || null,
+          date_of_joining: editForm.date_of_joining.trim() || null,
+          email: trimmedEmail || null,
+          emergency_contact: trimmedEmergency || null,
           shift_id: editForm.shift_id || null,
           location_ids: editForm.location_ids,
           wfh_allowed: editForm.wfh_allowed,
@@ -1841,16 +1868,29 @@ export function EmployeesTab({
                     onChange={() => toggleSelect(emp.id)}
                     className="mt-1"
                   />
-                  <div>
-                    <p className="font-bold text-slate-900">
-                      {emp.name}{' '}
-                      <span className="font-mono text-xs font-normal text-slate-500">
-                        ({emp.emp_code})
-                      </span>
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {emp.phone} &middot; {emp.shift_name || 'No shift'}
-                    </p>
+                  <div className="flex items-center gap-2.5">
+                    {emp.profile_photo_url ? (
+                      <img
+                        src={resolveFileUrl(emp.profile_photo_url)}
+                        alt={emp.name}
+                        className="h-8 w-8 shrink-0 rounded-full border border-slate-200 object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 text-[11px] font-bold text-slate-700">
+                        {emp.name.trim().slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div>
+                      <p className="font-bold text-slate-900">
+                        {emp.name}{' '}
+                        <span className="font-mono text-xs font-normal text-slate-500">
+                          ({emp.emp_code})
+                        </span>
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {emp.phone} &middot; {emp.shift_name || 'No shift'}
+                      </p>
+                    </div>
                   </div>
                 </label>
                 {renderStatusIcons(emp)}
@@ -1926,9 +1966,24 @@ export function EmployeesTab({
                     />
                   </td>
                   <td className="px-4 py-3 font-semibold text-slate-900">
-                    {emp.name}
-                    <div className="font-mono text-[11px] font-normal text-slate-500">
-                      {emp.emp_code}
+                    <div className="flex items-center gap-2.5">
+                      {emp.profile_photo_url ? (
+                        <img
+                          src={resolveFileUrl(emp.profile_photo_url)}
+                          alt={emp.name}
+                          className="h-8 w-8 shrink-0 rounded-full border border-slate-200 object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 text-[11px] font-bold text-slate-700">
+                          {emp.name.trim().slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
+                      <div>
+                        {emp.name}
+                        <div className="font-mono text-[11px] font-normal text-slate-500">
+                          {emp.emp_code}
+                        </div>
+                      </div>
                     </div>
                   </td>
                   <td className="px-4 py-3">{emp.phone}</td>
@@ -1976,12 +2031,21 @@ export function EmployeesTab({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <form
             onSubmit={handleUpdate}
-            className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-xl"
+            className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">
-                Edit Employee &middot; {editEmp.name}
-              </h3>
+              <div className="flex items-center gap-3">
+                {editEmp.profile_photo_url && (
+                  <img
+                    src={resolveFileUrl(editEmp.profile_photo_url)}
+                    alt={editEmp.name}
+                    className="h-10 w-10 rounded-full border border-slate-200 object-cover"
+                  />
+                )}
+                <h3 className="text-base font-bold text-slate-900">
+                  Edit Employee &middot; {editEmp.name}
+                </h3>
+              </div>
               <button
                 type="button"
                 onClick={() => setEditEmp(null)}
@@ -2104,12 +2168,49 @@ export function EmployeesTab({
               </label>
 
               <label className="block text-xs font-medium text-slate-700">
-                Date of Birth (optional)
+                Date of Birth (DD-MM or DD-MM-YYYY)
                 <input
-                  type="date"
-                  max={new Date().toISOString().slice(0, 10)}
+                  type="text"
+                  inputMode="numeric"
                   value={editForm.date_of_birth}
                   onChange={(e) => setEditForm({ ...editForm, date_of_birth: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </label>
+
+              <label className="block text-xs font-medium text-slate-700">
+                Date of Joining {editForm.date_of_joining ? `(${formatDobDisplay(editForm.date_of_joining)})` : ''}
+                <input
+                  type="date"
+                  value={editForm.date_of_joining}
+                  onChange={(e) => setEditForm({ ...editForm, date_of_joining: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </label>
+
+              <label className="block text-xs font-medium text-slate-700">
+                Email ID (optional)
+                <input
+                  type="email"
+                  value={editForm.email}
+                  onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </label>
+
+              <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
+                Emergency Contact (10-digit mobile, optional)
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  maxLength={10}
+                  value={editForm.emergency_contact}
+                  onChange={(e) =>
+                    setEditForm({
+                      ...editForm,
+                      emergency_contact: sanitizeTenDigitPhoneInput(e.target.value),
+                    })
+                  }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
                 />
               </label>

@@ -19,8 +19,11 @@ import {
   getLeaveTypeShortLabel,
   getLocalParts,
   isValidDateOfBirth,
+  isValidEmail,
   isValidEmpCodeStart,
+  normalizeDateInput,
   normalizeDateOfBirthInput,
+  normalizeEmailInput,
   isWeeklyOffDate,
   MIN_REGISTRATION_QUALITY_SCORE,
   MONTH_ABBR,
@@ -104,6 +107,27 @@ const updateEmployeeSchema = z.object({
     .trim()
     .refine((v) => !v || isValidDateOfBirth(v), 'Date of birth must be DD-MM or DD-MM-YYYY')
     .transform((v) => (v ? normalizeDateOfBirthInput(v) : null))
+    .nullable()
+    .optional(),
+  date_of_joining: z
+    .string()
+    .trim()
+    .refine((v) => !v || normalizeDateInput(v) !== null, 'Date of joining must be a valid DD-MM-YYYY or YYYY-MM-DD date')
+    .transform((v) => (v ? normalizeDateInput(v) : null))
+    .nullable()
+    .optional(),
+  email: z
+    .string()
+    .trim()
+    .refine((v) => !v || isValidEmail(v), 'Please enter a valid email address (e.g. name@company.com)')
+    .transform((v) => (v ? normalizeEmailInput(v) : null))
+    .nullable()
+    .optional(),
+  emergency_contact: z
+    .string()
+    .trim()
+    .refine((v) => !v || normalizeTenDigitPhone(v) !== null, PHONE_FORMAT_ERROR)
+    .transform((v) => (v ? normalizeTenDigitPhone(v) : null))
     .nullable()
     .optional(),
   shift_id: z.string().uuid().nullable().optional(),
@@ -196,8 +220,9 @@ const reviewSchema = z.object({
 adminRoutes.get('/employees', async (c) => {
   const tenantId = c.get('session').tenant_id!;
   const rows = await c.env.DB.prepare(
-    `SELECT e.id, e.tenant_id, e.emp_code, e.name, e.phone, e.gender, e.date_of_birth, e.must_change_pin,
-            e.failed_pin_count, e.locked_until, e.shift_id, e.face_consent_at,
+    `SELECT e.id, e.tenant_id, e.emp_code, e.name, e.phone, e.gender, e.date_of_birth,
+            e.date_of_joining, e.email, e.emergency_contact, e.profile_photo_r2_key,
+            e.must_change_pin, e.failed_pin_count, e.locked_until, e.shift_id, e.face_consent_at,
             e.rereg_requested, e.wfh_allowed, e.gps_required, e.photo_required, e.active, e.created_at,
             s.name as shift_name,
             COALESCE(h.rereg_flag, 0) as rereg_flag,
@@ -236,10 +261,20 @@ adminRoutes.get('/employees', async (c) => {
     locMap.set(link.employee_id, arr);
   }
 
-  const employees = rows.results.map((r) => ({
-    ...r,
-    location_ids: locMap.get(String(r.id)) ?? [],
-  }));
+  const employees = await Promise.all(
+    rows.results.map(async (r) => {
+      const { profile_photo_r2_key, ...rest } = r;
+      const profilePhotoUrl =
+        typeof profile_photo_r2_key === 'string' && profile_photo_r2_key
+          ? await signFileUrl(profile_photo_r2_key, c.env.FILE_SIGNING_SECRET, 3600)
+          : null;
+      return {
+        ...rest,
+        profile_photo_url: profilePhotoUrl,
+        location_ids: locMap.get(String(r.id)) ?? [],
+      };
+    })
+  );
 
   return c.json({ employees });
 });
@@ -496,6 +531,9 @@ adminRoutes.patch('/employees/:id', async (c) => {
            phone = COALESCE(?, phone),
            gender = CASE WHEN ? THEN ? ELSE gender END,
            date_of_birth = CASE WHEN ? THEN ? ELSE date_of_birth END,
+           date_of_joining = CASE WHEN ? THEN ? ELSE date_of_joining END,
+           email = CASE WHEN ? THEN ? ELSE email END,
+           emergency_contact = CASE WHEN ? THEN ? ELSE emergency_contact END,
            shift_id = CASE WHEN ? THEN ? ELSE shift_id END,
            wfh_allowed = COALESCE(?, wfh_allowed),
            gps_required = CASE WHEN ? THEN ? ELSE gps_required END,
@@ -510,6 +548,12 @@ adminRoutes.patch('/employees/:id', async (c) => {
       data.gender ?? null,
       data.date_of_birth !== undefined ? 1 : 0,
       data.date_of_birth ?? null,
+      data.date_of_joining !== undefined ? 1 : 0,
+      data.date_of_joining ?? null,
+      data.email !== undefined ? 1 : 0,
+      data.email ?? null,
+      data.emergency_contact !== undefined ? 1 : 0,
+      data.emergency_contact ?? null,
       data.shift_id !== undefined ? 1 : 0,
       data.shift_id ?? null,
       data.wfh_allowed ?? null,
