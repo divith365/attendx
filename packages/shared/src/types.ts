@@ -57,6 +57,10 @@ export interface Employee {
   phone: string;
   gender?: EmployeeGender | null;
   date_of_birth?: string | null;
+  date_of_joining?: string | null;
+  email?: string | null;
+  emergency_contact?: string | null;
+  profile_photo_url?: string | null;
   must_change_pin: number;
   failed_pin_count: number;
   locked_until: string | null;
@@ -310,6 +314,10 @@ export interface SessionUser {
   must_change_pin: boolean;
   can_switch_role?: boolean;
   date_of_birth?: string | null;
+  date_of_joining?: string | null;
+  email?: string | null;
+  emergency_contact?: string | null;
+  profile_photo_url?: string | null;
   is_birthday_today?: boolean;
   active_greetings?: Array<{
     id: string;

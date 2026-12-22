@@ -386,43 +386,128 @@ export function formatMonthLabel(yearMonth: string): string {
   return `${MONTH_ABBR[m - 1]}-${year}`;
 }
 
-/**
- * Validates an ISO YYYY-MM-DD date of birth (real calendar date, 1900..today).
- */
-export function isValidDateOfBirth(dob: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dob)) return false;
-  const [yStr, mStr, dStr] = dob.split('-');
-  const y = Number(yStr);
-  const m = Number(mStr);
-  const d = Number(dStr);
-  const nowYear = new Date().getUTCFullYear();
-  if (y < 1900 || y > nowYear || m < 1 || m > 12 || d < 1 || d > 31) return false;
+function isRealCalendarDate(y: number, m: number, d: number): boolean {
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
   const dt = new Date(Date.UTC(y, m - 1, d));
-  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
-    return false;
-  }
-  return dt.getTime() <= Date.now();
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
 /**
- * Formats YYYY-MM-DD as DD-MM-YYYY for display.
+ * Normalizes a date of birth input into canonical storage format:
+ * - Full date (`YYYY-MM-DD`, `DD-MM-YYYY`, or `DD/MM/YYYY`) -> `YYYY-MM-DD` (1900..today)
+ * - Month & day only (`--MM-DD`, `DD-MM`, or `DD/MM`) -> `--MM-DD` (leap-year-safe, e.g. 29-02)
+ * Returns null if invalid.
+ */
+export function normalizeDateOfBirthInput(raw: string): string | null {
+  const v = raw.trim();
+  if (!v) return null;
+
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    const nowYear = new Date().getUTCFullYear();
+    if (y < 1900 || y > nowYear || !isRealCalendarDate(y, m, d)) return null;
+    if (Date.UTC(y, m - 1, d) > Date.now()) return null;
+    return v;
+  }
+
+  const dmyMatch = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/.exec(v);
+  if (dmyMatch) {
+    const d = Number(dmyMatch[1]);
+    const m = Number(dmyMatch[2]);
+    const y = Number(dmyMatch[3]);
+    const nowYear = new Date().getUTCFullYear();
+    if (y < 1900 || y > nowYear || !isRealCalendarDate(y, m, d)) return null;
+    if (Date.UTC(y, m - 1, d) > Date.now()) return null;
+    return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  const isoYearlessMatch = /^--(\d{2})-(\d{2})$/.exec(v);
+  if (isoYearlessMatch) {
+    const m = Number(isoYearlessMatch[1]);
+    const d = Number(isoYearlessMatch[2]);
+    if (!isRealCalendarDate(2000, m, d)) return null;
+    return v;
+  }
+
+  const dmMatch = /^(\d{1,2})[-/](\d{1,2})$/.exec(v);
+  if (dmMatch) {
+    const d = Number(dmMatch[1]);
+    const m = Number(dmMatch[2]);
+    if (!isRealCalendarDate(2000, m, d)) return null;
+    return `--${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  return null;
+}
+
+/**
+ * Validates a date of birth in `YYYY-MM-DD`, `DD-MM-YYYY`, `--MM-DD`, or `DD-MM` format.
+ */
+export function isValidDateOfBirth(dob: string): boolean {
+  return normalizeDateOfBirthInput(dob) !== null;
+}
+
+/**
+ * Normalizes a general calendar date (`YYYY-MM-DD` or `DD-MM-YYYY` / `DD/MM/YYYY`) to `YYYY-MM-DD`.
+ */
+export function normalizeDateInput(raw: string): string | null {
+  const v = raw.trim();
+  if (!v) return null;
+
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    if (y < 1950 || y > 2100 || !isRealCalendarDate(y, m, d)) return null;
+    return v;
+  }
+
+  const dmyMatch = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/.exec(v);
+  if (dmyMatch) {
+    const d = Number(dmyMatch[1]);
+    const m = Number(dmyMatch[2]);
+    const y = Number(dmyMatch[3]);
+    if (y < 1950 || y > 2100 || !isRealCalendarDate(y, m, d)) return null;
+    return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  return null;
+}
+
+/**
+ * Formats stored `YYYY-MM-DD` as `DD-MM-YYYY`, or `--MM-DD` as `DD-MM`, for display.
  */
 export function formatDobDisplay(dob: string | null | undefined): string {
   if (!dob) return '';
+  if (dob.startsWith('--')) {
+    const parts = dob.slice(2).split('-');
+    if (parts.length === 2) return `${parts[1]}-${parts[0]}`;
+  }
   const parts = dob.split('-');
   if (parts.length !== 3) return dob;
   return `${parts[2]}-${parts[1]}-${parts[0]}`;
 }
 
 /**
- * Returns true if the given YYYY-MM-DD date of birth matches the month/day of localDateStr (YYYY-MM-DD).
+ * Returns true if the given `YYYY-MM-DD` or `--MM-DD` date of birth matches the month/day of localDateStr (`YYYY-MM-DD`).
  * Feb 29 birthdays match Feb 28 in non-leap years.
  */
 export function isBirthdayOnDate(dob: string | null | undefined, localDateStr: string): boolean {
-  if (!dob || !/^\d{4}-\d{2}-\d{2}$/.test(dob) || !/^\d{4}-\d{2}-\d{2}$/.test(localDateStr)) {
+  if (!dob || !/^\d{4}-\d{2}-\d{2}$/.test(localDateStr)) {
     return false;
   }
-  const dobMonthDay = dob.slice(5);
+  let dobMonthDay: string | null = null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dob)) {
+    dobMonthDay = dob.slice(5);
+  } else if (/^--\d{2}-\d{2}$/.test(dob)) {
+    dobMonthDay = dob.slice(2);
+  }
+  if (!dobMonthDay) return false;
+
   const localYear = Number(localDateStr.slice(0, 4));
   const localMonthDay = localDateStr.slice(5);
   if (dobMonthDay === localMonthDay) return true;

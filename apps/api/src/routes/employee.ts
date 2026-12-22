@@ -9,9 +9,11 @@ import {
   getLeaveTypeFullLabel,
   getLocalParts,
   isBirthdayOnDate,
-  isValidDateOfBirth,
   isWeeklyOffDate,
   MIN_REGISTRATION_QUALITY_SCORE,
+  normalizeDateInput,
+  normalizeDateOfBirthInput,
+  normalizeEmailInput,
   parseWeeklyOffDays,
   resolveEmployeePunchRequirements,
   type Location,
@@ -161,12 +163,87 @@ async function getEmployeeLocations(
   return rows.results;
 }
 
-const updateMyProfileSchema = z.object({
-  date_of_birth: z
+const MAX_PROFILE_PHOTO_BYTES = 2 * 1024 * 1024;
+const ALLOWED_PROFILE_PHOTO_TYPES: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
+const optionalNullableString = (maxLen: number) =>
+  z
     .string()
     .trim()
-    .refine((v) => isValidDateOfBirth(v), 'Date of birth must be a valid YYYY-MM-DD date')
-    .nullable(),
+    .max(maxLen)
+    .nullable()
+    .optional();
+
+const updateMyProfileSchema = z.object({
+  date_of_birth: optionalNullableString(20),
+  date_of_joining: optionalNullableString(20),
+  email: optionalNullableString(120),
+  emergency_contact: optionalNullableString(120),
+});
+
+employeeRoutes.get('/me/profile', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const emp = await c.env.DB.prepare(
+    `SELECT e.id, e.emp_code, e.name, e.phone, e.gender,
+            e.date_of_birth, e.date_of_joining, e.email, e.emergency_contact, e.profile_photo_r2_key,
+            s.name as shift_name
+     FROM employees e
+     LEFT JOIN shifts s ON s.id = e.shift_id
+     WHERE e.id = ? AND e.tenant_id = ?`
+  )
+    .bind(session.sub, tenantId)
+    .first<{
+      id: string;
+      emp_code: string;
+      name: string;
+      phone: string;
+      gender: string | null;
+      date_of_birth: string | null;
+      date_of_joining: string | null;
+      email: string | null;
+      emergency_contact: string | null;
+      profile_photo_r2_key: string | null;
+      shift_name: string | null;
+    }>();
+
+  if (!emp) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  const tenant = await c.env.DB.prepare('SELECT timezone FROM tenants WHERE id = ?')
+    .bind(tenantId)
+    .first<{ timezone: string }>();
+  const todayLocal = getLocalParts(
+    new Date().toISOString(),
+    tenant?.timezone || DEFAULT_TIMEZONE
+  ).dateStr;
+
+  const profilePhotoUrl = emp.profile_photo_r2_key
+    ? await signFileUrl(emp.profile_photo_r2_key, c.env.FILE_SIGNING_SECRET, 3600)
+    : null;
+
+  return c.json({
+    profile: {
+      id: emp.id,
+      emp_code: emp.emp_code,
+      name: emp.name,
+      phone: emp.phone,
+      gender: emp.gender,
+      shift_name: emp.shift_name,
+      date_of_birth: emp.date_of_birth,
+      date_of_joining: emp.date_of_joining,
+      email: emp.email,
+      emergency_contact: emp.emergency_contact,
+      profile_photo_url: profilePhotoUrl,
+      is_birthday_today: isBirthdayOnDate(emp.date_of_birth, todayLocal),
+    },
+  });
 });
 
 employeeRoutes.patch('/me/profile', async (c) => {
@@ -176,25 +253,85 @@ employeeRoutes.patch('/me/profile', async (c) => {
   const parsed = updateMyProfileSchema.safeParse(body);
   if (!parsed.success) {
     return c.json(
-      { error: parsed.error.issues[0]?.message || 'Invalid date of birth' },
+      { error: parsed.error.issues[0]?.message || 'Invalid profile update' },
       400
     );
   }
 
   const existing = await c.env.DB.prepare(
-    'SELECT date_of_birth FROM employees WHERE id = ? AND tenant_id = ?'
+    'SELECT date_of_birth, date_of_joining, email, emergency_contact FROM employees WHERE id = ? AND tenant_id = ?'
   )
     .bind(session.sub, tenantId)
-    .first<{ date_of_birth: string | null }>();
+    .first<{
+      date_of_birth: string | null;
+      date_of_joining: string | null;
+      email: string | null;
+      emergency_contact: string | null;
+    }>();
   if (!existing) {
     return c.json({ error: 'Employee not found' }, 404);
   }
 
-  const nextDob = parsed.data.date_of_birth ?? null;
+  const d = parsed.data;
+  let nextDob = existing.date_of_birth;
+  if (d.date_of_birth !== undefined) {
+    if (!d.date_of_birth) {
+      nextDob = null;
+    } else {
+      const normalized = normalizeDateOfBirthInput(d.date_of_birth);
+      if (!normalized) {
+        return c.json(
+          { error: 'Date of birth must be a valid DD-MM or DD-MM-YYYY date' },
+          400
+        );
+      }
+      nextDob = normalized;
+    }
+  }
+
+  let nextDoj = existing.date_of_joining;
+  if (d.date_of_joining !== undefined) {
+    if (!d.date_of_joining) {
+      nextDoj = null;
+    } else {
+      const normalized = normalizeDateInput(d.date_of_joining);
+      if (!normalized) {
+        return c.json(
+          { error: 'Date of joining must be a valid DD-MM-YYYY or YYYY-MM-DD date' },
+          400
+        );
+      }
+      nextDoj = normalized;
+    }
+  }
+
+  let nextEmail = existing.email;
+  if (d.email !== undefined) {
+    if (!d.email) {
+      nextEmail = null;
+    } else {
+      const normalized = normalizeEmailInput(d.email);
+      if (!normalized) {
+        return c.json({ error: 'Please enter a valid email address (e.g. name@company.com)' }, 400);
+      }
+      nextEmail = normalized;
+    }
+  }
+
+  let nextEmergency = existing.emergency_contact;
+  if (d.emergency_contact !== undefined) {
+    nextEmergency = d.emergency_contact ? d.emergency_contact : null;
+  }
+
   await c.env.DB.prepare(
-    'UPDATE employees SET date_of_birth = ? WHERE id = ? AND tenant_id = ?'
+    `UPDATE employees
+     SET date_of_birth = ?,
+         date_of_joining = ?,
+         email = ?,
+         emergency_contact = ?
+     WHERE id = ? AND tenant_id = ?`
   )
-    .bind(nextDob, session.sub, tenantId)
+    .bind(nextDob, nextDoj, nextEmail, nextEmergency, session.sub, tenantId)
     .run();
 
   await writeAuditLog(c.env.DB, {
@@ -202,10 +339,15 @@ employeeRoutes.patch('/me/profile', async (c) => {
     actorType: 'employee',
     actorId: session.sub,
     employeeId: session.sub,
-    action: 'update_employee_dob',
-    oldValue: { date_of_birth: existing.date_of_birth },
-    newValue: { date_of_birth: nextDob },
-    reason: 'Employee updated own date of birth',
+    action: 'update_employee_profile',
+    oldValue: existing,
+    newValue: {
+      date_of_birth: nextDob,
+      date_of_joining: nextDoj,
+      email: nextEmail,
+      emergency_contact: nextEmergency,
+    },
+    reason: 'Employee updated own profile details',
   });
 
   const tenant = await c.env.DB.prepare('SELECT timezone FROM tenants WHERE id = ?')
@@ -219,8 +361,103 @@ employeeRoutes.patch('/me/profile', async (c) => {
   return c.json({
     ok: true,
     date_of_birth: nextDob,
+    date_of_joining: nextDoj,
+    email: nextEmail,
+    emergency_contact: nextEmergency,
     is_birthday_today: isBirthdayOnDate(nextDob, todayLocal),
   });
+});
+
+employeeRoutes.post('/me/profile/photo', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.parseBody().catch(() => null);
+  const file = body?.photo;
+  if (!(file instanceof File)) {
+    return c.json({ error: 'Please select an image file to upload' }, 400);
+  }
+  const ext = ALLOWED_PROFILE_PHOTO_TYPES[file.type.toLowerCase()];
+  if (!ext) {
+    return c.json({ error: 'Profile photo must be a JPG, PNG, or WebP image' }, 400);
+  }
+  if (file.size === 0 || file.size > MAX_PROFILE_PHOTO_BYTES) {
+    return c.json({ error: 'Profile photo must be under 2 MB' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT profile_photo_r2_key FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(session.sub, tenantId)
+    .first<{ profile_photo_r2_key: string | null }>();
+  if (!existing) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  const nextKey = `tenants/${tenantId}/profile-photos/${session.sub}-${crypto.randomUUID()}.${ext}`;
+  const bytes = await file.arrayBuffer();
+  await c.env.SELFIE_BUCKET.put(nextKey, bytes, {
+    httpMetadata: { contentType: file.type },
+  });
+
+  await c.env.DB.prepare(
+    'UPDATE employees SET profile_photo_r2_key = ? WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(nextKey, session.sub, tenantId)
+    .run();
+
+  if (existing.profile_photo_r2_key) {
+    await c.env.SELFIE_BUCKET.delete(existing.profile_photo_r2_key).catch(() => undefined);
+  }
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'employee',
+    actorId: session.sub,
+    employeeId: session.sub,
+    action: 'update_employee_profile_photo',
+    oldValue: { profile_photo_r2_key: existing.profile_photo_r2_key },
+    newValue: { profile_photo_r2_key: nextKey },
+    reason: 'Employee updated own profile photo',
+  });
+
+  const profilePhotoUrl = await signFileUrl(nextKey, c.env.FILE_SIGNING_SECRET, 3600);
+  return c.json({ ok: true, profile_photo_url: profilePhotoUrl });
+});
+
+employeeRoutes.delete('/me/profile/photo', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const existing = await c.env.DB.prepare(
+    'SELECT profile_photo_r2_key FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(session.sub, tenantId)
+    .first<{ profile_photo_r2_key: string | null }>();
+  if (!existing) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  if (existing.profile_photo_r2_key) {
+    await c.env.SELFIE_BUCKET.delete(existing.profile_photo_r2_key).catch(() => undefined);
+  }
+
+  await c.env.DB.prepare(
+    'UPDATE employees SET profile_photo_r2_key = NULL WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(session.sub, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'employee',
+    actorId: session.sub,
+    employeeId: session.sub,
+    action: 'remove_employee_profile_photo',
+    oldValue: { profile_photo_r2_key: existing.profile_photo_r2_key },
+    newValue: { profile_photo_r2_key: null },
+    reason: 'Employee removed own profile photo',
+  });
+
+  return c.json({ ok: true, profile_photo_url: null });
 });
 
 employeeRoutes.get('/me/faces', async (c) => {

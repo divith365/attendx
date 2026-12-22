@@ -19,6 +19,7 @@ import {
   findMatchingWifiLocation,
   formatDateDDMMYYYY,
   formatDateTimeDDMMYYYY12Hr,
+  formatDobDisplay,
   formatDurationMs,
   formatMonthLabel,
   formatPunchLocationText,
@@ -27,11 +28,16 @@ import {
   getLocalParts,
   haversineDistanceMeters,
   ipMatchesEntry,
+  isBirthdayOnDate,
+  isValidEmail,
   isValidEmpCodeStart,
   isWeeklyOffDate,
   isWifiIpPunchFlags,
   localDateTimeToUtcIso,
   MIN_REGISTRATION_QUALITY_SCORE,
+  normalizeDateInput,
+  normalizeDateOfBirthInput,
+  normalizeEmailInput,
   normalizeTenDigitPhone,
   pairAttendanceSessions,
   parseLocationsCell,
@@ -732,6 +738,45 @@ describe('leave helpers', () => {
   });
 });
 
+describe('profile date helpers (DOB DD-MM / DD-MM-YYYY and DOJ)', () => {
+  it('normalizes DD-MM, DD-MM-YYYY, and YYYY-MM-DD dates of birth and rejects invalid dates', () => {
+    expect(normalizeDateOfBirthInput('14-05')).toBe('--05-14');
+    expect(normalizeDateOfBirthInput('14/05')).toBe('--05-14');
+    expect(normalizeDateOfBirthInput('29-02')).toBe('--02-29');
+    expect(normalizeDateOfBirthInput('14-05-1995')).toBe('1995-05-14');
+    expect(normalizeDateOfBirthInput('1995-05-14')).toBe('1995-05-14');
+    expect(normalizeDateOfBirthInput('31-02')).toBeNull();
+    expect(normalizeDateOfBirthInput('31-04-1995')).toBeNull();
+    expect(normalizeDateOfBirthInput('not-a-date')).toBeNull();
+  });
 
+  it('formats stored DOB and matches birthdays for both full and yearless dates', () => {
+    expect(formatDobDisplay('1995-05-14')).toBe('14-05-1995');
+    expect(formatDobDisplay('--05-14')).toBe('14-05');
 
+    expect(isBirthdayOnDate('--05-14', '2026-05-14')).toBe(true);
+    expect(isBirthdayOnDate('--05-14', '2026-05-15')).toBe(false);
+    expect(isBirthdayOnDate('1995-05-14', '2026-05-14')).toBe(true);
+    expect(isBirthdayOnDate('--02-29', '2026-02-28')).toBe(true);
+    expect(isBirthdayOnDate('--02-29', '2024-02-29')).toBe(true);
+  });
 
+  it('normalizes DOJ inputs cleanly', () => {
+    expect(normalizeDateInput('01-04-2024')).toBe('2024-04-01');
+    expect(normalizeDateInput('2024-04-01')).toBe('2024-04-01');
+    expect(normalizeDateInput('31-02-2024')).toBeNull();
+  });
+
+  it('strictly validates and normalizes email addresses', () => {
+    expect(normalizeEmailInput('  User.Name+tag@Example.COM ')).toBe('user.name+tag@example.com');
+    expect(isValidEmail('alice@company.co.in')).toBe(true);
+    expect(isValidEmail('alice@localhost')).toBe(false);
+    expect(isValidEmail('alice@domain.c')).toBe(false);
+    expect(isValidEmail('alice@domain.123')).toBe(false);
+    expect(isValidEmail('alice..bob@gmail.com')).toBe(false);
+    expect(isValidEmail('.alice@gmail.com')).toBe(false);
+    expect(isValidEmail('alice@-gmail.com')).toBe(false);
+    expect(isValidEmail('alice bob@gmail.com')).toBe(false);
+    expect(isValidEmail('not-an-email')).toBe(false);
+  });
+});

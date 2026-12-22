@@ -20,6 +20,7 @@ import {
   getLocalParts,
   isValidDateOfBirth,
   isValidEmpCodeStart,
+  normalizeDateOfBirthInput,
   isWeeklyOffDate,
   MIN_REGISTRATION_QUALITY_SCORE,
   MONTH_ABBR,
@@ -86,7 +87,8 @@ const createEmployeeSchema = z.object({
   date_of_birth: z
     .string()
     .trim()
-    .refine((v) => isValidDateOfBirth(v), 'Date of birth must be a valid YYYY-MM-DD date')
+    .refine((v) => !v || isValidDateOfBirth(v), 'Date of birth must be DD-MM or DD-MM-YYYY')
+    .transform((v) => (v ? normalizeDateOfBirthInput(v) : null))
     .nullable()
     .optional()
     .default(null),
@@ -100,7 +102,8 @@ const updateEmployeeSchema = z.object({
   date_of_birth: z
     .string()
     .trim()
-    .refine((v) => isValidDateOfBirth(v), 'Date of birth must be a valid YYYY-MM-DD date')
+    .refine((v) => !v || isValidDateOfBirth(v), 'Date of birth must be DD-MM or DD-MM-YYYY')
+    .transform((v) => (v ? normalizeDateOfBirthInput(v) : null))
     .nullable()
     .optional(),
   shift_id: z.string().uuid().nullable().optional(),
@@ -566,10 +569,10 @@ async function permanentlyDeleteEmployees(
 
   const existingRes = await db
     .prepare(
-      `SELECT id, emp_code, name FROM employees WHERE tenant_id = ? AND id IN (${placeholders})`
+      `SELECT id, emp_code, name, profile_photo_r2_key FROM employees WHERE tenant_id = ? AND id IN (${placeholders})`
     )
     .bind(tenantId, ...employeeIds)
-    .all<{ id: string; emp_code: string; name: string }>();
+    .all<{ id: string; emp_code: string; name: string; profile_photo_r2_key: string | null }>();
 
   const targetIds = existingRes.results.map((r) => r.id);
   if (targetIds.length === 0) return [];
@@ -591,6 +594,9 @@ async function permanentlyDeleteEmployees(
   ]);
 
   const r2Keys: string[] = [];
+  for (const r of existingRes.results) {
+    if (r.profile_photo_r2_key) r2Keys.push(r.profile_photo_r2_key);
+  }
   for (const r of faceKeys.results) {
     if (r.photo_r2_key) r2Keys.push(r.photo_r2_key);
   }

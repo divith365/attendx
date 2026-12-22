@@ -815,11 +815,22 @@ authRoutes.get(
 
   const empRow =
     session.role === 'employee'
-      ? await c.env.DB.prepare('SELECT date_of_birth FROM employees WHERE id = ? AND tenant_id = ?')
+      ? await c.env.DB.prepare(
+          'SELECT date_of_birth, date_of_joining, email, emergency_contact, profile_photo_r2_key FROM employees WHERE id = ? AND tenant_id = ?'
+        )
           .bind(session.sub, session.tenant_id)
-          .first<{ date_of_birth: string | null }>()
+          .first<{
+            date_of_birth: string | null;
+            date_of_joining: string | null;
+            email: string | null;
+            emergency_contact: string | null;
+            profile_photo_r2_key: string | null;
+          }>()
       : null;
   const dateOfBirth = empRow?.date_of_birth ?? null;
+  const profilePhotoUrl = empRow?.profile_photo_r2_key
+    ? await signFileUrl(empRow.profile_photo_r2_key, c.env.FILE_SIGNING_SECRET, 3600)
+    : null;
   const tz = tenant?.timezone || DEFAULT_TIMEZONE;
   const todayLocal = getLocalParts(new Date().toISOString(), tz).dateStr;
   const isBirthdayToday = isBirthdayOnDate(dateOfBirth, todayLocal);
@@ -844,6 +855,10 @@ authRoutes.get(
         ...(session.role === 'employee'
           ? {
               date_of_birth: dateOfBirth,
+              date_of_joining: empRow?.date_of_joining ?? null,
+              email: empRow?.email ?? null,
+              emergency_contact: empRow?.emergency_contact ?? null,
+              profile_photo_url: profilePhotoUrl,
               is_birthday_today: isBirthdayToday,
               active_greetings: activeGreetings,
             }
