@@ -1107,7 +1107,7 @@ export default function EmployeePage() {
         {user.active_greetings?.map((g) => (
           <GreetingCelebrationBanner
             key={g.id}
-            storageKey={`att_greet_pop_${g.id}_${user.sub}_${g.show_date}`}
+            storageKey={`att_greet_pop_${g.id}_${user.sub}_${getLocalParts(new Date().toISOString(), tz).dateStr}`}
             title={g.title}
             message={g.message}
             effect={g.effect}

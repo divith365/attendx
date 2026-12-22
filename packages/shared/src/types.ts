@@ -287,6 +287,7 @@ export interface TenantGreeting {
   title: string;
   message: string | null;
   show_date: string;
+  end_date?: string | null;
   effect: GreetingEffect;
   active: number;
   created_by_role: 'admin' | 'superadmin';
@@ -316,6 +317,7 @@ export interface SessionUser {
     message: string | null;
     effect: GreetingEffect;
     show_date: string;
+    end_date?: string | null;
   }>;
 }
 

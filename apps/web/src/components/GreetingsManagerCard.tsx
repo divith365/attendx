@@ -34,6 +34,7 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
   const [showDate, setShowDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [endDate, setEndDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [effect, setEffect] = useState<GreetingEffect>('both');
   const [targetTenantId, setTargetTenantId] = useState<string>('');
   const [showPreviewEffects, setShowPreviewEffects] = useState(false);
@@ -56,10 +57,12 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
   }, [loadGreetings]);
 
   const resetForm = () => {
+    const today = new Date().toISOString().slice(0, 10);
     setEditingId(null);
     setTitle('');
     setMessage('');
-    setShowDate(new Date().toISOString().slice(0, 10));
+    setShowDate(today);
+    setEndDate(today);
     setEffect('both');
     setTargetTenantId('');
     setShowPreviewEffects(false);
@@ -68,12 +71,17 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (endDate && endDate < showDate) {
+      setError('To Date cannot be before From Date');
+      return;
+    }
     setSaving(true);
     try {
       const payload: Record<string, unknown> = {
         title: title.trim(),
         message: message.trim() || null,
         show_date: showDate,
+        end_date: endDate || showDate,
         effect,
       };
       if (mode === 'superadmin') {
@@ -104,6 +112,7 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
     setTitle(g.title);
     setMessage(g.message || '');
     setShowDate(g.show_date);
+    setEndDate(g.end_date || g.show_date);
     setEffect(g.effect);
     setTargetTenantId(g.tenant_id || '');
     setError(null);
@@ -188,17 +197,35 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
           </label>
 
           <label className="block text-xs font-semibold text-slate-700">
-            Date to Show * {showDate ? `(${formatDobDisplay(showDate)})` : ''}
+            From Date * {showDate ? `(${formatDobDisplay(showDate)})` : ''}
             <input
               type="date"
               required
               value={showDate}
-              onChange={(e) => setShowDate(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setShowDate(next);
+                if (!endDate || endDate < next) {
+                  setEndDate(next);
+                }
+              }}
               className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
             />
           </label>
 
           <label className="block text-xs font-semibold text-slate-700">
+            To Date * {endDate ? `(${formatDobDisplay(endDate)})` : ''}
+            <input
+              type="date"
+              required
+              min={showDate}
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+            />
+          </label>
+
+          <label className="block text-xs font-semibold text-slate-700 sm:col-span-2">
             Celebration Effect
             <select
               value={effect}
@@ -235,7 +262,11 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
         <div className="space-y-2 rounded-xl border border-dashed border-purple-200 bg-white p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-semibold uppercase tracking-wide text-purple-600">
-              Live Preview ({formatDobDisplay(showDate)})
+              Live Preview (
+              {endDate && endDate !== showDate
+                ? `${formatDobDisplay(showDate)} → ${formatDobDisplay(endDate)}`
+                : formatDobDisplay(showDate)}
+              )
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -320,7 +351,9 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-slate-900">{g.title}</span>
                     <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-700">
-                      {formatDobDisplay(g.show_date)}
+                      {g.end_date && g.end_date !== g.show_date
+                        ? `${formatDobDisplay(g.show_date)} → ${formatDobDisplay(g.end_date)}`
+                        : formatDobDisplay(g.show_date)}
                     </span>
                     <span className="rounded-full bg-purple-50 px-2 py-0.5 text-[11px] font-medium text-purple-700">
                       {EFFECT_LABELS[g.effect]}

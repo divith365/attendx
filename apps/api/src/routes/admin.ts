@@ -35,7 +35,7 @@ import {
 import type { AppEnv } from '../types.js';
 import { hashSecret, signFileUrl } from '../lib/crypto.js';
 import { writeAuditLog } from '../lib/audit.js';
-import { greetingCreateSchema, greetingUpdateSchema } from '../lib/greetings.js';
+import { greetingCreateSchema, greetingUpdateSchema, resolveGreetingDateRange } from '../lib/greetings.js';
 import {
   getLeavePolicy,
   listApprovedLeaveAttendanceEntries,
@@ -3866,7 +3866,8 @@ adminRoutes.get('/dashboard', async (c) => {
 adminRoutes.get('/greetings', async (c) => {
   const tenantId = c.get('session').tenant_id!;
   const rows = await c.env.DB.prepare(
-    `SELECT id, tenant_id, title, message, show_date, effect, active, created_by_role, created_at
+    `SELECT id, tenant_id, title, message, show_date, COALESCE(end_date, show_date) as end_date,
+            effect, active, created_by_role, created_at
      FROM tenant_greetings
      WHERE tenant_id = ?
      ORDER BY show_date DESC, created_at DESC`
@@ -3885,11 +3886,15 @@ adminRoutes.post('/greetings', async (c) => {
     return c.json({ error: parsed.error.issues[0]?.message || 'Invalid greeting' }, 400);
   }
   const d = parsed.data;
+  const range = resolveGreetingDateRange(d.show_date, d.end_date);
+  if (range.error) {
+    return c.json({ error: range.error }, 400);
+  }
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   await c.env.DB.prepare(
-    `INSERT INTO tenant_greetings (id, tenant_id, title, message, show_date, effect, active, created_by_role, created_by_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO tenant_greetings (id, tenant_id, title, message, show_date, end_date, effect, active, created_by_role, created_by_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       id,
@@ -3897,6 +3902,7 @@ adminRoutes.post('/greetings', async (c) => {
       d.title,
       d.message || null,
       d.show_date,
+      range.endDate,
       d.effect,
       d.active,
       session.acting_as_superadmin ? 'superadmin' : 'admin',
@@ -3913,6 +3919,7 @@ adminRoutes.post('/greetings', async (c) => {
         title: d.title,
         message: d.message || null,
         show_date: d.show_date,
+        end_date: range.endDate,
         effect: d.effect,
         active: d.active,
         created_by_role: session.acting_as_superadmin ? 'superadmin' : 'admin',
@@ -3932,19 +3939,26 @@ adminRoutes.patch('/greetings/:id', async (c) => {
     return c.json({ error: parsed.error.issues[0]?.message || 'Invalid greeting update' }, 400);
   }
   const existing = await c.env.DB.prepare(
-    'SELECT id FROM tenant_greetings WHERE id = ? AND tenant_id = ?'
+    'SELECT id, show_date, end_date FROM tenant_greetings WHERE id = ? AND tenant_id = ?'
   )
     .bind(id, tenantId)
-    .first();
+    .first<{ id: string; show_date: string; end_date: string | null }>();
   if (!existing) {
     return c.json({ error: 'Greeting not found' }, 404);
   }
   const d = parsed.data;
+  const nextStart = d.show_date ?? existing.show_date;
+  const nextEnd = d.end_date !== undefined ? d.end_date : existing.end_date;
+  const range = resolveGreetingDateRange(nextStart, nextEnd);
+  if (range.error) {
+    return c.json({ error: range.error }, 400);
+  }
   await c.env.DB.prepare(
     `UPDATE tenant_greetings
      SET title = COALESCE(?, title),
          message = CASE WHEN ? THEN ? ELSE message END,
          show_date = COALESCE(?, show_date),
+         end_date = ?,
          effect = COALESCE(?, effect),
          active = COALESCE(?, active)
      WHERE id = ? AND tenant_id = ?`
@@ -3954,6 +3968,7 @@ adminRoutes.patch('/greetings/:id', async (c) => {
       d.message !== undefined ? 1 : 0,
       d.message ?? null,
       d.show_date ?? null,
+      range.endDate,
       d.effect ?? null,
       d.active ?? null,
       id,
