@@ -1510,6 +1510,8 @@ describe('Multi-tenant SaaS Attendance API', () => {
     expect(icon192.headers.get('location')).toBe('/icon-192.png');
 
     expect(manifestJson.icons[1].src).toContain('&size=512');
+    expect(manifestJson.icons[2].src.startsWith('/api/tenants/icon?slug=acme&v=')).toBe(true);
+    expect(manifestJson.icons[2].src).toContain('&size=512');
     const icon512 = await apiFetch(manifestJson.icons[1].src, new CookieJar());
     expect(icon512.status).toBe(200);
     expect(icon512.headers.get('content-type')).toBe('image/png');

@@ -179,9 +179,10 @@ authRoutes.get('/tenants/manifest', async (c) => {
         const logoVer = extractLogoVersion(tenant.logo_r2_key);
         const baseSrc = `/api/tenants/icon?slug=${encodeURIComponent(tenant.slug)}&v=${encodeURIComponent(logoVer || '0')}`;
         const icons = logoVer
-          ? defaultIcons.map(icon => icon.purpose === 'any'
-              ? { ...icon, src: `${baseSrc}&size=${icon.sizes.split('x')[0]}` }
-              : icon)
+          ? defaultIcons.map((icon) => ({
+              ...icon,
+              src: `${baseSrc}&size=${icon.sizes.split('x')[0]}`,
+            }))
           : defaultIcons;
 
         return {
