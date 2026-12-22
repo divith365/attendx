@@ -13,7 +13,14 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { formatDobDisplay, isValidEmail, type SessionUser } from '@attendance/shared';
+import {
+  formatDobDisplay,
+  isValidEmail,
+  normalizeTenDigitPhone,
+  PHONE_FORMAT_ERROR,
+  sanitizeTenDigitPhoneInput,
+  type SessionUser,
+} from '@attendance/shared';
 import { ApiError, apiRequest, resolveFileUrl } from '@/lib/api';
 
 interface EmployeeProfileTabProps {
@@ -130,6 +137,11 @@ export function EmployeeProfileTab({
     const trimmedEmail = emailInput.trim();
     if (trimmedEmail && !isValidEmail(trimmedEmail)) {
       setError('Please enter a valid email address (e.g. name@company.com)');
+      return;
+    }
+    const trimmedEmergency = emergencyInput.trim();
+    if (trimmedEmergency && !normalizeTenDigitPhone(trimmedEmergency)) {
+      setError(PHONE_FORMAT_ERROR);
       return;
     }
     setSaving(true);
@@ -337,10 +349,11 @@ export function EmployeeProfileTab({
             Emergency Contact
           </span>
           <input
-            type="text"
-            maxLength={120}
+            type="tel"
+            inputMode="numeric"
+            maxLength={10}
             value={emergencyInput}
-            onChange={(e) => setEmergencyInput(e.target.value)}
+            onChange={(e) => setEmergencyInput(sanitizeTenDigitPhoneInput(e.target.value))}
             className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
           />
         </label>

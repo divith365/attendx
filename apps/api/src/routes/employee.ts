@@ -14,7 +14,9 @@ import {
   normalizeDateInput,
   normalizeDateOfBirthInput,
   normalizeEmailInput,
+  normalizeTenDigitPhone,
   parseWeeklyOffDays,
+  PHONE_FORMAT_ERROR,
   resolveEmployeePunchRequirements,
   type Location,
   type Punch,
@@ -320,7 +322,15 @@ employeeRoutes.patch('/me/profile', async (c) => {
 
   let nextEmergency = existing.emergency_contact;
   if (d.emergency_contact !== undefined) {
-    nextEmergency = d.emergency_contact ? d.emergency_contact : null;
+    if (!d.emergency_contact) {
+      nextEmergency = null;
+    } else {
+      const normalized = normalizeTenDigitPhone(d.emergency_contact);
+      if (!normalized) {
+        return c.json({ error: PHONE_FORMAT_ERROR }, 400);
+      }
+      nextEmergency = normalized;
+    }
   }
 
   await c.env.DB.prepare(
