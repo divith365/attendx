@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Eye, EyeOff, PartyPopper, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Eye, EyeOff, PartyPopper, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   formatDobDisplay,
   type GreetingEffect,
@@ -27,6 +27,7 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
   const basePath = mode === 'superadmin' ? '/api/superadmin/greetings' : '/api/admin/greetings';
   const [greetings, setGreetings] = useState<TenantGreeting[]>([]);
   const [loading, setLoading] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -145,23 +146,48 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
     message.trim() || 'Wishing everyone joy, health, and prosperity.';
 
   return (
-    <section className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-purple-100 text-purple-600">
+    <section className="rounded-2xl bg-white p-5 shadow-sm">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="flex w-full items-center justify-between gap-3 text-left"
+      >
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-purple-100 text-purple-600">
             <PartyPopper className="h-5 w-5" />
           </div>
           <div>
-            <h3 className="text-base font-bold text-slate-900">
-              Festival &amp; Custom Greetings
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base font-bold text-slate-900">
+                Festival &amp; Custom Greetings
+              </h3>
+              {greetings.length > 0 && (
+                <span className="rounded-full bg-purple-50 px-2 py-0.5 text-[11px] font-semibold text-purple-700">
+                  {greetings.length}
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-500">
-              Schedule festive wishes (e.g. Ayudha Pooja, Diwali, New Year) on a chosen date.
+              Schedule festive wishes (e.g. Ayudha Pooja, Diwali, New Year) on a chosen date range.
             </p>
           </div>
         </div>
-      </div>
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+          {expanded ? (
+            <>
+              Hide <ChevronUp className="h-4 w-4" />
+            </>
+          ) : (
+            <>
+              Manage <ChevronDown className="h-4 w-4" />
+            </>
+          )}
+        </span>
+      </button>
 
+      {expanded && (
+        <div className="mt-4 space-y-4">
       {error && (
         <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
           {error}
@@ -401,6 +427,8 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
           </div>
         )}
       </div>
+        </div>
+      )}
     </section>
   );
 }
