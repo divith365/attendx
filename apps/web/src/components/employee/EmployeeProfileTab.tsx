@@ -16,6 +16,7 @@ import {
 import {
   formatDobDisplay,
   isValidEmail,
+  normalizeDateInput,
   normalizeTenDigitPhone,
   PHONE_FORMAT_ERROR,
   sanitizeTenDigitPhoneInput,
@@ -90,7 +91,7 @@ export function EmployeeProfileTab({
 }: EmployeeProfileTabProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dobInput, setDobInput] = useState(() => formatDobDisplay(user.date_of_birth));
-  const [dojInput, setDojInput] = useState(() => user.date_of_joining || '');
+  const [dojInput, setDojInput] = useState(() => formatDobDisplay(user.date_of_joining));
   const [emailInput, setEmailInput] = useState(() => user.email || '');
   const [emergencyInput, setEmergencyInput] = useState(() => user.emergency_contact || '');
   const [photoUrl, setPhotoUrl] = useState<string | null>(() => user.profile_photo_url ?? null);
@@ -112,7 +113,7 @@ export function EmployeeProfileTab({
         if (!active) return;
         const p = res.profile;
         setDobInput(formatDobDisplay(p.date_of_birth));
-        setDojInput(p.date_of_joining || '');
+        setDojInput(formatDobDisplay(p.date_of_joining));
         setEmailInput(p.email || '');
         setEmergencyInput(p.emergency_contact || '');
         setPhotoUrl(p.profile_photo_url);
@@ -134,6 +135,11 @@ export function EmployeeProfileTab({
     e.preventDefault();
     setError(null);
     setSavedMsg(null);
+    const trimmedDoj = dojInput.trim();
+    if (trimmedDoj && !normalizeDateInput(trimmedDoj)) {
+      setError('Date of joining must be a valid DD-MM-YYYY date');
+      return;
+    }
     const trimmedEmail = emailInput.trim();
     if (trimmedEmail && !isValidEmail(trimmedEmail)) {
       setError('Please enter a valid email address (e.g. name@company.com)');
@@ -319,10 +325,11 @@ export function EmployeeProfileTab({
         <label className="block text-xs font-medium text-slate-700">
           <span className="inline-flex items-center gap-1.5">
             <Briefcase className="h-3.5 w-3.5 text-blue-500" />
-            Date of Joining {dojInput ? `(${formatDobDisplay(dojInput)})` : ''}
+            Date of Joining (DD-MM-YYYY)
           </span>
           <input
-            type="date"
+            type="text"
+            inputMode="numeric"
             value={dojInput}
             onChange={(e) => setDojInput(e.target.value)}
             className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"

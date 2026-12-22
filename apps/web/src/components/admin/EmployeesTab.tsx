@@ -37,6 +37,7 @@ import {
   isValidEmail,
   isValidEmpCodeStart,
   MIN_REGISTRATION_QUALITY_SCORE,
+  normalizeDateInput,
   normalizeTenDigitPhone,
   PHONE_FORMAT_ERROR,
   previewEmpCodeSequence,
@@ -232,6 +233,12 @@ export function EmployeesTab({
     active: 1,
   });
   const [savingEdit, setSavingEdit] = useState(false);
+  const [hoveredPhoto, setHoveredPhoto] = useState<{
+    url: string;
+    name: string;
+    x: number;
+    y: number;
+  } | null>(null);
 
   // Face capture modal
   const [faceEmp, setFaceEmp] = useState<Employee | null>(null);
@@ -416,7 +423,7 @@ export function EmployeesTab({
       phone: sanitizeTenDigitPhoneInput(emp.phone) || emp.phone,
       gender: emp.gender || '',
       date_of_birth: formatDobDisplay(emp.date_of_birth),
-      date_of_joining: emp.date_of_joining || '',
+      date_of_joining: formatDobDisplay(emp.date_of_joining),
       email: emp.email || '',
       emergency_contact: emp.emergency_contact || '',
       shift_id: emp.shift_id || '',
@@ -447,6 +454,11 @@ export function EmployeesTab({
     const trimmedDob = editForm.date_of_birth.trim();
     if (trimmedDob && !isValidDateOfBirth(trimmedDob)) {
       setError('Date of birth must be a valid DD-MM or DD-MM-YYYY date');
+      return;
+    }
+    const trimmedDoj = editForm.date_of_joining.trim();
+    if (trimmedDoj && !normalizeDateInput(trimmedDoj)) {
+      setError('Date of joining must be a valid DD-MM-YYYY date');
       return;
     }
     const trimmedEmail = editForm.email.trim();
@@ -1873,7 +1885,17 @@ export function EmployeesTab({
                       <img
                         src={resolveFileUrl(emp.profile_photo_url)}
                         alt={emp.name}
-                        className="h-8 w-8 shrink-0 rounded-full border border-slate-200 object-cover"
+                        onMouseEnter={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setHoveredPhoto({
+                            url: resolveFileUrl(emp.profile_photo_url!),
+                            name: emp.name,
+                            x: rect.right + 10,
+                            y: rect.top,
+                          });
+                        }}
+                        onMouseLeave={() => setHoveredPhoto(null)}
+                        className="h-8 w-8 shrink-0 cursor-zoom-in rounded-full border border-slate-200 object-cover"
                       />
                     ) : (
                       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 text-[11px] font-bold text-slate-700">
@@ -1971,7 +1993,17 @@ export function EmployeesTab({
                         <img
                           src={resolveFileUrl(emp.profile_photo_url)}
                           alt={emp.name}
-                          className="h-8 w-8 shrink-0 rounded-full border border-slate-200 object-cover"
+                          onMouseEnter={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setHoveredPhoto({
+                              url: resolveFileUrl(emp.profile_photo_url!),
+                              name: emp.name,
+                              x: rect.right + 10,
+                              y: rect.top,
+                            });
+                          }}
+                          onMouseLeave={() => setHoveredPhoto(null)}
+                          className="h-8 w-8 shrink-0 cursor-zoom-in rounded-full border border-slate-200 object-cover"
                         />
                       ) : (
                         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 text-[11px] font-bold text-slate-700">
@@ -2179,9 +2211,10 @@ export function EmployeesTab({
               </label>
 
               <label className="block text-xs font-medium text-slate-700">
-                Date of Joining {editForm.date_of_joining ? `(${formatDobDisplay(editForm.date_of_joining)})` : ''}
+                Date of Joining (DD-MM-YYYY)
                 <input
-                  type="date"
+                  type="text"
+                  inputMode="numeric"
                   value={editForm.date_of_joining}
                   onChange={(e) => setEditForm({ ...editForm, date_of_joining: e.target.value })}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
@@ -3364,6 +3397,31 @@ export function EmployeesTab({
         onClose={() => setShowBulkImport(false)}
         onImported={onReload}
       />
+
+      {hoveredPhoto && (
+        <div
+          className="pointer-events-none fixed z-50 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl"
+          style={{
+            left:
+              typeof window !== 'undefined'
+                ? Math.min(hoveredPhoto.x, window.innerWidth - 180)
+                : hoveredPhoto.x,
+            top:
+              typeof window !== 'undefined'
+                ? Math.max(12, Math.min(hoveredPhoto.y - 40, window.innerHeight - 200))
+                : hoveredPhoto.y,
+          }}
+        >
+          <img
+            src={hoveredPhoto.url}
+            alt={hoveredPhoto.name}
+            className="h-36 w-36 rounded-xl object-cover"
+          />
+          <p className="mt-1 max-w-[144px] truncate text-center text-[11px] font-semibold text-slate-700">
+            {hoveredPhoto.name}
+          </p>
+        </div>
+      )}
     </div>
   );
 }
