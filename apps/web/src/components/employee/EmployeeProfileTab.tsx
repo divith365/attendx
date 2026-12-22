@@ -295,7 +295,6 @@ export function EmployeeProfileTab({
           <input
             type="text"
             inputMode="numeric"
-            placeholder="DD-MM or DD-MM-YYYY (e.g. 14-05 or 14-05-1995)"
             value={dobInput}
             onChange={(e) => setDobInput(e.target.value)}
             className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
@@ -340,7 +339,6 @@ export function EmployeeProfileTab({
           <input
             type="text"
             maxLength={120}
-            placeholder="Name & phone number (e.g. Priya - 9876543210)"
             value={emergencyInput}
             onChange={(e) => setEmergencyInput(e.target.value)}
             className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
