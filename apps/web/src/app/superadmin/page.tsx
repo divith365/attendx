@@ -1056,7 +1056,7 @@ export default function SuperadminDashboard() {
             </section>
           </div>
         )}
-        {tab === 'tenants' && <GreetingsManagerCard mode="superadmin" tenants={tenants} />}
+        {tab === 'tenants' && <GreetingsManagerCard tenants={tenants} />}
         {tab === 'billing' && <BillingTab tenants={tenants} />}
 
         {tab === 'face' && <FaceHealthTab />}

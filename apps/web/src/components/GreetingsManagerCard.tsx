@@ -12,7 +12,6 @@ import { ApiError, apiRequest } from '@/lib/api';
 import { GreetingCelebrationBanner } from '@/components/employee/BirthdayCelebration';
 
 interface GreetingsManagerCardProps {
-  mode: 'admin' | 'superadmin';
   tenants?: Tenant[];
 }
 
@@ -23,8 +22,8 @@ const EFFECT_LABELS: Record<GreetingEffect, string> = {
   none: 'Banner Only',
 };
 
-export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCardProps) {
-  const basePath = mode === 'superadmin' ? '/api/superadmin/greetings' : '/api/admin/greetings';
+export function GreetingsManagerCard({ tenants = [] }: GreetingsManagerCardProps) {
+  const basePath = '/api/superadmin/greetings';
   const [greetings, setGreetings] = useState<TenantGreeting[]>([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState(false);
@@ -84,10 +83,8 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
         show_date: showDate,
         end_date: endDate || showDate,
         effect,
+        tenant_id: targetTenantId || null,
       };
-      if (mode === 'superadmin') {
-        payload.tenant_id = targetTenantId || null;
-      }
       if (editingId) {
         await apiRequest(`${basePath}/${editingId}`, {
           method: 'PATCH',
@@ -265,23 +262,21 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
             </select>
           </label>
 
-          {mode === 'superadmin' && (
-            <label className="block text-xs font-semibold text-slate-700 sm:col-span-2">
-              Target Organization
-              <select
-                value={targetTenantId}
-                onChange={(e) => setTargetTenantId(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-              >
-                <option value="">All Organizations (Global Broadcast)</option>
-                {tenants.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name} ({t.slug})
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+          <label className="block text-xs font-semibold text-slate-700 sm:col-span-2">
+            Target Organization
+            <select
+              value={targetTenantId}
+              onChange={(e) => setTargetTenantId(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+            >
+              <option value="">All Organizations (Global Broadcast)</option>
+              {tenants.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.slug})
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
         {/* Live Preview */}
@@ -384,11 +379,9 @@ export function GreetingsManagerCard({ mode, tenants = [] }: GreetingsManagerCar
                     <span className="rounded-full bg-purple-50 px-2 py-0.5 text-[11px] font-medium text-purple-700">
                       {EFFECT_LABELS[g.effect]}
                     </span>
-                    {mode === 'superadmin' && (
-                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
-                        {g.tenant_name || 'All Organizations'}
-                      </span>
-                    )}
+                    <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+                      {g.tenant_name || 'All Organizations'}
+                    </span>
                     {g.active !== 1 && (
                       <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
                         Paused
