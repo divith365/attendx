@@ -163,7 +163,7 @@ async function getEmployeeLocations(
   return rows.results;
 }
 
-const MAX_PROFILE_PHOTO_BYTES = 2 * 1024 * 1024;
+const MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024;
 const ALLOWED_PROFILE_PHOTO_TYPES: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
@@ -381,7 +381,7 @@ employeeRoutes.post('/me/profile/photo', async (c) => {
     return c.json({ error: 'Profile photo must be a JPG, PNG, or WebP image' }, 400);
   }
   if (file.size === 0 || file.size > MAX_PROFILE_PHOTO_BYTES) {
-    return c.json({ error: 'Profile photo must be under 2 MB' }, 400);
+    return c.json({ error: 'Profile photo must be under 5 MB' }, 400);
   }
 
   const existing = await c.env.DB.prepare(
