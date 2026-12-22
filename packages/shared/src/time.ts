@@ -386,3 +386,49 @@ export function formatMonthLabel(yearMonth: string): string {
   return `${MONTH_ABBR[m - 1]}-${year}`;
 }
 
+/**
+ * Validates an ISO YYYY-MM-DD date of birth (real calendar date, 1900..today).
+ */
+export function isValidDateOfBirth(dob: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dob)) return false;
+  const [yStr, mStr, dStr] = dob.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  const nowYear = new Date().getUTCFullYear();
+  if (y < 1900 || y > nowYear || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return false;
+  }
+  return dt.getTime() <= Date.now();
+}
+
+/**
+ * Formats YYYY-MM-DD as DD-MM-YYYY for display.
+ */
+export function formatDobDisplay(dob: string | null | undefined): string {
+  if (!dob) return '';
+  const parts = dob.split('-');
+  if (parts.length !== 3) return dob;
+  return `${parts[2]}-${parts[1]}-${parts[0]}`;
+}
+
+/**
+ * Returns true if the given YYYY-MM-DD date of birth matches the month/day of localDateStr (YYYY-MM-DD).
+ * Feb 29 birthdays match Feb 28 in non-leap years.
+ */
+export function isBirthdayOnDate(dob: string | null | undefined, localDateStr: string): boolean {
+  if (!dob || !/^\d{4}-\d{2}-\d{2}$/.test(dob) || !/^\d{4}-\d{2}-\d{2}$/.test(localDateStr)) {
+    return false;
+  }
+  const dobMonthDay = dob.slice(5);
+  const localYear = Number(localDateStr.slice(0, 4));
+  const localMonthDay = localDateStr.slice(5);
+  if (dobMonthDay === localMonthDay) return true;
+  if (dobMonthDay === '02-29' && localMonthDay === '02-28') {
+    const isLeap = (localYear % 4 === 0 && localYear % 100 !== 0) || localYear % 400 === 0;
+    return !isLeap;
+  }
+  return false;
+}

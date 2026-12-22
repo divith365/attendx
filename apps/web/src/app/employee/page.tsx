@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Cake,
   CalendarDays,
   Camera,
   CheckCircle2,
@@ -16,14 +17,17 @@ import {
   ShieldAlert,
   ShieldCheck,
   Wifi,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
   checkGeofence,
   formatDisplayDateTime,
   formatDisplayTime,
+  formatDobDisplay,
   formatLeaveDays,
   formatTenantAppName,
+  getLocalParts,
   pairAttendanceSessions,
   resolveEmployeePunchRequirements,
   type ApprovedLeaveAttendanceEntry,
@@ -54,6 +58,7 @@ import {
   type LivenessChallengeType,
 } from '@/lib/liveness-client';
 import { EmployeeFaceSelfRegModal } from '@/components/EmployeeFaceSelfRegModal';
+import { BirthdayCelebration } from '@/components/employee/BirthdayCelebration';
 import { EmployeeLeaveTab } from '@/components/employee/EmployeeLeaveTab';
 import { FaceGuideAvatar } from '@/components/FaceGuideAvatar';
 import { InstallAppBanner } from '@/components/InstallAppBanner';
@@ -129,7 +134,7 @@ function getTelemetryQualityIssue(
 }
 
 export default function EmployeePage() {
-  const { user, loading, switchingRole, logout, switchRole } = useAuthSession('employee');
+  const { user, loading, switchingRole, logout, refresh, switchRole } = useAuthSession('employee');
   const [tab, setTab] = useState<'punch' | 'leave' | 'history'>('punch');
   const [statusData, setStatusData] = useState<StatusPayload | null>(null);
   const [descriptors, setDescriptors] = useState<number[][]>([]);
@@ -138,6 +143,34 @@ export default function EmployeePage() {
   const [deviceId, setDeviceId] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [selfRegOpen, setSelfRegOpen] = useState(false);
+  const [dobModalOpen, setDobModalOpen] = useState(false);
+  const [dobInput, setDobInput] = useState('');
+  const [savingDob, setSavingDob] = useState(false);
+  const [dobError, setDobError] = useState<string | null>(null);
+
+  const openDobModal = () => {
+    setDobError(null);
+    setDobInput(user?.date_of_birth || '');
+    setDobModalOpen(true);
+  };
+
+  const handleSaveDob = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDobError(null);
+    setSavingDob(true);
+    try {
+      await apiRequest('/api/me/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({ date_of_birth: dobInput.trim() || null }),
+      });
+      await refresh();
+      setDobModalOpen(false);
+    } catch (err) {
+      setDobError(err instanceof ApiError ? err.message : 'Failed to update date of birth');
+    } finally {
+      setSavingDob(false);
+    }
+  };
 
   // Punch flow state
   const [step, setStep] = useState<FlowStep>('idle');
@@ -1035,6 +1068,19 @@ export default function EmployeePage() {
               <span>{switchingRole ? '...' : 'Admin'}</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={openDobModal}
+            aria-label="Date of Birth"
+            title={
+              user.date_of_birth
+                ? `Date of Birth: ${formatDobDisplay(user.date_of_birth)} (tap to edit)`
+                : 'Add Date of Birth'
+            }
+            className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-pink-300 hover:bg-slate-700"
+          >
+            <Cake className="h-3.5 w-3.5" />
+          </button>
           <TrustWorkLogoButton align="right" />
           <button
             type="button"
@@ -1050,6 +1096,14 @@ export default function EmployeePage() {
       </header>
 
       <main className="flex-1 space-y-4 p-4">
+        {user.is_birthday_today && (
+          <BirthdayCelebration
+            userId={user.sub}
+            userName={user.name}
+            localDateStr={getLocalParts(new Date().toISOString(), tz).dateStr}
+          />
+        )}
+
         {error && (
           <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             {error}
@@ -1874,6 +1928,73 @@ export default function EmployeePage() {
         onClose={() => setSelfRegOpen(false)}
         onSubmitted={loadData}
       />
+
+      {dobModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={handleSaveDob}
+            className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-5 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Cake className="h-5 w-5 text-pink-500" />
+                <h2 className="text-base font-bold text-slate-900">Date of Birth</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDobModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              Add your birthday to receive a greeting when you open the portal on your special day.
+            </p>
+            {dobError && (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {dobError}
+              </div>
+            )}
+            <label className="block text-xs font-medium text-slate-700">
+              Date of Birth {dobInput ? `(${formatDobDisplay(dobInput)})` : ''}
+              <input
+                type="date"
+                max={new Date().toISOString().slice(0, 10)}
+                value={dobInput}
+                onChange={(e) => setDobInput(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+            </label>
+            <div className="flex items-center justify-end gap-2">
+              {dobInput && (
+                <button
+                  type="button"
+                  disabled={savingDob}
+                  onClick={() => setDobInput('')}
+                  className="mr-auto text-xs font-medium text-slate-500 hover:text-red-600"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setDobModalOpen(false)}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingDob}
+                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {savingDob ? 'Saving...' : 'Save'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

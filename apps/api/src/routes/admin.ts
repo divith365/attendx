@@ -18,6 +18,7 @@ import {
   getLeaveTypeFullLabel,
   getLeaveTypeShortLabel,
   getLocalParts,
+  isValidDateOfBirth,
   isValidEmpCodeStart,
   isWeeklyOffDate,
   MIN_REGISTRATION_QUALITY_SCORE,
@@ -82,6 +83,13 @@ const createEmployeeSchema = z.object({
   wfh_allowed: z.number().int().min(0).max(1).optional().default(0),
   gps_required: z.number().int().min(0).max(1).nullable().optional().default(null),
   photo_required: z.number().int().min(0).max(1).nullable().optional().default(null),
+  date_of_birth: z
+    .string()
+    .trim()
+    .refine((v) => isValidDateOfBirth(v), 'Date of birth must be a valid YYYY-MM-DD date')
+    .nullable()
+    .optional()
+    .default(null),
 });
 
 const updateEmployeeSchema = z.object({
@@ -89,6 +97,12 @@ const updateEmployeeSchema = z.object({
   name: z.string().trim().min(2).max(100).optional(),
   phone: mobilePhoneSchema.optional(),
   gender: z.enum(['female', 'male', 'other']).nullable().optional(),
+  date_of_birth: z
+    .string()
+    .trim()
+    .refine((v) => isValidDateOfBirth(v), 'Date of birth must be a valid YYYY-MM-DD date')
+    .nullable()
+    .optional(),
   shift_id: z.string().uuid().nullable().optional(),
   location_ids: z.array(z.string().uuid()).optional(),
   wfh_allowed: z.number().int().min(0).max(1).optional(),
@@ -179,7 +193,7 @@ const reviewSchema = z.object({
 adminRoutes.get('/employees', async (c) => {
   const tenantId = c.get('session').tenant_id!;
   const rows = await c.env.DB.prepare(
-    `SELECT e.id, e.tenant_id, e.emp_code, e.name, e.phone, e.must_change_pin,
+    `SELECT e.id, e.tenant_id, e.emp_code, e.name, e.phone, e.gender, e.date_of_birth, e.must_change_pin,
             e.failed_pin_count, e.locked_until, e.shift_id, e.face_consent_at,
             e.rereg_requested, e.wfh_allowed, e.gps_required, e.photo_required, e.active, e.created_at,
             s.name as shift_name,
@@ -295,8 +309,8 @@ adminRoutes.post('/employees', async (c) => {
 
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
-      `INSERT INTO employees (id, tenant_id, emp_code, name, phone, gender, pin_hash, pin_salt, must_change_pin, shift_id, wfh_allowed, gps_required, photo_required, active, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?)`
+      `INSERT INTO employees (id, tenant_id, emp_code, name, phone, gender, date_of_birth, pin_hash, pin_salt, must_change_pin, shift_id, wfh_allowed, gps_required, photo_required, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?)`
     ).bind(
       id,
       tenantId,
@@ -304,6 +318,7 @@ adminRoutes.post('/employees', async (c) => {
       data.name,
       data.phone,
       data.gender ?? null,
+      data.date_of_birth ?? null,
       hash,
       salt,
       data.shift_id ?? null,
@@ -477,6 +492,7 @@ adminRoutes.patch('/employees/:id', async (c) => {
            name = COALESCE(?, name),
            phone = COALESCE(?, phone),
            gender = CASE WHEN ? THEN ? ELSE gender END,
+           date_of_birth = CASE WHEN ? THEN ? ELSE date_of_birth END,
            shift_id = CASE WHEN ? THEN ? ELSE shift_id END,
            wfh_allowed = COALESCE(?, wfh_allowed),
            gps_required = CASE WHEN ? THEN ? ELSE gps_required END,
@@ -489,6 +505,8 @@ adminRoutes.patch('/employees/:id', async (c) => {
       data.phone ?? null,
       data.gender !== undefined ? 1 : 0,
       data.gender ?? null,
+      data.date_of_birth !== undefined ? 1 : 0,
+      data.date_of_birth ?? null,
       data.shift_id !== undefined ? 1 : 0,
       data.shift_id ?? null,
       data.wfh_allowed ?? null,

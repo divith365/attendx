@@ -193,6 +193,7 @@ export function EmployeesTab({
     name: '',
     phone: '',
     gender: '' as '' | 'female' | 'male' | 'other',
+    date_of_birth: '',
     pin: '123456',
     shift_id: shifts[0]?.id || '',
     location_ids: [] as string[],
@@ -218,6 +219,7 @@ export function EmployeesTab({
     name: '',
     phone: '',
     gender: '' as '' | 'female' | 'male' | 'other',
+    date_of_birth: '',
     shift_id: '',
     location_ids: [] as string[],
     wfh_allowed: 0 as 0 | 1,
@@ -365,6 +367,7 @@ export function EmployeesTab({
         body: JSON.stringify({
           ...form,
           gender: form.gender || null,
+          date_of_birth: form.date_of_birth || null,
           phone: validPhone,
           shift_id: form.shift_id || null,
         }),
@@ -377,6 +380,7 @@ export function EmployeesTab({
         name: '',
         phone: '',
         gender: '',
+        date_of_birth: '',
         pin: '123456',
         shift_id: shifts[0]?.id || '',
         location_ids: [],
@@ -405,6 +409,7 @@ export function EmployeesTab({
       name: emp.name,
       phone: sanitizeTenDigitPhoneInput(emp.phone) || emp.phone,
       gender: emp.gender || '',
+      date_of_birth: emp.date_of_birth || '',
       shift_id: emp.shift_id || '',
       location_ids: emp.location_ids || [],
       wfh_allowed: emp.wfh_allowed === 1 ? 1 : 0,
@@ -444,6 +449,7 @@ export function EmployeesTab({
           name: editForm.name,
           phone: validPhone,
           gender: editForm.gender || null,
+          date_of_birth: editForm.date_of_birth || null,
           shift_id: editForm.shift_id || null,
           location_ids: editForm.location_ids,
           wfh_allowed: editForm.wfh_allowed,
@@ -1756,24 +1762,37 @@ export function EmployeesTab({
             </div>
           </div>
 
-          <label className="block text-xs font-medium text-slate-700">
-            Gender (optional — used for Women&apos;s Menstrual Leave eligibility)
-            <select
-              value={form.gender}
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  gender: e.target.value as '' | 'female' | 'male' | 'other',
-                })
-              }
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            >
-              <option value="">Not specified</option>
-              <option value="female">Female</option>
-              <option value="male">Male</option>
-              <option value="other">Other</option>
-            </select>
-          </label>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block text-xs font-medium text-slate-700">
+              Gender (optional — Menstrual Leave)
+              <select
+                value={form.gender}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    gender: e.target.value as '' | 'female' | 'male' | 'other',
+                  })
+                }
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              >
+                <option value="">Not specified</option>
+                <option value="female">Female</option>
+                <option value="male">Male</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+
+            <label className="block text-xs font-medium text-slate-700">
+              Date of Birth (optional — Birthday greeting)
+              <input
+                type="date"
+                max={new Date().toISOString().slice(0, 10)}
+                value={form.date_of_birth}
+                onChange={(e) => setForm({ ...form, date_of_birth: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+            </label>
+          </div>
 
           <label className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2 text-xs font-medium text-slate-700">
             <input
@@ -2064,24 +2083,37 @@ export function EmployeesTab({
               </div>
             </div>
 
-            <label className="block text-xs font-medium text-slate-700">
-              Gender (optional — used for Women&apos;s Menstrual Leave eligibility)
-              <select
-                value={editForm.gender}
-                onChange={(e) =>
-                  setEditForm({
-                    ...editForm,
-                    gender: e.target.value as '' | 'female' | 'male' | 'other',
-                  })
-                }
-                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              >
-                <option value="">Not specified</option>
-                <option value="female">Female</option>
-                <option value="male">Male</option>
-                <option value="other">Other</option>
-              </select>
-            </label>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-medium text-slate-700">
+                Gender (optional — Menstrual Leave)
+                <select
+                  value={editForm.gender}
+                  onChange={(e) =>
+                    setEditForm({
+                      ...editForm,
+                      gender: e.target.value as '' | 'female' | 'male' | 'other',
+                    })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                >
+                  <option value="">Not specified</option>
+                  <option value="female">Female</option>
+                  <option value="male">Male</option>
+                  <option value="other">Other</option>
+                </select>
+              </label>
+
+              <label className="block text-xs font-medium text-slate-700">
+                Date of Birth (optional)
+                <input
+                  type="date"
+                  max={new Date().toISOString().slice(0, 10)}
+                  value={editForm.date_of_birth}
+                  onChange={(e) => setEditForm({ ...editForm, date_of_birth: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </label>
+            </div>
 
             <label className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2 text-xs font-medium text-slate-700">
               <input

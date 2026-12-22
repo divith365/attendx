@@ -1,11 +1,15 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
 import {
   addDaysToDateStr,
   checkGeofence,
+  DEFAULT_TIMEZONE,
   euclideanDistance,
   findMatchingWifiLocation,
   getLeaveTypeFullLabel,
   getLocalParts,
+  isBirthdayOnDate,
+  isValidDateOfBirth,
   isWeeklyOffDate,
   MIN_REGISTRATION_QUALITY_SCORE,
   parseWeeklyOffDays,
@@ -156,6 +160,68 @@ async function getEmployeeLocations(
     .all<Location>();
   return rows.results;
 }
+
+const updateMyProfileSchema = z.object({
+  date_of_birth: z
+    .string()
+    .trim()
+    .refine((v) => isValidDateOfBirth(v), 'Date of birth must be a valid YYYY-MM-DD date')
+    .nullable(),
+});
+
+employeeRoutes.patch('/me/profile', async (c) => {
+  const session = c.get('session');
+  const tenantId = session.tenant_id!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = updateMyProfileSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message || 'Invalid date of birth' },
+      400
+    );
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT date_of_birth FROM employees WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(session.sub, tenantId)
+    .first<{ date_of_birth: string | null }>();
+  if (!existing) {
+    return c.json({ error: 'Employee not found' }, 404);
+  }
+
+  const nextDob = parsed.data.date_of_birth ?? null;
+  await c.env.DB.prepare(
+    'UPDATE employees SET date_of_birth = ? WHERE id = ? AND tenant_id = ?'
+  )
+    .bind(nextDob, session.sub, tenantId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    tenantId,
+    actorType: 'employee',
+    actorId: session.sub,
+    employeeId: session.sub,
+    action: 'update_employee_dob',
+    oldValue: { date_of_birth: existing.date_of_birth },
+    newValue: { date_of_birth: nextDob },
+    reason: 'Employee updated own date of birth',
+  });
+
+  const tenant = await c.env.DB.prepare('SELECT timezone FROM tenants WHERE id = ?')
+    .bind(tenantId)
+    .first<{ timezone: string }>();
+  const todayLocal = getLocalParts(
+    new Date().toISOString(),
+    tenant?.timezone || DEFAULT_TIMEZONE
+  ).dateStr;
+
+  return c.json({
+    ok: true,
+    date_of_birth: nextDob,
+    is_birthday_today: isBirthdayOnDate(nextDob, todayLocal),
+  });
+});
 
 employeeRoutes.get('/me/faces', async (c) => {
   const session = c.get('session');

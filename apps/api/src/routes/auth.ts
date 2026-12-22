@@ -5,6 +5,8 @@ import {
   DEFAULT_TIMEZONE,
   deriveTenantShortName,
   formatTenantAppName,
+  getLocalParts,
+  isBirthdayOnDate,
   normalizeTenDigitPhone,
   PHONE_FORMAT_ERROR,
   type SessionUser,
@@ -810,6 +812,17 @@ authRoutes.get(
         )
       : false;
 
+  const empRow =
+    session.role === 'employee'
+      ? await c.env.DB.prepare('SELECT date_of_birth FROM employees WHERE id = ? AND tenant_id = ?')
+          .bind(session.sub, session.tenant_id)
+          .first<{ date_of_birth: string | null }>()
+      : null;
+  const dateOfBirth = empRow?.date_of_birth ?? null;
+  const tz = tenant?.timezone || DEFAULT_TIMEZONE;
+  const todayLocal = getLocalParts(new Date().toISOString(), tz).dateStr;
+  const isBirthdayToday = isBirthdayOnDate(dateOfBirth, todayLocal);
+
   const enriched: SessionUser = tenant
     ? {
         ...session,
@@ -823,6 +836,9 @@ authRoutes.get(
           ? await signFileUrl(tenant.logo_r2_key, c.env.FILE_SIGNING_SECRET, 3600)
           : null,
         can_switch_role: canSwitch,
+        ...(session.role === 'employee'
+          ? { date_of_birth: dateOfBirth, is_birthday_today: isBirthdayToday }
+          : {}),
       }
     : { ...session, can_switch_role: canSwitch };
 
