@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { normalizeTenDigitPhone } from '@attendance/shared';
+import { normalizeDateInput, normalizeDateOfBirthInput, normalizeEmailInput, normalizeTenDigitPhone } from '@attendance/shared';
 import type { AppEnv } from '../types.js';
 import { hashSecret } from '../lib/crypto.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -27,6 +27,11 @@ const payload = z.object({
     code: z.string().trim().min(1).max(32),
     name: z.string().trim().min(2).max(100),
     phone: z.string(),
+    date_of_joining: z.string().nullable().optional(),
+    date_of_birth: z.string().nullable().optional(),
+    email: z.string().nullable().optional(),
+    emergency_contact: z.string().nullable().optional(),
+    gender: z.string().nullable().optional(),
   })).min(1).max(25).optional(),
 });
 
@@ -135,12 +140,46 @@ routes.post('/', async c => {
       results.push({ id: employee.id, status: 'needs attention', reason: 'Invalid mobile number.' });
       continue;
     }
+    const joined = normalizeDateInput(employee.date_of_joining ?? '');
+    const born = normalizeDateOfBirthInput(employee.date_of_birth ?? '');
+    const email = normalizeEmailInput(employee.email ?? '');
+    const emergencyContact = normalizeTenDigitPhone(employee.emergency_contact ?? '');
+    const payrollGender = employee.gender?.trim().toLowerCase();
+    const gender = payrollGender === 'transgender' ? 'other'
+      : payrollGender === 'male' || payrollGender === 'female' || payrollGender === 'other' ? payrollGender : null;
+    const profile = [joined, born, email, emergencyContact, gender];
+    const hasProfile = profile.some(Boolean);
+    const fillMissingProfile = (id: string, matchedPhone: string) => db.prepare(`
+      UPDATE employees
+      SET date_of_joining=CASE WHEN nullif(trim(date_of_joining),'') IS NULL THEN coalesce(?1,date_of_joining) ELSE date_of_joining END,
+          date_of_birth=CASE WHEN nullif(trim(date_of_birth),'') IS NULL THEN coalesce(?2,date_of_birth) ELSE date_of_birth END,
+          email=CASE WHEN nullif(trim(email),'') IS NULL THEN coalesce(?3,email) ELSE email END,
+          emergency_contact=CASE WHEN nullif(trim(emergency_contact),'') IS NULL THEN coalesce(?4,emergency_contact) ELSE emergency_contact END,
+          gender=CASE WHEN nullif(trim(gender),'') IS NULL THEN coalesce(?5,gender) ELSE gender END
+      WHERE id=?6 AND tenant_id=?7 AND active=1 AND lower(emp_code)=lower(?8) AND phone=?9
+        AND ((?1 IS NOT NULL AND nullif(trim(date_of_joining),'') IS NULL)
+          OR (?2 IS NOT NULL AND nullif(trim(date_of_birth),'') IS NULL)
+          OR (?3 IS NOT NULL AND nullif(trim(email),'') IS NULL)
+          OR (?4 IS NOT NULL AND nullif(trim(emergency_contact),'') IS NULL)
+          OR (?5 IS NOT NULL AND nullif(trim(gender),'') IS NULL))
+        AND EXISTS (
+          SELECT 1 FROM attendx_payroll_employees m
+          JOIN attendx_payroll_connections c ON c.tenant_id=m.tenant_id AND c.payroll_company_id=m.payroll_company_id
+          JOIN tenants t ON t.id=m.tenant_id AND t.status='active'
+          WHERE m.tenant_id=?7 AND m.payroll_company_id=?10 AND m.payroll_employee_id=?11 AND m.employee_id=?6
+        )
+    `).bind(...profile, id, tenant.id, employee.code, matchedPhone, companyId, employee.id);
+
     const existingLink = await db.prepare(`
-      SELECT e.emp_code,e.phone,e.active FROM attendx_payroll_employees m JOIN employees e ON e.id=m.employee_id
+      SELECT e.id,e.emp_code,e.phone,e.active FROM attendx_payroll_employees m
+      JOIN employees e ON e.id=m.employee_id AND e.tenant_id=m.tenant_id
       WHERE m.tenant_id=? AND m.payroll_company_id=? AND m.payroll_employee_id=?
-    `).bind(tenant.id, companyId, employee.id).first<{emp_code:string;phone:string;active:number}>();
+    `).bind(tenant.id, companyId, employee.id).first<{id:string;emp_code:string;phone:string;active:number}>();
     if (existingLink) {
       const matches = existingLink.emp_code.toLowerCase() === employee.code.toLowerCase() && normalizeTenDigitPhone(existingLink.phone) === phone;
+      if (matches && existingLink.active && hasProfile) {
+        await fillMissingProfile(existingLink.id, existingLink.phone).run();
+      }
       results.push(matches && existingLink.active ? { id: employee.id, status: 'already linked' }
         : { id: employee.id, status: 'needs attention', reason: 'The linked AttendX employee is inactive or their code or mobile has changed.' });
       continue;
@@ -163,16 +202,16 @@ routes.post('/', async c => {
         AND e.active=1 AND lower(e.emp_code)=lower(?) AND e.phone=?
     `).bind(employee.id,id,tenant.id,companyId,employee.code,phone);
     try {
-      let statements = [link];
+      let statements = hasProfile && match ? [link, fillMissingProfile(id, match.phone)] : [link];
       if (!match) {
         const temporaryPin = phone.slice(-6);
         const { hash, salt } = await hashSecret(temporaryPin);
         const create = db.prepare(`
-          INSERT INTO employees(id,tenant_id,emp_code,name,phone,pin_hash,pin_salt,must_change_pin,active,created_at)
-          SELECT ?,t.id,?,?,?,?,?,1,1,? FROM attendx_payroll_connections l JOIN tenants t ON t.id=l.tenant_id
+          INSERT INTO employees(id,tenant_id,emp_code,name,phone,pin_hash,pin_salt,must_change_pin,active,created_at,date_of_joining,date_of_birth,email,emergency_contact,gender)
+          SELECT ?,t.id,?,?,?,?,?,1,1,?,?,?,?,?,? FROM attendx_payroll_connections l JOIN tenants t ON t.id=l.tenant_id
           WHERE t.id=? AND l.payroll_company_id=? AND t.status='active'
             AND NOT EXISTS(SELECT 1 FROM employees WHERE tenant_id=t.id AND (lower(emp_code)=lower(?) OR phone=?))
-        `).bind(id,employee.code,employee.name,phone,hash,salt,new Date().toISOString(),tenant.id,companyId,employee.code,phone);
+        `).bind(id,employee.code,employee.name,phone,hash,salt,new Date().toISOString(),...profile,tenant.id,companyId,employee.code,phone);
         const assignSites = db.prepare(`
           INSERT INTO employee_locations (tenant_id, employee_id, location_id)
           SELECT e.tenant_id, e.id, s.id
@@ -182,7 +221,7 @@ routes.post('/', async c => {
         statements = [create, assignSites, link];
       }
       const written = await db.batch(statements);
-      if (!written.at(-1)?.meta.changes) {
+      if (!written[statements.indexOf(link)]?.meta.changes) {
         results.push({ id: employee.id, status: 'needs attention', reason: 'The AttendX connection or employee changed. Retry the sync.' });
         continue;
       }
